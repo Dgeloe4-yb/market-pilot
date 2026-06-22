@@ -53,5 +53,16 @@ bad = induce.induce_aspects("颜色看法", ANS, call_fn=lambda m: "not a json")
 check("坏JSON·aspects空", bad["aspects"], [])
 check("坏JSON·有uncovered", bool(bad["uncovered"]), True)
 
+# 去重：LLM 返回重复编号（同一条被归到同一维度两次）→ n 只算一次
+DUP = json.dumps({
+    "维度": ["黑色"],
+    "归类": [{"i": 0, "belong": [0, 0]},   # 同一条 belong 里重复
+             {"i": 0, "belong": [0]}],      # 跨 entry 再重复同一条
+    "未覆盖": "",
+}, ensure_ascii=False)
+dup = induce.induce_aspects("颜色看法", ANS, call_fn=lambda m: DUP)
+check("去重·黑色n=1(不重复计数)", dup["aspects"][0]["n"], 1)
+check("去重·黑色正=1", dup["aspects"][0]["正"], 1)
+
 print(f"\n{sum(_res)}/{len(_res)} passed")
 sys.exit(0 if all(_res) else 1)
