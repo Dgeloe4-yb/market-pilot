@@ -6,7 +6,7 @@
 LLM 只做语义聚类（归纳标签 + 逐条归类），代码做确定性计数（人数/正中负）。
 模型：pro 非思考 t=0（维度稳定可复现）。query-agnostic，无任何硬编码词表。
 """
-import json, urllib.request
+import json, re, urllib.request
 
 DS_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-pro"
@@ -16,7 +16,7 @@ SYS = """你是严谨的市场研究分析师。下面是若干真实用户对�
 请完成两件事，且只能基于这些表态本身：
 1. 归纳出他们【实际谈到的】子主题，5-8 个，命名简洁。绝不套用预设清单、绝不新增没出现的主题。
 2. 为每条表态标注它归属哪些子主题（用子主题的下标，从 0 开始；一条可属多个；确实无法归类的留空）。
-若多数表态并未实质讨论某些方面，在"未覆盖"里如实说明，不要为凑数硬造维度。
+若多数表态并未实质讨论某些方面，在"未覆盖"里如实说明，不要为凑数硬造维度。"未覆盖"是给人看的，只写自然语言结论，绝不引用任何编号/序号（如 i0、第3条）。
 严格输出 JSON（不要 markdown 代码块）：
 {"维度": ["子主题1", ...], "归类": [{"i": 0, "belong": [0,2]}, ...], "未覆盖": "一句话或空串"}"""
 
@@ -61,6 +61,16 @@ def _parse(content):
     return d if isinstance(d, dict) and "维度" in d and "归类" in d else None
 
 
+_IDX_RE = re.compile(r"(?:如)?\s*[（(]?\s*[iI]\d+\s*[，,、:：]?")
+
+
+def _clean_uncovered(text):
+    """剥除 LLM 偶尔漏进'未覆盖'文字里的内部编号（如 i54），避免出现在用户面。"""
+    if not text:
+        return text or ""
+    return re.sub(r"\s{2,}", " ", _IDX_RE.sub("", text)).strip()
+
+
 def induce_aspects(query, answers, call_fn=None):
     """把答案归纳成 query 子维度。LLM 聚类，代码计数。返回 {aspects, uncovered}。
     aspects: [{"name","n","正","中","负"}] 按人数降序。"""
@@ -92,4 +102,4 @@ def induce_aspects(query, answers, call_fn=None):
             elif s == "中性": att["中"] += 1
         aspects.append({"name": b["name"], "n": len(items), **att})
     aspects.sort(key=lambda x: -x["n"])
-    return {"aspects": aspects, "uncovered": parsed.get("未覆盖") or ""}
+    return {"aspects": aspects, "uncovered": _clean_uncovered(parsed.get("未覆盖") or "")}
