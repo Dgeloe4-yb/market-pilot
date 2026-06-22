@@ -8,20 +8,6 @@ const ATT = {
   无相关经验: { bar: 'bg-ink-100', chip: 'bg-ink-50 text-ink-400' },
 }
 
-function Bar({ t }) {
-  const total = Object.values(t).reduce((a, b) => a + b, 0) || 1
-  const segs = ['正面', '中性', '负面', '无相关经验']
-  return (
-    <div>
-      <div className="flex h-3.5 overflow-hidden rounded-full bg-ink-100">
-        {segs.map((k) => t[k] ? <span key={k} className={ATT[k].bar} style={{ width: `${(t[k] / total) * 100}%` }} title={`${k} ${t[k]}`} /> : null)}
-      </div>
-      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-500">
-        {segs.map((k) => <span key={k} className="inline-flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${ATT[k].bar}`} /> {k} <b className="text-ink-700">{t[k]}</b></span>)}
-      </div>
-    </div>
-  )
-}
 
 function Section({ id, title, children }) {
   return (
@@ -50,7 +36,7 @@ function Voice({ v }) {
 }
 
 const TOC = [
-  ['s-sum', '执行摘要'], ['s-find', '关键发现'], ['s-sent', '倾向/关注点'], ['s-dim', '分维度深挖'],
+  ['s-sum', '执行摘要'], ['s-find', '关键发现'], ['s-sent', '核心关注点'], ['s-dim', '分维度深挖'],
   ['s-seg', '分群解读'], ['s-cons', '共识/争议'], ['s-or', '机会与风险'], ['s-quote', '金句墙'],
   ['s-voice', '代表声音'], ['s-adv', '行动建议'], ['s-lim', '局限'],
 ]
@@ -88,16 +74,11 @@ export default function Result({ data }) {
         </Section>
       )}
 
-      {/* 倾向 + 关注点 */}
-      <div id="s-sent" className="mt-4 grid scroll-mt-12 grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-2xl border border-ink-200 bg-surface p-4">
-          <div className="mb-3 text-[12px] font-700 text-ink-600">整体倾向</div><Bar t={dim.倾向 || {}} />
-        </div>
-        <div className="rounded-2xl border border-ink-200 bg-surface p-4">
-          <div className="mb-2.5 text-[12px] font-700 text-ink-600">核心关注点</div>
-          <div className="flex flex-wrap gap-1.5">{(dim.关注点 || []).slice(0, 8).map((d, i) => <span key={i} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-0.5 text-[12px] text-blue-700">{d.name} <b>{d.count}</b></span>)}</div>
-          {data.aspects_uncovered && <div className="mt-2.5 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-2 text-[11.5px] leading-snug text-blue-700">{data.aspects_uncovered}</div>}
-        </div>
+      {/* 核心关注点 */}
+      <div id="s-sent" className="mt-4 scroll-mt-12 rounded-2xl border border-ink-200 bg-surface p-4">
+        <div className="mb-2.5 text-[12px] font-700 text-ink-600">核心关注点</div>
+        <div className="flex flex-wrap gap-1.5">{(dim.关注点 || []).slice(0, 8).map((d, i) => <span key={i} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-0.5 text-[12px] text-blue-700">{d.name} <b>{d.count}</b></span>)}</div>
+        {data.aspects_uncovered && <div className="mt-2.5 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-2 text-[11.5px] leading-snug text-blue-700">{data.aspects_uncovered}</div>}
       </div>
 
       {/* 分维度深挖 */}
