@@ -64,5 +64,15 @@ dup = induce.induce_aspects("颜色看法", ANS, call_fn=lambda m: DUP)
 check("去重·黑色n=1(不重复计数)", dup["aspects"][0]["n"], 1)
 check("去重·黑色正=1", dup["aspects"][0]["正"], 1)
 
+# uncovered 清洗：LLM 在未覆盖里漏了内部编号 → 必须剥除，不出现在用户面
+LEAK = json.dumps({
+    "维度": ["黑色"],
+    "归类": [{"i": 0, "belong": [0]}, {"i": 1, "belong": [0]}, {"i": 2, "belong": [0]}],
+    "未覆盖": "部分表态未涉及具体维度，如i54仅关注车本身，无法归类",
+}, ensure_ascii=False)
+leak = induce.induce_aspects("颜色看法", ANS, call_fn=lambda m: LEAK)
+check("uncovered剥除编号·无i54", "i54" in leak["uncovered"], False)
+check("uncovered剥除编号·仍非空", bool(leak["uncovered"].strip()), True)
+
 print(f"\n{sum(_res)}/{len(_res)} passed")
 sys.exit(0 if all(_res) else 1)
