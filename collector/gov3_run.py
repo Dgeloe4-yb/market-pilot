@@ -8,7 +8,7 @@
 """
 import os, json, sqlite3
 from collections import Counter
-import gate, capability, answer, aggregate, mask
+import gate, capability, answer, aggregate, mask, induce
 
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
@@ -170,9 +170,12 @@ def run_with_progress(query, progress=None, db=DB, sample=60, answer_call=None, 
 
     answers = answer.answer_all(query, pool, call_fn=answer_call, on_done=on_done)
     emit("aggregate")
-    dims = _dims(pool)
+    dims = _dims(pool)                               # 决策阶段分群仍用画像
+    induced = induce.induce_aspects(query, answers)  # ★ 维度从答案归纳（对题、稳定）
+    asp_dims = [(a["name"], a["n"]) for a in induced["aspects"]]
+    report_dims = {"关注点": asp_dims, "决策阶段": dims["决策阶段"]}  # 报告深挖答案派生维度
     av = _all_voices(answers)
-    agg = aggregate.generate_report(query, answers, dims, cap,
+    agg = aggregate.generate_report(query, answers, report_dims, cap,
                                     model=report_model, thinking=report_think, call_fn=summary_call)
     agg["report"]["金句墙"] = _quote_wall(av)   # 确定性·真实脱敏原话集锦
     result = {
@@ -183,9 +186,10 @@ def run_with_progress(query, progress=None, db=DB, sample=60, answer_call=None, 
         "aspects": cap["aspects"],
         "summary": agg["report"].get("执行摘要", ""),   # 执行摘要（兼容右栏标题）
         "report": agg["report"],                         # 结构化多段研究报告（A）
-        "dimensions": {"关注点": [{"name": n, "count": c} for n, c in dims["关注点"]],
+        "dimensions": {"关注点": [{"name": n, "count": c} for n, c in asp_dims],  # ★ 答案派生
                        "决策阶段": [{"name": n, "count": c} for n, c in dims["决策阶段"]],
                        "倾向": agg["倾向"]},
+        "aspects_uncovered": induced["uncovered"],   # ★ 诚实提示
         "voices": _voices(answers),
         "all_voices": av,
         "process": det,                             # 每步真实处理明细（脱敏·可溯源）
