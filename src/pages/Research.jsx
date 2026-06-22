@@ -180,7 +180,7 @@ function CompactReport({ rep }) {
         <div>
           <div className="mb-1.5 text-[12px] font-700 text-ink-600">分维度（{rep.维度深挖.length}）</div>
           <div className="flex flex-wrap gap-1.5">{rep.维度深挖.map((d, i) => (
-            <span key={i} className="rounded-lg border border-ink-200 bg-ink-50 px-2 py-0.5 text-[11.5px] text-ink-600">{d.维度} <span className="text-ink-400">正{d.正负?.正 ?? 0}/中{d.正负?.中 ?? 0}/负{d.正负?.负 ?? 0}</span></span>
+            <span key={i} className="rounded-lg border border-ink-200 bg-ink-50 px-2 py-0.5 text-[11.5px] text-ink-600">{d.维度}</span>
           ))}</div>
         </div>
       )}
