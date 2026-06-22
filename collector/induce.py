@@ -71,17 +71,17 @@ def induce_aspects(query, answers, call_fn=None):
     if not parsed:
         return {"aspects": [], "uncovered": "未能归纳出明确的子主题"}
     labels = parsed.get("维度") or []
-    buckets = [{"name": lb, "items": []} for lb in labels]
+    buckets = [{"name": lb, "idx": set()} for lb in labels]
     for entry in (parsed.get("归类") or []):
         i = entry.get("i")
         if not isinstance(i, int) or not (0 <= i < len(voiced)):
             continue
         for b in (entry.get("belong") or []):
             if isinstance(b, int) and 0 <= b < len(buckets):
-                buckets[b]["items"].append(voiced[i])
+                buckets[b]["idx"].add(i)
     aspects = []
     for b in buckets:
-        items = b["items"]
+        items = [voiced[i] for i in b["idx"]]
         if not items:
             continue
         att = {"正": 0, "中": 0, "负": 0}
