@@ -32,18 +32,6 @@ function Section({ id, title, children }) {
   )
 }
 
-function MiniPN({ pn }) {
-  if (!pn) return null
-  const tot = (pn.正 || 0) + (pn.负 || 0) + (pn.中 || 0) || 1
-  const seg = [['正', pn.正 || 0, 'bg-blue-500'], ['中', pn.中 || 0, 'bg-ink-300'], ['负', pn.负 || 0, 'bg-ink-600']]
-  return (
-    <span className="ml-2 inline-flex items-center gap-1 align-middle">
-      <span className="inline-flex h-2 w-16 overflow-hidden rounded-full bg-ink-100">{seg.map(([k, v, c]) => v ? <span key={k} className={c} style={{ width: `${v / tot * 100}%` }} /> : null)}</span>
-      <span className="text-[11px] text-ink-400">正{pn.正 ?? 0}/中{pn.中 ?? 0}/负{pn.负 ?? 0}</span>
-    </span>
-  )
-}
-
 function Voice({ v }) {
   const att = ATT[v.态度] || ATT.无相关经验
   return (
@@ -118,7 +106,7 @@ export default function Result({ data }) {
           <div className="space-y-3">
             {rep.维度深挖.map((d, i) => (
               <div key={i} className="rounded-xl border border-ink-100 bg-ink-50/50 p-3">
-                <div className="text-[13px] font-700 text-ink-800">{d.维度}<MiniPN pn={d.正负} /></div>
+                <div className="text-[13px] font-700 text-ink-800">{d.维度}</div>
                 <p className="mt-1 text-[13px] leading-relaxed text-ink-600">{d.解读}</p>
                 {d.代表原话?.length > 0 && <div className="mt-2 space-y-1">{d.代表原话.slice(0, 4).map((q, k) => <div key={k} className="rounded-lg bg-surface px-2.5 py-1.5 text-[12px] text-ink-500">“{q}”</div>)}</div>}
               </div>
