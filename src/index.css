@@ -1,0 +1,112 @@
+@import 'tailwindcss';
+
+@theme {
+  /* Digital Blue — light region only */
+  --color-blue-50: #e5f0ff;
+  --color-blue-100: #cce0ff;
+  --color-blue-200: #99c2ff;
+  --color-blue-300: #66a3ff;
+  --color-blue-400: #3385ff;
+  --color-blue-500: #0066ff;
+  --color-blue-600: #0052cc;
+  --color-blue-700: #003d99;
+  --color-blue-800: #002966;
+  --color-blue-900: #001433;
+  --color-blue-950: #000e24;
+
+  /* Neutral / ink — cool navy-grey ramp */
+  --color-ink-50: #f6f8fc;
+  --color-ink-100: #eef2f9;
+  --color-ink-200: #e1e8f3;
+  --color-ink-300: #cdd7e8;
+  --color-ink-400: #9aa9c4;
+  --color-ink-500: #6b7c9c;
+  --color-ink-600: #4a5a78;
+  --color-ink-700: #33415c;
+  --color-ink-800: #1d2840;
+  --color-ink-900: #0c1326;
+
+  --color-canvas: #f7f9fc;
+  --color-surface: #ffffff;
+
+  --font-display: 'Sora', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-sans: 'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'SFMono-Regular', 'Menlo', monospace;
+
+  --radius-xl: 1rem;
+  --radius-2xl: 1.25rem;
+}
+
+* {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-canvas);
+  color: var(--color-ink-800);
+  font-family: var(--font-sans);
+}
+
+/* Grid + dot atmosphere for hero, like the reference */
+.bg-grid {
+  background-image:
+    linear-gradient(to right, rgba(0, 102, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 102, 255, 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.bg-dots {
+  background-image: radial-gradient(rgba(0, 102, 255, 0.18) 1.2px, transparent 1.2px);
+  background-size: 28px 28px;
+}
+
+/* Soft scrollbar */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-ink-200);
+  border-radius: 999px;
+  border: 3px solid var(--color-canvas);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-ink-300);
+}
+
+@keyframes blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.cursor-blink::after {
+  content: '▋';
+  margin-left: 2px;
+  animation: blink 1s step-end infinite;
+  color: var(--color-blue-500);
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.shimmer {
+  background: linear-gradient(90deg, var(--color-ink-100) 25%, var(--color-ink-200) 37%, var(--color-ink-100) 63%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+.dot-pulse {
+  animation: dotpulse 1.4s ease-in-out infinite;
+}
+@keyframes dotpulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}

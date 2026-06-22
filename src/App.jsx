@@ -1,0 +1,45 @@
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { useEffect } from 'react'
+import NavBar from './components/NavBar.jsx'
+import Footer from './components/Footer.jsx'
+import Home from './pages/Home.jsx'
+import Research from './pages/Research.jsx'
+import Account from './pages/Account.jsx'
+import Solutions from './pages/Solutions.jsx'
+import Tech from './pages/Tech.jsx'
+import Login from './pages/Login.jsx'
+
+function SiteLayout({ children }) {
+  return (
+    <div className="flex min-h-full flex-col">
+      <NavBar />
+      <main className="flex-1">{children}</main>
+      <Footer />
+    </div>
+  )
+}
+
+function ScrollTop() {
+  const { pathname } = useLocation()
+  useEffect(() => window.scrollTo(0, 0), [pathname])
+  return null
+}
+
+export default function App() {
+  return (
+    <>
+      <ScrollTop />
+      <Routes>
+        <Route path="/" element={<SiteLayout><Home /></SiteLayout>} />
+        <Route path="/solutions" element={<SiteLayout><Solutions /></SiteLayout>} />
+        <Route path="/tech" element={<SiteLayout><Tech /></SiteLayout>} />
+        <Route path="/account" element={<SiteLayout><Account /></SiteLayout>} />
+        {/* Research workbench owns the whole viewport */}
+        <Route path="/research" element={<Research />} />
+        <Route path="/login" element={<Login />} />
+        {/* unknown paths (incl. removed /pricing) → home */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </>
+  )
+}

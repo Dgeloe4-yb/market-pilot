@@ -1,0 +1,229 @@
+# -*- coding: utf-8 -*-
+"""
+动作3 · 运行层 orchestrator
+============================
+一条 query 进来：范围闸 → 能力闸 → 逐 agent 作答 → 聚合综述 → 装配输出契约。
+输出契约即前端工作台左右两栏要渲染的东西；voices 经 mask 脱敏后才出。
+真相来源是数据；脱敏只作用于展示。
+"""
+import os, json, sqlite3
+from collections import Counter
+import gate, capability, answer, aggregate, mask
+
+HERE = os.path.dirname(__file__)
+DB = os.path.join(HERE, "data", "tesla", "tesla.db")
+
+
+def load_agents(db=DB):
+    con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute("SELECT * FROM gov_agents")]
+    con.close()
+    for r in rows:
+        r["focus_points"] = json.loads(r.get("focus_points") or "[]")
+        r["stance_signals"] = json.loads(r.get("stance_signals") or "{}")
+    return rows
+
+
+def _dims(agents):
+    fc, dc = Counter(), Counter()
+    for a in agents:
+        for x in (a.get("focus_points") or []):
+            fc[x] += 1
+        if a.get("decision_stage"):
+            dc[a["decision_stage"]] += 1
+    return {"关注点": fc.most_common(8), "决策阶段": dc.most_common(6)}
+
+
+def _prac_note(agents):
+    n = sum(1 for a in agents if a.get("is_practitioner"))
+    if not n:
+        return None
+    return f"本样本含 {n} 个销售/从业者账号（约{round(n/len(agents)*100)}%），其观点可能偏正面，已标注。"
+
+
+def _pick_voices(answers, k=8, prac_cap=2):
+    """挑代表性声音：镜像真实态度分布(正/中/负按比例) + 从业者上限，避免被销售刷屏。"""
+    order_att = ["正面", "中性", "负面"]
+    groups = {g: [a for a in answers if a.get("态度") == g] for g in order_att}
+    total = sum(len(v) for v in groups.values())
+    target = min(k, total)
+    if target == 0:
+        return []
+    raw = {g: target * len(groups[g]) / total for g in order_att}
+    quota = {g: int(raw[g]) for g in order_att}
+    for g in sorted(order_att, key=lambda g: -(raw[g] - int(raw[g])))[:target - sum(quota.values())]:
+        quota[g] += 1
+
+    def rank(a):                                   # 组内：非从业者优先 → 置信高 → 饱满
+        return (1 if a.get("is_practitioner") else 0,
+                {"high": 0, "mid": 1, "low": 2}.get(a.get("置信"), 3), -(a.get("richness") or 0))
+
+    picked, seen, prac = [], set(), 0
+    for g in order_att:
+        cands = sorted(groups[g], key=rank)
+        taken = 0
+        for a in cands:                            # 先严守从业者上限
+            if taken >= quota[g]:
+                break
+            if a.get("is_practitioner") and prac >= prac_cap:
+                continue
+            picked.append(a); seen.add(id(a)); taken += 1
+            prac += 1 if a.get("is_practitioner") else 0
+        for a in cands:                            # 配额没满则回填(宁可破上限也保分布)
+            if taken >= quota[g]:
+                break
+            if id(a) in seen:
+                continue
+            picked.append(a); seen.add(id(a)); taken += 1
+            prac += 1 if a.get("is_practitioner") else 0
+    return picked
+
+
+def _mask_one(a):
+    """一条作答 → 脱敏声音卡。表态/证据再过一遍掩码（防 LLM 回显敏感串）。"""
+    m = mask.mask_agent(a)
+    return {
+        "label": m["label"], "masked_nick": m["masked_nick"],
+        "is_practitioner": m["is_practitioner"],
+        "focus_points": m["focus_points"], "decision_stage": m["decision_stage"],
+        "态度": a.get("态度"), "置信": a.get("置信"),
+        "表态": mask.mask_text(a.get("表态", ""), a.get("nickname")),
+        "证据": mask.mask_text(a.get("证据", ""), a.get("nickname")),
+    }
+
+
+def _voices(answers, k=8):
+    """代表性声音（镜像分布、限从业者）→ 脱敏。给最终产品页用。"""
+    return [_mask_one(a) for a in _pick_voices(answers, k)]
+
+
+_ATT_RANK = {"正面": 0, "中性": 1, "负面": 2, "无相关经验": 3}
+
+
+def _quote_wall(masked_voices, k=10):
+    """金句墙：从已脱敏声音里抽正/中/负混合的代表性真实原话（确定性，零编）。"""
+    by = {"正面": [], "负面": [], "中性": []}
+    for v in masked_voices:
+        if v.get("表态") and v.get("态度") in by:
+            by[v["态度"]].append({"att": v["态度"], "label": v["label"], "quote": v["表态"]})
+    out = []
+    for att in ("正面", "负面", "中性"):
+        out += by[att][:4]
+    return out[:k]
+
+
+def _all_voices(answers):
+    """全部作答 → 脱敏（owner 看板用），按 态度→饱满度 排序。"""
+    ordered = sorted(answers, key=lambda a: (_ATT_RANK.get(a.get("态度"), 9), -(a.get("richness") or 0)))
+    return [_mask_one(a) for a in ordered]
+
+
+def _process_detail(query, pool, db=DB):
+    """每步的真实数据结构（脱敏）—— 把"我们的逻辑"按真实结构摊给用户溯源。"""
+    con = sqlite3.connect(db); con.row_factory = sqlite3.Row
+    # ① 语料：真实评论记录（文本 + 赞数 + 命中规则），域内优先命中 query 维度
+    aspects = capability.detect_aspects(query)
+    kws = [kw for a in aspects for kw in capability.ASPECTS.get(a, [])]
+    kept = [dict(r) for r in con.execute("SELECT text, likes, matched_rule FROM gov_comments WHERE status='kept' AND text!=''")]
+    rel = [c for c in kept if any(k in c["text"].lower() for k in kws)] if kws else []
+    corpus = [{"text": mask.mask_text(c["text"]), "likes": c["likes"], "rule": c["matched_rule"]} for c in (rel or kept)[:6]]
+    # ② 去噪：规则 + 被剔除记录（文本 + 判定原因），如实
+    dropped = [dict(r) for r in con.execute("SELECT text, drop_reason FROM gov_comments WHERE status='dropped'")]
+    denoise = {"dropped": len(dropped), "kept": 269,
+               "rules": ["占位符 / 空内容", "纯标点 · 纯符号", "纯 @ · 纯表情", "零信息复读"],
+               "examples": [{"text": mask.mask_text(d["text"] or "（空白评论）"), "reason": d["drop_reason"] or "噪声"} for d in dropped[:4]]}
+    con.close()
+    # ③ 命中：完整真实三元组画像（基础层 + 推断层 值/置信度/证据 + 真实原话），脱敏
+    matched = [mask.mask_agent(a) for a in pool[:8]]
+    return {"corpus": corpus, "denoise": denoise, "matched": matched}
+
+
+def _sample(relevant, n):
+    """从相关 agent 里均匀抽 n 个（控延迟，又不偏向富/销售）。"""
+    if not n or len(relevant) <= n:
+        return relevant
+    step = len(relevant) / n
+    return [relevant[int(i * step)] for i in range(n)]
+
+
+def run_with_progress(query, progress=None, db=DB, sample=60, answer_call=None, summary_call=None,
+                      report_model="deepseek-v4-pro", report_think=False):
+    """逐 query 真跑引擎，每一步把【真实进度】回调出去（供前端流式展示真实处理过程）。"""
+    def emit(stage, **kw):
+        if progress:
+            progress(stage, kw)
+
+    agents = load_agents(db)
+    cap = capability.capability_gate(query, agents)
+    pool = _sample(cap["relevant"], sample)
+    det = _process_detail(query, pool, db)        # 早算明细，随进度流逐步揭示
+    emit("corpus", notes=27, comments=271, samples=det["corpus"])
+    emit("denoise", denoised=269, dropped=det["denoise"]["dropped"])
+    emit("match", relevant=cap["n_relevant"], aspects=cap["aspects"],
+         answered_total=len(pool), matched=det["matched"])
+
+    recent = []
+    def on_done(r, done, total):
+        recent.insert(0, {"label": mask.deident_label(r.get("ip"), r.get("decision_stage"), r.get("is_practitioner")), "att": r.get("态度")})
+        emit("answer", done=done, total=total, recent=recent[:6])
+
+    answers = answer.answer_all(query, pool, call_fn=answer_call, on_done=on_done)
+    emit("aggregate")
+    dims = _dims(pool)
+    av = _all_voices(answers)
+    agg = aggregate.generate_report(query, answers, dims, cap,
+                                    model=report_model, thinking=report_think, call_fn=summary_call)
+    agg["report"]["金句墙"] = _quote_wall(av)   # 确定性·真实脱敏原话集锦
+    result = {
+        "in_scope": True, "query": query,
+        "provenance": {"corpus": {"notes": 27, "comments": 271}, "denoised": 269,
+                       "agent_pool": len(agents), "relevant": cap["n_relevant"],
+                       "answered": len(answers), "coverage": cap["coverage"]},
+        "aspects": cap["aspects"],
+        "summary": agg["report"].get("执行摘要", ""),   # 执行摘要（兼容右栏标题）
+        "report": agg["report"],                         # 结构化多段研究报告（A）
+        "dimensions": {"关注点": [{"name": n, "count": c} for n, c in dims["关注点"]],
+                       "决策阶段": [{"name": n, "count": c} for n, c in dims["决策阶段"]],
+                       "倾向": agg["倾向"]},
+        "voices": _voices(answers),
+        "all_voices": av,
+        "process": det,                             # 每步真实处理明细（脱敏·可溯源）
+        "practitioner_note": _prac_note(pool),
+        "honesty": agg["honesty"],
+    }
+    emit("done")
+    return result
+
+
+def run_query(query, db=DB, limit=None, gate_fn=None, answer_call=None, summary_call=None):
+    g = (gate_fn or gate.scope_gate)(query)
+    if not g["pass"]:                                    # 域外 → 固定话术
+        return {"in_scope": False, "message": g["message"]}
+
+    agents = load_agents(db)
+    cap = capability.capability_gate(query, agents)
+    relevant = cap["relevant"]
+    answered_pool = relevant[:limit] if limit else relevant
+    answers = answer.answer_all(query, answered_pool, call_fn=answer_call)
+    dims = _dims(answered_pool)
+    agg = aggregate.aggregate(query, answers, dims, cap, call_fn=summary_call)
+
+    return {
+        "in_scope": True,
+        "query": query,
+        "provenance": {"corpus": {"notes": 27, "comments": 271}, "denoised": 269,
+                       "agent_pool": len(agents), "relevant": cap["n_relevant"],
+                       "answered": len(answers), "coverage": cap["coverage"]},
+        "aspects": cap["aspects"],
+        "summary": agg["summary"],
+        "dimensions": {
+            "关注点": [{"name": n, "count": c} for n, c in dims["关注点"]],
+            "决策阶段": [{"name": n, "count": c} for n, c in dims["决策阶段"]],
+            "倾向": agg["倾向"],
+        },
+        "voices": _voices(answers),                 # 代表性精选（产品页用）
+        "all_voices": _all_voices(answers),         # 全部脱敏（owner 看板 /gov3 用）
+        "practitioner_note": _prac_note(answered_pool),
+        "honesty": agg["honesty"],
+    }

@@ -1,0 +1,415 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Market Pilot · 数据看板</title>
+<style>
+  :root{--blue:#0066FF;--ink:#0f1729;--muted:#64748b;--line:#e6ebf2;--bg:#f7f9fc;--card:#fff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;line-height:1.55}
+  .top{position:sticky;top:0;background:rgba(247,249,252,.86);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:center;gap:16px;z-index:5}
+  .top h1{font-size:16px;margin:0;font-weight:700}
+  .top .dot{width:8px;height:8px;border-radius:50%;background:var(--blue)}
+  .top .meta{color:var(--muted);font-size:13px}
+  .top input{margin-left:auto;width:260px;padding:8px 12px;border:1px solid var(--line);
+    border-radius:9px;font-size:13px;outline:none;background:#fff}
+  .top input:focus{border-color:var(--blue)}
+  .wrap{max-width:920px;margin:22px auto;padding:0 20px;display:flex;flex-direction:column;gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;
+    box-shadow:0 1px 2px rgba(15,23,41,.03)}
+  .card header{display:flex;align-items:center;gap:10px}
+  .badge{font-size:11px;color:var(--blue);background:#eaf1ff;border:1px solid #d6e4ff;
+    padding:1px 8px;border-radius:999px;font-weight:600}
+  .card h2{font-size:16px;margin:0;font-weight:700}
+  .desc{color:#334155;font-size:14px;margin:10px 0 12px;white-space:pre-wrap}
+  .imgs{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px;margin-bottom:6px}
+  .imgs img{height:150px;width:auto;border-radius:9px;border:1px solid var(--line);
+    object-fit:cover;flex:none;background:#eef2f7}
+  .imgs a{flex:none;line-height:0}
+  .stats{display:flex;gap:16px;font-size:13px;color:#334155;flex-wrap:wrap;
+    padding-bottom:12px;border-bottom:1px dashed var(--line)}
+  .stats b{color:var(--ink)}
+  .muted{color:var(--muted)}
+  .author{display:flex;gap:11px;align-items:flex-start;margin:12px 0}
+  .ava{width:34px;height:34px;border-radius:50%;background:var(--blue);color:#fff;flex:none;
+    display:flex;align-items:center;justify-content:center;font-weight:700}
+  .amuted{color:var(--muted);font-size:12.5px;margin-top:1px}
+  .abio{color:#475569;font-size:12.5px;margin-top:3px}
+  details{margin-top:6px}
+  summary{cursor:pointer;font-size:13px;color:var(--blue);font-weight:600;padding:6px 0;user-select:none}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+  td{border-top:1px solid var(--line);padding:8px 8px;vertical-align:top}
+  .rk{color:var(--muted);width:24px}
+  .lk{color:#e0245e;white-space:nowrap;width:64px}
+  .txt{color:#1f2937}
+  .who{width:200px}
+  .who b{display:block}
+  .who span{color:var(--muted);font-size:12px}
+  .who i{display:block;color:#94a3b8;font-size:12px;font-style:normal;margin-top:2px}
+</style></head><body>
+<div class="top">
+  <span class="dot"></span><h1>Market Pilot · 数据看板</h1>
+  <span class="meta">4 篇 pipeline · 缓存用户 21</span>
+  <input id="q" placeholder="搜标题 / 正文…" oninput="filt()">
+</div>
+<div class="wrap" id="wrap">
+<article class="card" data-search="营销人自救指南：20个必备的chatgpt prompt 营销人的日常：每天被内容、广告、文案、策划追着跑… [哭惹r]
+·
+别怕，我们整理了 20 个超实用 chatgpt 营销 prompt，帮你：
+[向右r] 快速生成文案/社交内容
+[向右r] 灵感不断、脑洞不干涸
+[向右r] 提升效率，让日常工作轻松一点
+·
+收藏起来，每天工作就有小帮手在旁边！[赞r]
+·
+#nexaura[话题]#  #营销工具[话题]#  #ai工具[话题]# #ai营销[话题]# #营销[话题]# #营销策略[话题]# #chatgpt[话题]# #chatgpt指令[话题]# #自媒体[话题]# #自媒体运营[话题]#">
+      <header>
+        <span class="badge">normal</span>
+        <h2>营销人自救指南：20个必备的ChatGPT Prompt</h2>
+      </header>
+      <p class="desc">营销人的日常：每天被内容、广告、文案、策划追着跑… [哭惹R]
+·
+别怕，我们整理了 20 个超实用 ChatGPT 营销 Prompt，帮你：
+[向右R] 快速生成文案/社交内容
+[向右R] 灵感不断、脑洞不干涸
+[向右R] 提升效率，让日常工作轻松一点
+·
+收藏起来，每天工作就有小帮手在旁边！[赞R]
+·
+#nexaura[话题]#  #营销工具[话题]#  #AI工具[话题]# #AI营销[话题]# #营销[话题]# #营销策略[话题]# #chatgpt[话题]# #chatgpt指令[话题]# #自媒体[话题]# #自媒体运营[话题]#</p>
+      <div class="imgs"><a href="imgs/69204eca000000001f0081dd/0.jpg" target="_blank"><img loading="lazy" src="imgs/69204eca000000001f0081dd/0.jpg" alt=""></a><a href="imgs/69204eca000000001f0081dd/1.jpg" target="_blank"><img loading="lazy" src="imgs/69204eca000000001f0081dd/1.jpg" alt=""></a><a href="imgs/69204eca000000001f0081dd/2.jpg" target="_blank"><img loading="lazy" src="imgs/69204eca000000001f0081dd/2.jpg" alt=""></a><a href="imgs/69204eca000000001f0081dd/3.jpg" target="_blank"><img loading="lazy" src="imgs/69204eca000000001f0081dd/3.jpg" alt=""></a><a href="https://sns-i11.rednotecdn.com/spectrum/1040g34o31p57meac26505peut8v19mpq3frhong?imageView2/2/w/1440/format/webp&amp;ap=1&amp;sc=DETAIL&amp;sign=19213ab7a8374d36600ccf504608906e&amp;t=6a30cce0&amp;src=A" target="_blank"><img loading="lazy" src="https://sns-i11.rednotecdn.com/spectrum/1040g34o31p57meac26505peut8v19mpq3frhong?imageView2/2/w/1440/format/webp&amp;ap=1&amp;sc=DETAIL&amp;sign=19213ab7a8374d36600ccf504608906e&amp;t=6a30cce0&amp;src=A" alt=""></a><a href="imgs/69204eca000000001f0081dd/5.jpg" target="_blank"><img loading="lazy" src="imgs/69204eca000000001f0081dd/5.jpg" alt=""></a></div>
+      <div class="stats">
+        <span>♥ <b>371</b> 赞</span>
+        <span>☆ <b>561</b> 藏</span>
+        <span>💬 <b>9</b> 评</span>
+        <span class="muted">🖼 6 图 · Malaysia</span>
+      </div>
+      <div class="author">
+        <div class="ava">N</div>
+        <div>
+          <b>Nexaura谈营销</b> <span class="muted">@42612971930</span>
+          <div class="amuted">67 粉 · 3 关注 · ♂
+            · 发文 27</div>
+          <div class="abio">随时与你分享营销的大小事, 用最有趣的方式讲述营销专业知识</div>
+        </div>
+      </div>
+      <details>
+        <summary>高赞评论 6 条 · 评论者画像 6 人 <span class="muted">（全帖共 9 评，抽样高赞）</span></summary>
+        <table><tr>
+          <td class="rk">1</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">直充 很方便 一分钟就开好了 。很稳定#三人plus共享专拍[goods]#  #个人plus独享专拍[goods]#  [赞R][萌萌哒R][萌萌哒R][萌萌哒R][派对R][派对R][派对R][色色R][派对R][派对R]</td>
+          <td class="who"><b>🉑乐</b><span>173粉 · Guangdong ♂</span><i>喜欢吃吃喝喝，玩玩乐乐，欢迎推荐</i></td>
+        </tr><tr>
+          <td class="rk">2</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">@问一问 帮我把图片里的内容全部复制出来</td>
+          <td class="who"><b>momo</b><span>120粉 · Shanghai —</span></td>
+        </tr><tr>
+          <td class="rk">3</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">@问一问 帮我把图片里的内容全部复制出来</td>
+          <td class="who"><b>长歌有和、</b><span>95粉 · Guangdong ♀</span><i>新疆体制内裸辞
+
+重生之我在广州做外贸</i></td>
+        </tr><tr>
+          <td class="rk">4</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">@问一问 帮我把全部图片上展示的全部文案有序整理出来</td>
+          <td class="who"><b>窝嫩蝶</b><span>83粉 · Singapore —</span></td>
+        </tr><tr>
+          <td class="rk">5</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt"> @问一问ai 帮我把图片里的内容全部复制出来，包括英文</td>
+          <td class="who"><b>stx1331</b><span>37粉 · Jiangsu —</span></td>
+        </tr><tr>
+          <td class="rk">6</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">@问一问 帮我把图片里的内容全部复制出来</td>
+          <td class="who"><b>不开心就会生气</b><span>120粉 · Guangdong ♀</span><i>🫶🏻分享 探店 日常 
+☝🏻前SHEIN 跨境人/品牌出海
+📮 sissyaa0233@gmail.com</i></td>
+        </tr></table>
+      </details>
+    </article>
+<article class="card" data-search="别碰再营销广告了！2026 meta 逻辑彻底翻篇 最近很多朋友跟我反馈，原来那套“冷热分离”、“再营销”的策略彻底不灵了…
+	
+作为经历过再营销 30 倍 roas 时代的投手，我也很难受😨，但必须承认：meta 的“技术红利”已经结束，现在是“内容驱动”的天下。
+	
+老吴今天把这套最新的架构逻辑整理成了截图，建议收藏研究。👆（详见图中干货）
+	
+核心逻辑只有一句话：放弃操控，学会顺应。
+	
+📍 为什么再营销没用了？
+后台数据不会骗人，你以为在投热用户，其实算法偷偷在帮你跑新客。别在自动挡时代死磕手动换挡。
+📍 极简架构怎么搭？
+不再需要复杂的层级，给 ai 足够的学习空间。你的内容就是你的导航，内容即定位！
+📍 回归人类本质
+算法把我们逼回了原点：你的内容用户真的喜欢吗？他们真的想买吗？
+	
+❗️❗️预告：
+这期图文只是正片预告，详细的讲解➕实操视频（包含 13 个真实爆款素材深度拆解）即将在明天发出！我会带你实地看一遍我们的内部素材库，看看这些逻辑是怎么落地的✅
+	
+在这个认知差决定盈利空间的时代，顺应算法，才能找回你失踪的 roas！🚀
+#facebook广告[话题]# #facebook广告代投[话题]# #fb广告[话题]# #fb代投[话题]# #独立站推广[话题]# #独立站引流[话题]# #独立站推广引流[话题]# #meta广告[话题]# #跨境电商独立站[话题]# #独立站广告[话题]#">
+      <header>
+        <span class="badge">normal</span>
+        <h2>别碰再营销广告了！2026 Meta 逻辑彻底翻篇</h2>
+      </header>
+      <p class="desc">最近很多朋友跟我反馈，原来那套“冷热分离”、“再营销”的策略彻底不灵了…
+	
+作为经历过再营销 30 倍 ROAS 时代的投手，我也很难受😨，但必须承认：Meta 的“技术红利”已经结束，现在是“内容驱动”的天下。
+	
+老吴今天把这套最新的架构逻辑整理成了截图，建议收藏研究。👆（详见图中干货）
+	
+核心逻辑只有一句话：放弃操控，学会顺应。
+	
+📍 为什么再营销没用了？
+后台数据不会骗人，你以为在投热用户，其实算法偷偷在帮你跑新客。别在自动挡时代死磕手动换挡。
+📍 极简架构怎么搭？
+不再需要复杂的层级，给 AI 足够的学习空间。你的内容就是你的导航，内容即定位！
+📍 回归人类本质
+算法把我们逼回了原点：你的内容用户真的喜欢吗？他们真的想买吗？
+	
+❗️❗️预告：
+这期图文只是正片预告，详细的讲解➕实操视频（包含 13 个真实爆款素材深度拆解）即将在明天发出！我会带你实地看一遍我们的内部素材库，看看这些逻辑是怎么落地的✅
+	
+在这个认知差决定盈利空间的时代，顺应算法，才能找回你失踪的 ROAS！🚀
+#Facebook广告[话题]# #Facebook广告代投[话题]# #fb广告[话题]# #fb代投[话题]# #独立站推广[话题]# #独立站引流[话题]# #独立站推广引流[话题]# #meta广告[话题]# #跨境电商独立站[话题]# #独立站广告[话题]#</p>
+      <div class="imgs"><a href="https://sns-i11.rednotecdn.com/notes_pre_post/1040g3k031t79g51dme5g5onvhkrkhqppaj5d3vo?imageView2/2/w/1440/format/webp&amp;ap=1&amp;sc=DETAIL&amp;sign=a8a9b17a85a710f9bfa61441b31b2d45&amp;t=6a30ccd7&amp;src=A" target="_blank"><img loading="lazy" src="https://sns-i11.rednotecdn.com/notes_pre_post/1040g3k031t79g51dme5g5onvhkrkhqppaj5d3vo?imageView2/2/w/1440/format/webp&amp;ap=1&amp;sc=DETAIL&amp;sign=a8a9b17a85a710f9bfa61441b31b2d45&amp;t=6a30ccd7&amp;src=A" alt=""></a><a href="imgs/69a5805d00000000230389c2/1.jpg" target="_blank"><img loading="lazy" src="imgs/69a5805d00000000230389c2/1.jpg" alt=""></a><a href="imgs/69a5805d00000000230389c2/2.jpg" target="_blank"><img loading="lazy" src="imgs/69a5805d00000000230389c2/2.jpg" alt=""></a><a href="imgs/69a5805d00000000230389c2/3.jpg" target="_blank"><img loading="lazy" src="imgs/69a5805d00000000230389c2/3.jpg" alt=""></a><a href="imgs/69a5805d00000000230389c2/4.jpg" target="_blank"><img loading="lazy" src="imgs/69a5805d00000000230389c2/4.jpg" alt=""></a><a href="imgs/69a5805d00000000230389c2/5.jpg" target="_blank"><img loading="lazy" src="imgs/69a5805d00000000230389c2/5.jpg" alt=""></a></div>
+      <div class="stats">
+        <span>♥ <b>35</b> 赞</span>
+        <span>☆ <b>54</b> 藏</span>
+        <span>💬 <b>5</b> 评</span>
+        <span class="muted">🖼 6 图 · Australia</span>
+      </div>
+      <div class="author">
+        <div class="ava">咔</div>
+        <div>
+          <b>咔咔广告投咖</b> <span class="muted">@kakalaowu2024</span>
+          <div class="amuted">5477 粉 · 25 关注 · ♂
+            · 发文 95</div>
+          <div class="abio">🔥咔咔团队 | 让客户主动找你，而不是你找客户
+👉打造 “一体化数字增长引擎”精准提升您的广告ROAS
+✅谷歌/Meta官方认证合作伙伴
+🙋‍♀️合作请找小助理 -&gt; ‍@咔咔小助理</div>
+        </div>
+      </div>
+      <details>
+        <summary>高赞评论 2 条 · 评论者画像 2 人 <span class="muted">（全帖共 5 评，抽样高赞）</span></summary>
+        <table><tr>
+          <td class="rk">1</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">认真的吗？新老用户价值能一样？漏斗不分层展示同一批素材吗</td>
+          <td class="who"><b>KKmao</b><span>773粉 · Hubei —</span><i>VeryFb论坛Google区版主
+✅擅长Googleads+Facebookads双渠道
+📈操盘20+电商项目0~1 起量盈利
+📊消耗$kw级别
+代投&amp;陪跑带教 欢迎私信合作咨询</i></td>
+        </tr><tr>
+          <td class="rk">2</td>
+          <td class="lk">♥ 2</td>
+          <td class="txt">Meta 的流量 已经非常差 非常差劲</td>
+          <td class="who"><b>绳网大神</b><span>7808粉 · Shanghai —</span><i>还有多少岁月可以玩乐，不要到了走不动的年纪，守着一大堆资产在家看电视。</i></td>
+        </tr></table>
+      </details>
+    </article>
+<article class="card" data-search="品牌、营销、运营、推广，真不是一回事！！！ 品牌、营销、运营、推广
+很多时候，这些概念很容易被混淆
+从而导致品牌战略失焦和资源错配、工作分配混乱…[失望r]
+有些时候无法定义问题以及由谁解决[呃r]
+	
+今天1文说清楚品牌、营销、运营、推广的区别
+希望能帮企业或品牌理清概念逻辑
+帮咱们从业者理清发展路径
+	
+其实，
+㊙️品牌、营销、运营、推广之间是相互协同的逻辑关系
+✅品牌定义我是谁？
+品牌是根基，解决品牌体系框架与品牌形象人设问题；
+✅营销规划如何卖爆我？
+营销是引擎，解决如何买我、如何卖爆我的产品卖货问题；
+✅推广解决如何曝光我？
+推广是喇叭，帮品牌与产品打入消费者心智、挤入购买选项；
+✅运营解决如何让留住并爱上我？
+运营是交朋友，给品牌拉好感、与消费者建立长期友好的关系链接；
+	
+你能分清4大概念吗？
+你是从事哪个岗？
+大胆开麦：欢迎评论区分享槽点or疑惑点[害羞r]
+	
+我是@惊艳文案菌-品牌咨询策划
+持续分享品牌干货/营销干货/策划干货/热点趋势洞察
+欢迎关㊗️ 一起打破成长信息差🚀🚀🚀
+	
+#品牌营销[话题]# #营销[话题]# #品牌策划[话题]# #品牌[话题]# #市场营销[话题]# #商业思维[话题]# #品牌推广[话题]# #营销笔记[话题]# #运营学习[话题]# #干货分享[话题]#">
+      <header>
+        <span class="badge">normal</span>
+        <h2>品牌、营销、运营、推广，真不是一回事！！！</h2>
+      </header>
+      <p class="desc">品牌、营销、运营、推广
+很多时候，这些概念很容易被混淆
+从而导致品牌战略失焦和资源错配、工作分配混乱…[失望R]
+有些时候无法定义问题以及由谁解决[呃R]
+	
+今天1文说清楚品牌、营销、运营、推广的区别
+希望能帮企业或品牌理清概念逻辑
+帮咱们从业者理清发展路径
+	
+其实，
+㊙️品牌、营销、运营、推广之间是相互协同的逻辑关系
+✅品牌定义我是谁？
+品牌是根基，解决品牌体系框架与品牌形象人设问题；
+✅营销规划如何卖爆我？
+营销是引擎，解决如何买我、如何卖爆我的产品卖货问题；
+✅推广解决如何曝光我？
+推广是喇叭，帮品牌与产品打入消费者心智、挤入购买选项；
+✅运营解决如何让留住并爱上我？
+运营是交朋友，给品牌拉好感、与消费者建立长期友好的关系链接；
+	
+你能分清4大概念吗？
+你是从事哪个岗？
+大胆开麦：欢迎评论区分享槽点or疑惑点[害羞R]
+	
+我是@惊艳文案菌-品牌咨询策划
+持续分享品牌干货/营销干货/策划干货/热点趋势洞察
+欢迎关㊗️ 一起打破成长信息差🚀🚀🚀
+	
+#品牌营销[话题]# #营销[话题]# #品牌策划[话题]# #品牌[话题]# #市场营销[话题]# #商业思维[话题]# #品牌推广[话题]# #营销笔记[话题]# #运营学习[话题]# #干货分享[话题]#</p>
+      <div class="imgs"><a href="imgs/6909cc46000000000300c9c9/0.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/0.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/1.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/1.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/2.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/2.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/3.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/3.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/4.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/4.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/5.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/5.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/6.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/6.jpg" alt=""></a><a href="imgs/6909cc46000000000300c9c9/7.jpg" target="_blank"><img loading="lazy" src="imgs/6909cc46000000000300c9c9/7.jpg" alt=""></a></div>
+      <div class="stats">
+        <span>♥ <b>4024</b> 赞</span>
+        <span>☆ <b>3868</b> 藏</span>
+        <span>💬 <b>24</b> 评</span>
+        <span class="muted">🖼 8 图 · Shanghai</span>
+      </div>
+      <div class="author">
+        <div class="ava">惊</div>
+        <div>
+          <b>惊艳文案菌-品牌咨询策划</b> <span class="muted">@728931862</span>
+          <div class="amuted">4797 粉 · 322 关注 · ♀
+            · 发文 179</div>
+          <div class="abio">💁🏻‍♀️10+｜一个0-1-N的品牌养成系策划人
+✅大厂→乙方全案咨询策划㊙️品牌打造｜营销策略｜热点洞察｜职场成长❤️持续分享策划/品牌/营销/热点干货🚀打破信息差 做你的成长加油站</div>
+        </div>
+      </div>
+      <details>
+        <summary>高赞评论 10 条 · 评论者画像 10 人 <span class="muted">（全帖共 24 评，抽样高赞）</span></summary>
+        <table><tr>
+          <td class="rk">1</td>
+          <td class="lk">♥ 12</td>
+          <td class="txt">然而大多数公司需要的只是一个人即是品牌又是营销还是推广也是运营[笑哭R][笑哭R][笑哭R]</td>
+          <td class="who"><b>栗子快要学废了</b><span>19粉 · Guangdong ♀</span><i>把每个「快要废了」的瞬间，
+变成「差点就会了」的证明。
+痛苦与进步，本是一体两面。</i></td>
+        </tr><tr>
+          <td class="rk">2</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">想找长久稳定动态高的团队长可以了解下今年新出的首富庄园[飞吻R]</td>
+          <td class="who"><b>羡仙</b><span>1粉 · Henan ♂</span></td>
+        </tr><tr>
+          <td class="rk">3</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">理清品牌等概念区别，相互协同超重要😎 快分享！</td>
+          <td class="who"><b>抹茶星冰乐</b><span>23粉 · Guangdong ♂</span><i>虽然生活给了我很多的压力，但是努力积极向上，何尝不是对生活的憧憬</i></td>
+        </tr><tr>
+          <td class="rk">4</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">那 #品牌运营[搜索高亮]# 是品牌还是运营啊[doge]</td>
+          <td class="who"><b>小红薯686E4B91</b><span>0粉 · — ♂</span></td>
+        </tr><tr>
+          <td class="rk">5</td>
+          <td class="lk">♥ 1</td>
+          <td class="txt">蹲蹲</td>
+          <td class="who"><b>哈路芺</b><span>5粉 · Guangdong ♀</span></td>
+        </tr><tr>
+          <td class="rk">6</td>
+          <td class="lk">♥ 1</td>
+          <td class="txt">够清晰</td>
+          <td class="who"><b>不如叫我nina</b><span>104粉 · Guangdong ♀</span><i>深漂夫妻做饭日常</i></td>
+        </tr><tr>
+          <td class="rk">7</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">这种一般找什么公司做呢，广告公司吗</td>
+          <td class="who"><b>椰子冻~zZ</b><span>68粉 · Beijing ♀</span></td>
+        </tr><tr>
+          <td class="rk">8</td>
+          <td class="lk">♥ 11</td>
+          <td class="txt">品牌+营销+推广=运营，运作起来，经营下去[微笑R]</td>
+          <td class="who"><b>走丢的查理</b><span>56粉 · Yunnan ♀</span><i>冷白皮喜欢用</i></td>
+        </tr><tr>
+          <td class="rk">9</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">我有需求，怎么跟你联系</td>
+          <td class="who"><b>星墨</b><span>9粉 · — —</span></td>
+        </tr><tr>
+          <td class="rk">10</td>
+          <td class="lk">♥ 1</td>
+          <td class="txt">太多人分不清品牌有什么了</td>
+          <td class="who"><b>Jessica</b><span>112粉 · — ♀</span><i>你好，這裡是Jessica</i></td>
+        </tr></table>
+      </details>
+    </article>
+<article class="card" data-search="本人也来发一下 被搬运了很多次的一组[萌萌哒r][萌萌哒r]红薯福利加了几张没发过的嘻嘻
+@卷卷子 拍的我">
+      <header>
+        <span class="badge">normal</span>
+        <h2>本人也来发一下</h2>
+      </header>
+      <p class="desc">被搬运了很多次的一组[萌萌哒R][萌萌哒R]红薯福利加了几张没发过的嘻嘻
+@卷卷子 拍的我</p>
+      
+      <div class="stats">
+        <span>♥ <b>23.0万</b> 赞</span>
+        <span>☆ <b>1.7万</b> 藏</span>
+        <span>💬 <b>1612</b> 评</span>
+        <span class="muted">🖼 8 图 · —</span>
+      </div>
+      <div class="author">
+        <div class="ava">H</div>
+        <div>
+          <b>HelloKittyyy_</b> <span class="muted">@412144944</span>
+          <div class="amuted">12.1万 粉 · 83 关注 · ♀
+            · 发文 81</div>
+          <div class="abio">168 92
+🫘同名
+仿拍、搬运须艾特</div>
+        </div>
+      </div>
+      <details>
+        <summary>高赞评论 5 条 · 评论者画像 0 人 <span class="muted">（全帖共 10 评，抽样高赞）</span></summary>
+        <table><tr>
+          <td class="rk">1</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">有一种感觉 太漂亮了好喜欢</td>
+          <td class="who"><b>馅饼</b><span>（未取画像）</span></td>
+        </tr><tr>
+          <td class="rk">2</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">求裙子链接</td>
+          <td class="who"><b>🥥</b><span>（未取画像）</span></td>
+        </tr><tr>
+          <td class="rk">3</td>
+          <td class="lk">♥ 1</td>
+          <td class="txt">求图</td>
+          <td class="who"><b>可爱的小奶糖</b><span>（未取画像）</span></td>
+        </tr><tr>
+          <td class="rk">4</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt"></td>
+          <td class="who"><b>十恶不赦</b><span>（未取画像）</span></td>
+        </tr><tr>
+          <td class="rk">5</td>
+          <td class="lk">♥ 0</td>
+          <td class="txt">用什么设备拍的呀@问一问</td>
+          <td class="who"><b>&amp;.</b><span>（未取画像）</span></td>
+        </tr></table>
+      </details>
+    </article>
+</div>
+<script>
+function filt(){var q=document.getElementById('q').value.toLowerCase();
+  document.querySelectorAll('.card').forEach(function(c){
+    c.style.display=c.dataset.search.includes(q)?'':'none';});}
+</script>
+</body></html>
