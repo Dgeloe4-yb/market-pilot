@@ -108,6 +108,7 @@ export default function Result({ data }) {
         <div className="rounded-2xl border border-ink-200 bg-surface p-4">
           <div className="mb-2.5 text-[12px] font-700 text-ink-600">核心关注点</div>
           <div className="flex flex-wrap gap-1.5">{(dim.关注点 || []).slice(0, 8).map((d, i) => <span key={i} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-0.5 text-[12px] text-blue-700">{d.name} <b>{d.count}</b></span>)}</div>
+          {data.aspects_uncovered && <div className="mt-2.5 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-2 text-[11.5px] leading-snug text-blue-700">{data.aspects_uncovered}</div>}
         </div>
       </div>
 
