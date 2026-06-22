@@ -1,0 +1,37 @@
+# ── secrets（绝不进 git）──
+collector/deepseek_key.txt
+*.key
+.env
+.env.*
+
+# ── 前端依赖 / 构建产物 ──
+node_modules/
+dist/
+*.local
+
+# ── Python ──
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ── 爬来的原始数据（含真实用户图片/库，走 scp 单独传，绝不进公司仓库）──
+collector/data/
+*.db
+
+# ── 跑批输出日志 / 含真实用户原文的样本（草稿，不进仓库）──
+*.out
+collector/run_report.json
+collector/sample_pipeline.json
+
+# ── 论文文本草稿 / 临时文件 ──
+_*.txt
+
+# ── 编辑器本地配置 ──
+.claude/
+
+# ── 编辑器 / 系统 ──
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

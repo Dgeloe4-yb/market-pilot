@@ -1,0 +1,42 @@
+# ============================================================
+# Market Pilot · 后端常驻服务（systemd）
+# 放到服务器： /etc/systemd/system/marketpilot.service
+# 作用：让 serve.py 以「公开模式」开机自启、崩溃自动拉起
+# 启用：
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now marketpilot
+#   sudo systemctl status marketpilot      # 看是否 running
+#   journalctl -u marketpilot -f           # 看实时日志
+# ============================================================
+
+[Unit]
+Description=Market Pilot backend (serve.py, public mode)
+After=network.target
+
+[Service]
+Type=simple
+User=intern
+WorkingDirectory=/home/intern/marketpilot/collector
+
+# 公开模式开关（关看板 + 绑回环 + 限流 + 不弹浏览器）
+Environment=MP_PUBLIC=1
+Environment=PYTHONIOENCODING=utf-8
+# 限流可调（默认 5 次/60 秒/IP）
+Environment=MP_RATE_MAX=5
+Environment=MP_RATE_WIN=60
+
+# —— DeepSeek key ——（二选一，推荐方案 B 更安全）
+# 方案 A：直接写在这（简单，但 .service 文件 root 可读）
+# Environment=DEEPSEEK_KEY=替换成真实key
+#
+# 方案 B（推荐）：放到受保护文件，里面写一行  DEEPSEEK_KEY=sk-xxxx
+#   echo 'DEEPSEEK_KEY=替换成真实key' > /home/intern/marketpilot/.env
+#   chmod 600 /home/intern/marketpilot/.env
+EnvironmentFile=/home/intern/marketpilot/.env
+
+ExecStart=/usr/bin/python3 serve.py tesla
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
