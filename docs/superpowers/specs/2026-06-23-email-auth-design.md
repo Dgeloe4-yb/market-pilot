@@ -145,7 +145,8 @@
 
 ## 7. 前端（React）
 
-- **改造已存在的 `src/pages/Login.jsx`**：保留 UI 框架（Digital Blue 左右分栏），**移除**演示文案（"30 万真实人设/85%"——与"真实不编"冲突）、demo 默认值、假"企业 SSO"按钮；表单接 `/api/auth/login`。
+- **改造已存在的 `src/pages/Login.jsx`**：保留 UI 框架（Digital Blue 左右分栏），表单接 `/api/auth/login`。
+  - 注：演示文案（"30 万真实人设/85%"）、假"企业 SSO"按钮等 UI 字样，**本期不动**——用户后续会统一改前端文案。本期只接登录逻辑，不碰这些视觉文字。
 - **新增页面**：
   - 注册页（`Register`）。
   - 找回密码页（`Forgot`）+ 重置密码页（`Reset`，读 URL token）。
