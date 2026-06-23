@@ -213,13 +213,13 @@ export default function Research() {
   useEffect(() => {
     let alive = true
     setPhase('running'); setProgress({ stage: 'start' }); setResult(null); setMessage(''); setError(''); setActive(0); setManual({})
-    fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}`).then((r) => r.json()).then((j) => {
+    fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}`, { credentials: 'include' }).then((r) => r.json()).then((j) => {
       if (!alive) return
       if (j.kind === 'chat') { setMessage(j.message); setPhase('chat') }
       else if (j.kind === 'reject') { setMessage(j.message); setPhase('reject') }
       else if (j.kind === 'pass' && j.job_id) {
         pollRef.current = setInterval(() => {
-          fetch(`${API}/api/job?id=${j.job_id}`).then((r) => r.json()).then((job) => {
+          fetch(`${API}/api/job?id=${j.job_id}`, { credentials: 'include' }).then((r) => r.json()).then((job) => {
             if (!alive) return
             if (job.status === 'running') setProgress(job.progress || { stage: 'start' })
             else if (job.status === 'done') { clearInterval(pollRef.current); setResult(job.result); setProgress(job.result?.provenance ? { stage: 'done', ...job.result.provenance } : { stage: 'done' }); setPhase('done') }
