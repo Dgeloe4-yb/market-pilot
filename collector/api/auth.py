@@ -2,10 +2,16 @@
 """auth 路由。"""
 import os
 from fastapi import APIRouter, Response, HTTPException, Depends, Request
-from api import db, security as sec, mailer, models
+from api import db, security as sec, mailer, models, ratelimit
 from api.deps import current_user, COOKIE_NAME
 
 router = APIRouter(prefix="/api/auth")
+
+# 限流常量（单进程内存固定窗口）
+LOGIN_MAX, LOGIN_WINDOW = 10, 5 * 60        # 每 IP / 每邮箱 5 分钟 10 次
+REGISTER_MAX, REGISTER_WINDOW = 5, 60 * 60  # 每 IP 1 小时 5 次
+FORGOT_MAX, FORGOT_WINDOW = 5, 60 * 60      # 每 IP / 每邮箱 1 小时 5 次
+RATE_LIMIT_MSG = "尝试过于频繁，请稍后再试"
 
 FRONTEND_BASE = os.environ.get("FRONTEND_BASE", "http://localhost:5173")
 SESSION_DAYS = 30
@@ -18,7 +24,10 @@ def _set_session_cookie(resp: Response, user_id: int):
                     secure=COOKIE_SECURE, max_age=SESSION_DAYS * 24 * 3600)
 
 @router.post("/register")
-def register(body: models.RegisterIn):
+def register(body: models.RegisterIn, request: Request):
+    ip = ratelimit.client_ip(request)
+    if not ratelimit.check(f"register:ip:{ip}", REGISTER_MAX, REGISTER_WINDOW):
+        raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     email = sec.normalize_email(body.email)
     if db.get_user_by_email(email):
         raise HTTPException(status_code=409, detail="该邮箱已注册")
@@ -38,8 +47,13 @@ def verify(token: str):
     return {"ok": True, "message": "邮箱验证成功，请登录"}
 
 @router.post("/login")
-def login(body: models.LoginIn, resp: Response):
+def login(body: models.LoginIn, resp: Response, request: Request):
     email = sec.normalize_email(body.email)
+    ip = ratelimit.client_ip(request)
+    ip_ok = ratelimit.check(f"login:ip:{ip}", LOGIN_MAX, LOGIN_WINDOW)
+    email_ok = ratelimit.check(f"login:email:{email}", LOGIN_MAX, LOGIN_WINDOW)
+    if not (ip_ok and email_ok):
+        raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     user = db.get_user_by_email(email)
     if not user or not sec.verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="邮箱或密码错误")
@@ -61,8 +75,13 @@ def me(user=Depends(current_user)):
     return {"email": user["email"], "is_verified": bool(user["is_verified"])}
 
 @router.post("/forgot")
-def forgot(body: models.ForgotIn):
+def forgot(body: models.ForgotIn, request: Request):
     email = sec.normalize_email(body.email)
+    ip = ratelimit.client_ip(request)
+    ip_ok = ratelimit.check(f"forgot:ip:{ip}", FORGOT_MAX, FORGOT_WINDOW)
+    email_ok = ratelimit.check(f"forgot:email:{email}", FORGOT_MAX, FORGOT_WINDOW)
+    if not (ip_ok and email_ok):
+        raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     user = db.get_user_by_email(email)
     if user:  # 邮箱不存在也返回相同提示，防枚举
         token = sec.new_token()
