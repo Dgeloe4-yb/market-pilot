@@ -30,6 +30,18 @@ check("新用户未验证", db.get_user_by_email("a@x.com")["is_verified"], 0)
 db.set_verified(uid)
 check("置验证后 is_verified=1", db.get_user_by_id(uid)["is_verified"], 1)
 
+from api import security as sec
+
+# ---- security 层 ----
+h = sec.hash_password("secret123")
+check("哈希不等于明文", h != "secret123", True)
+check("正确密码校验通过", sec.verify_password("secret123", h), True)
+check("错误密码校验失败", sec.verify_password("wrong", h), False)
+check("邮箱归一为小写去空格", sec.normalize_email("  A@X.com "), "a@x.com")
+check("未过期判断", sec.is_expired(sec.future_iso(1)), False)
+check("已过期判断", sec.is_expired(sec.future_iso(-1)), True)
+check("两次 token 不同", sec.new_token() != sec.new_token(), True)
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
