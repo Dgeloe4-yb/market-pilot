@@ -123,6 +123,38 @@ check("新密码可登录", r.status_code, 200)
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
 check("旧密码失效 401", r.status_code, 401)
 
+import gov3_run, gate
+# 打桩：route 直接放行 + run 立即返回假报告（不调 LLM）
+gate.route = lambda q: {"kind": "pass", "message": ""}
+gov3_run.run_with_progress = lambda q, progress=None: {"执行摘要": "假报告", "query": q}
+
+# 未登录调 run → 401
+fresh = TestClient(app_mod.app)
+r = fresh.get("/api/run?q=特斯拉反响")
+check("未登录调 run 401", r.status_code, 401)
+
+# 登录后调 run
+client.post("/api/auth/login", json={"email": "u@test.com", "password": "newpass1234"})
+r = client.get("/api/run?q=特斯拉反响")
+check("登录后 run 返回 job_id", "job_id" in r.json(), True)
+jid = r.json()["job_id"]
+
+# 轮询 job 到 done
+import time
+for _ in range(50):
+    jr = client.get(f"/api/job?id={jid}").json()
+    if jr["status"] == "done":
+        break
+    time.sleep(0.05)
+check("job 完成", jr["status"], "done")
+
+# 报告已落库且属于该用户
+r = client.get("/api/reports")
+check("历史报告列表非空", len(r.json()["reports"]) >= 1, True)
+rid = r.json()["reports"][0]["id"]
+r = client.get(f"/api/reports/{rid}")
+check("报告详情含内容", r.json()["report"]["执行摘要"], "假报告")
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
