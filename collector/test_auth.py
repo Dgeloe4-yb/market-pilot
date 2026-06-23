@@ -53,6 +53,58 @@ check("verify 邮件含链接", "token=T1" in _sent[-1][2], True)
 mailer.send_reset("a@x.com", "http://localhost/reset?token=T2")
 check("reset 邮件含链接", "token=T2" in _sent[-1][2], True)
 
+from fastapi.testclient import TestClient
+from api import app as app_mod
+
+# 测试中拦截发信，捕获链接
+_links = {}
+def _capture(to, subj, html):
+    import re
+    m = re.search(r'token=([\w\-]+)', html)
+    _links[to] = m.group(1) if m else None
+mailer.set_sender(_capture)
+
+client = TestClient(app_mod.app)
+
+# 注册
+r = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
+check("注册成功", r.status_code, 200)
+r2 = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
+check("重复邮箱 409", r2.status_code, 409)
+r3 = client.post("/api/auth/register", json={"email": "bad", "password": "pw12345678"})
+check("邮箱格式非法 422", r3.status_code, 422)
+r4 = client.post("/api/auth/register", json={"email": "w@test.com", "password": "short"})
+check("弱密码 422", r4.status_code, 422)
+
+# 未验证不能登录
+r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
+check("未验证登录 403", r.status_code, 403)
+
+# 验证邮箱
+tok = _links["u@test.com"]
+r = client.get(f"/api/auth/verify?token={tok}")
+check("验证成功", r.status_code, 200)
+r = client.get(f"/api/auth/verify?token={tok}")
+check("token 用过再验 400", r.status_code, 400)
+
+# 登录（成功后带 cookie）
+r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
+check("验证后登录成功", r.status_code, 200)
+check("登录设了 session cookie", "mp_session" in r.cookies, True)
+
+# /me（TestClient 自动保留 cookie）
+r = client.get("/api/auth/me")
+check("me 返回当前用户", r.json()["email"], "u@test.com")
+
+# 密码错
+r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "wrongpass1"})
+check("密码错 401", r.status_code, 401)
+
+# 登出后 me 401
+client.post("/api/auth/logout")
+r = client.get("/api/auth/me")
+check("登出后 me 401", r.status_code, 401)
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
