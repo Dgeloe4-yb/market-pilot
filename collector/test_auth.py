@@ -155,6 +155,15 @@ rid = r.json()["reports"][0]["id"]
 r = client.get(f"/api/reports/{rid}")
 check("报告详情含内容", r.json()["report"]["执行摘要"], "假报告")
 
+# 第二个用户不能读第一个用户的 job（IDOR 防护）
+client2 = TestClient(app_mod.app)
+client2.post("/api/auth/register", json={"email": "u2@test.com", "password": "pw12345678"})
+tok2 = _links["u2@test.com"]
+client2.get(f"/api/auth/verify?token={tok2}")
+client2.post("/api/auth/login", json={"email": "u2@test.com", "password": "pw12345678"})
+r = client2.get(f"/api/job?id={jid}")
+check("第二用户读他人 job 404", r.status_code, 404)
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
