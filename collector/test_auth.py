@@ -164,6 +164,49 @@ client2.post("/api/auth/login", json={"email": "u2@test.com", "password": "pw123
 r = client2.get(f"/api/job?id={jid}")
 check("第二用户读他人 job 404", r.status_code, 404)
 
+# ---- 限流（ratelimit）----
+from api import ratelimit, auth as auth_mod
+ratelimit.reset()  # 清掉前面 auth 测试积累的计数，避免污染
+
+# 单元：窗口内放行到上限，超限拒绝
+ratelimit.reset()
+allowed = [ratelimit.check("k", 3, 60) for _ in range(3)]
+check("窗口内未超限全放行", allowed, [True, True, True])
+check("超限被拒", ratelimit.check("k", 3, 60), False)
+
+# monkeypatch _now 推进过窗口 → 重新放行
+_base = ratelimit._now()
+ratelimit._now = lambda: _base + 61
+check("过窗口后重新放行", ratelimit.check("k", 3, 60), True)
+ratelimit._now = lambda: _base  # 还原可控时间
+import time as _t
+ratelimit._now = _t.time
+
+# reset 清空状态
+ratelimit.reset()
+check("reset 后重新放行", ratelimit.check("k", 1, 60), True)
+
+# client_ip 优先级
+class _FakeReq:
+    def __init__(self, headers, host):
+        self.headers = headers
+        self.client = type("C", (), {"host": host})()
+check("XFF 取首个", ratelimit.client_ip(_FakeReq({"x-forwarded-for": "1.1.1.1, 2.2.2.2"}, "9.9.9.9")), "1.1.1.1")
+check("无 XFF 用 X-Real-IP", ratelimit.client_ip(_FakeReq({"x-real-ip": "3.3.3.3"}, "9.9.9.9")), "3.3.3.3")
+check("都无则用 client.host", ratelimit.client_ip(_FakeReq({}, "9.9.9.9")), "9.9.9.9")
+
+# 端点 429：超过 LOGIN_MAX 次错误登录后出现 429
+ratelimit.reset()
+rl_client = TestClient(app_mod.app)
+saw_429 = False
+for _ in range(auth_mod.LOGIN_MAX + 2):
+    rr = rl_client.post("/api/auth/login", json={"email": "rl@test.com", "password": "wrongpass1"})
+    if rr.status_code == 429:
+        saw_429 = True
+        break
+check("登录超限触发 429", saw_429, True)
+ratelimit.reset()  # 清掉，避免影响后续
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
