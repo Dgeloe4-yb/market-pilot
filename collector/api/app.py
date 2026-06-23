@@ -19,6 +19,9 @@ app.add_middleware(
 
 app.include_router(auth.router)
 
+from api import product
+app.include_router(product.router)
+
 @app.get("/api/health")
 def health():
     return {"ok": True}
