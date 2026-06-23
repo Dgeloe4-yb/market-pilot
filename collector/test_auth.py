@@ -42,6 +42,17 @@ check("未过期判断", sec.is_expired(sec.future_iso(1)), False)
 check("已过期判断", sec.is_expired(sec.future_iso(-1)), True)
 check("两次 token 不同", sec.new_token() != sec.new_token(), True)
 
+from api import mailer
+
+# ---- mailer 层（注入假发信，不真发）----
+_sent = []
+mailer.set_sender(lambda to, subj, html: _sent.append((to, subj, html)))
+mailer.send_verify("a@x.com", "http://localhost/verify?token=T1")
+check("verify 邮件发给正确收件人", _sent[-1][0], "a@x.com")
+check("verify 邮件含链接", "token=T1" in _sent[-1][2], True)
+mailer.send_reset("a@x.com", "http://localhost/reset?token=T2")
+check("reset 邮件含链接", "token=T2" in _sent[-1][2], True)
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
