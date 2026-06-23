@@ -21,4 +21,6 @@ export const authApi = {
   verify: (token) => call('/api/auth/verify?token=' + encodeURIComponent(token)),
   forgot: (email) => call('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email }) }),
   reset: (token, password) => call('/api/auth/reset', { method: 'POST', body: JSON.stringify({ token, password }) }),
+  reports: () => call('/api/reports'),
+  report: (id) => call('/api/reports/' + id),
 }
