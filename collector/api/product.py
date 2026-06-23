@@ -26,16 +26,21 @@ def run(q: str, user=Depends(current_user)):
                 JOBS[jid]["progress"] = dict(state)
         try:
             res = gov3_run.run_with_progress(q, progress=prog)
-            JOBS[jid] = {"status": "done", "result": res}
+            JOBS[jid] = {"status": "done", "result": res, "user_id": uid}
             db.save_report(uid, q, json.dumps(res, ensure_ascii=False), sec.now_iso())
         except Exception as e:
-            JOBS[jid] = {"status": "error", "error": str(e)[:200]}
+            JOBS[jid] = {"status": "error", "error": str(e)[:200], "user_id": uid}
     threading.Thread(target=work, daemon=True).start()
     return {"kind": "pass", "job_id": jid}
 
 @router.get("/job")
 def job(id: str, user=Depends(current_user)):
-    return JOBS.get(id, {"status": "unknown"})
+    j = JOBS.get(id)
+    if not j:
+        return {"status": "unknown"}
+    if j.get("user_id") != user["id"]:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return j
 
 @router.get("/reports")
 def reports(user=Depends(current_user)):
