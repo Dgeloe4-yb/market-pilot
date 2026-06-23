@@ -105,6 +105,24 @@ client.post("/api/auth/logout")
 r = client.get("/api/auth/me")
 check("登出后 me 401", r.status_code, 401)
 
+# 找回密码
+r = client.post("/api/auth/forgot", json={"email": "u@test.com"})
+check("forgot 已注册邮箱 200", r.status_code, 200)
+r = client.post("/api/auth/forgot", json={"email": "nobody@test.com"})
+check("forgot 不存在邮箱也 200(防枚举)", r.status_code, 200)
+check("forgot 不存在邮箱不发信", "nobody@test.com" in _links, False)
+
+# 重置
+rtok = _links["u@test.com"]
+r = client.post("/api/auth/reset", json={"token": rtok, "password": "newpass1234"})
+check("重置成功", r.status_code, 200)
+r = client.post("/api/auth/reset", json={"token": rtok, "password": "newpass1234"})
+check("重置 token 用过再用 400", r.status_code, 400)
+r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "newpass1234"})
+check("新密码可登录", r.status_code, 200)
+r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
+check("旧密码失效 401", r.status_code, 401)
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
