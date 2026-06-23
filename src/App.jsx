@@ -8,6 +8,11 @@ import Account from './pages/Account.jsx'
 import Solutions from './pages/Solutions.jsx'
 import Tech from './pages/Tech.jsx'
 import Login from './pages/Login.jsx'
+import Register from './pages/Register.jsx'
+import Forgot from './pages/Forgot.jsx'
+import Reset from './pages/Reset.jsx'
+import Verify from './pages/Verify.jsx'
+import RequireAuth from './components/RequireAuth.jsx'
 
 function SiteLayout({ children }) {
   return (
@@ -35,8 +40,12 @@ export default function App() {
         <Route path="/tech" element={<SiteLayout><Tech /></SiteLayout>} />
         <Route path="/account" element={<SiteLayout><Account /></SiteLayout>} />
         {/* Research workbench owns the whole viewport */}
-        <Route path="/research" element={<Research />} />
+        <Route path="/research" element={<RequireAuth><Research /></RequireAuth>} />
         <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/forgot" element={<Forgot />} />
+        <Route path="/reset" element={<Reset />} />
+        <Route path="/verify" element={<Verify />} />
         {/* unknown paths (incl. removed /pricing) → home */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
