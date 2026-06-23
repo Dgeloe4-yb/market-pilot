@@ -28,7 +28,7 @@ export default function Account() {
   useEffect(() => {
     let alive = true
     authApi.reports()
-      .then((list) => { if (alive) setReports(Array.isArray(list) ? list : []) })
+      .then((res) => { if (alive) setReports(Array.isArray(res?.reports) ? res.reports : []) })
       .catch((e) => { if (alive) setListError(e.message || '加载失败') })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
