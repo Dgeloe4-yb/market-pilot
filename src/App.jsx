@@ -38,7 +38,7 @@ export default function App() {
         <Route path="/" element={<SiteLayout><Home /></SiteLayout>} />
         <Route path="/solutions" element={<SiteLayout><Solutions /></SiteLayout>} />
         <Route path="/tech" element={<SiteLayout><Tech /></SiteLayout>} />
-        <Route path="/account" element={<SiteLayout><Account /></SiteLayout>} />
+        <Route path="/account" element={<RequireAuth><SiteLayout><Account /></SiteLayout></RequireAuth>} />
         {/* Research workbench owns the whole viewport */}
         <Route path="/research" element={<RequireAuth><Research /></RequireAuth>} />
         <Route path="/login" element={<Login />} />

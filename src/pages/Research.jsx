@@ -6,7 +6,7 @@ import Result from '../workbench/Result.jsx'
 import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
 
 // 同源相对请求：调用 `${API}/api/run` → `/api/run`。
-// 本地经 Vite 代理转发到 :8000，线上经 nginx 转发到后端。不写死地址，两边都对。
+// 本地经 Vite 代理转发到 :8001，线上经 nginx 转发到后端。不写死地址，两边都对。
 const API = ''
 const RANK = { start: 0, corpus: 1, denoise: 2, match: 3, answer: 4, aggregate: 5, done: 6 }
 const ATT_DOT = { 正面: 'bg-blue-500', 中性: 'bg-ink-300', 负面: 'bg-ink-600', 无相关经验: 'bg-ink-200' }
@@ -329,7 +329,7 @@ export default function Research() {
             </div>
           )}
 
-          {phase === 'error' && <div className="mt-4 text-[13px] text-ink-500">出错：{error}（确认 collector 服务在 :8000 运行）</div>}
+          {phase === 'error' && <div className="mt-4 text-[13px] text-ink-500">出错：{error}（确认 collector 服务在 :8001 运行）</div>}
           <div className="mt-auto pt-6 text-[11px] text-ink-400">数据来源：真实爬取的小红书特斯拉语料 · 个人信息已脱敏 · 以上由 AI 生成</div>
         </div>
 
