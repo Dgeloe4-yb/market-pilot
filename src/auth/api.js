@@ -1,4 +1,6 @@
-const BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8001'
+// 同源相对请求（与 Research.jsx 一致）：本地经 Vite 代理转发到 :8001，线上经 nginx 转发。
+// 必须同源——session cookie 是 SameSite=Lax，跨域 fetch 不会携带。
+const BASE = import.meta.env.VITE_API_BASE || ''
 
 async function call(path, opts = {}) {
   const res = await fetch(BASE + path, {
