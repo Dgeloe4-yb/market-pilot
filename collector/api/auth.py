@@ -59,3 +59,23 @@ def logout(request: Request, resp: Response):
 @router.get("/me")
 def me(user=Depends(current_user)):
     return {"email": user["email"], "is_verified": bool(user["is_verified"])}
+
+@router.post("/forgot")
+def forgot(body: models.ForgotIn):
+    email = sec.normalize_email(body.email)
+    user = db.get_user_by_email(email)
+    if user:  # 邮箱不存在也返回相同提示，防枚举
+        token = sec.new_token()
+        db.create_token(user["id"], token, "reset", sec.future_iso(1))
+        mailer.send_reset(email, f"{FRONTEND_BASE}/reset?token={token}")
+    return {"ok": True, "message": "若该邮箱已注册，重置邮件已发送"}
+
+@router.post("/reset")
+def reset(body: models.ResetIn):
+    row = db.get_token(body.token, "reset")
+    if not row or row["used_at"] or sec.is_expired(row["expires_at"]):
+        raise HTTPException(status_code=400, detail="重置链接无效或已过期")
+    db.update_password(row["user_id"], sec.hash_password(body.password))
+    db.mark_token_used(body.token, sec.now_iso())
+    db.delete_user_sessions(row["user_id"])  # 改密后所有旧登录失效
+    return {"ok": True, "message": "密码已重置，请用新密码登录"}
