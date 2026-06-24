@@ -23,4 +23,6 @@ export const authApi = {
   reset: (token, password) => call('/api/auth/reset', { method: 'POST', body: JSON.stringify({ token, password }) }),
   reports: () => call('/api/reports'),
   report: (id) => call('/api/reports/' + id),
+  changePassword: (current_password, new_password) =>
+    call('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
 }
