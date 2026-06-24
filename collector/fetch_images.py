@@ -1,5 +1,5 @@
 """
-把 mp.db 里每篇笔记的原图下载到本地 collector/imgs/<note_id>/<i>.webp
+把 early_test.db 里每篇笔记的原图下载到本地 collector/imgs/<note_id>/<i>.webp
 用法：python fetch_images.py
 下完后再跑 view.py，看板会自动引用本地图（不再怕签名 URL 过期裂图）。
 """
