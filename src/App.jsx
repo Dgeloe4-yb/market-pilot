@@ -6,6 +6,7 @@ import Home from './pages/Home.jsx'
 import Research from './pages/Research.jsx'
 import Account from './pages/Account.jsx'
 import Settings from './pages/Settings.jsx'
+import ReportView from './pages/ReportView.jsx'
 import Solutions from './pages/Solutions.jsx'
 import Tech from './pages/Tech.jsx'
 import Login from './pages/Login.jsx'
@@ -43,6 +44,8 @@ export default function App() {
         <Route path="/settings" element={<RequireAuth><SiteLayout><Settings /></SiteLayout></RequireAuth>} />
         {/* Research workbench owns the whole viewport */}
         <Route path="/research" element={<RequireAuth><Research /></RequireAuth>} />
+        {/* 历史报告 1:1 回放，复用 Research 的回放模式，同样占满视口 */}
+        <Route path="/report/:id" element={<RequireAuth><ReportView /></RequireAuth>} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/forgot" element={<Forgot />} />
