@@ -198,7 +198,7 @@ function CompactReport({ rep }) {
 export default function Research() {
   const navigate = useNavigate()
   const { state } = useLocation()
-  const prompt = state?.prompt || '我想看看在小红书平台上，大家对特斯拉这款汽车的真实反响'
+  const prompt = state?.prompt   // 必须由首页输入框/示例带入；无 prompt 不自动跑（见下方 effect 跳回首页）
 
   const [phase, setPhase] = useState('running')
   const [progress, setProgress] = useState({ stage: 'start' })
@@ -211,6 +211,7 @@ export default function Research() {
   const pollRef = useRef(null)
 
   useEffect(() => {
+    if (!prompt) { navigate('/'); return }   // 没带研究问题 → 回首页发起，绝不自动跑写死的 case
     let alive = true
     setPhase('running'); setProgress({ stage: 'start' }); setResult(null); setMessage(''); setError(''); setActive(0); setManual({})
     fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}`, { credentials: 'include' }).then((r) => r.json()).then((j) => {

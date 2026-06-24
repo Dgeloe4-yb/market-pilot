@@ -43,12 +43,6 @@ export default function NavBar() {
               <span aria-hidden>→]</span> 登录
             </Link>
           )}
-          <Link
-            to="/research"
-            className="rounded-full bg-ink-900 px-4 py-2 text-[14px] font-600 text-white transition-transform hover:-translate-y-0.5"
-          >
-            开始研究
-          </Link>
           {!loading && user && <UserMenu />}
           <button className="grid h-9 w-9 place-items-center rounded-full text-ink-600 hover:bg-ink-100 md:hidden">
             <IconMenu />
