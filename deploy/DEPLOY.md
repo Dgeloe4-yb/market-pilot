@@ -129,3 +129,19 @@ sudo systemctl reload nginx            # 改了 nginx 配置后
 - `MP_RATE_MAX`（默认 5）= 每 IP 每窗口最多请求次数
 - `MP_RATE_WIN`（默认 60）= 窗口秒数
 改完 `sudo systemctl daemon-reload && sudo systemctl restart marketpilot` 生效。
+
+---
+
+## 邮箱登录 API（FastAPI, 8001）
+
+新增的注册/登录/报告服务跑在 `127.0.0.1:8001`（uvicorn 起 `api.app:app`），由
+`marketpilot-api.service` 常驻，nginx 的 `/api/` 反代到它（与 serve.py:8000 互不影响）。
+
+1. 服务器装依赖：`pip install -r collector/requirements.txt`
+2. 配 Resend：在服务器 `collector/resend_key.txt` 放 API Key（勿进 git）；或写进 service 的 `RESEND_API_KEY` / `.env`。
+3. DNS：在 Spaceship 给 marketpilot.worldon.ai 配 Resend 提供的 SPF/DKIM/DMARC 记录。
+4. 装服务：`cp deploy/marketpilot-api.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now marketpilot-api`
+5. nginx：合入 `/api/` location（已指向 8001），`nginx -t && systemctl reload nginx`
+6. 验证：`curl https://marketpilot.worldon.ai/api/health` → `{"ok":true}`
+
+> 注：生产 `COOKIE_SECURE=1`，cookie 只在 HTTPS 下下发，确保经 nginx 443 回源访问。

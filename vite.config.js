@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     port: 5173,
     open: true,
-    // 本地把 /api 转发到后端 serve.py（线上由 nginx 做同样的事）
-    proxy: { '/api': 'http://localhost:8000' },
+    // 本地把 /api 转发到 FastAPI 登录+产品服务（线上由 nginx 做同样的事）
+    proxy: { '/api': 'http://localhost:8001' },
   },
 })

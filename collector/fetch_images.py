@@ -1,5 +1,5 @@
 """
-把 mp.db 里每篇笔记的原图下载到本地 collector/imgs/<note_id>/<i>.webp
+把 early_test.db 里每篇笔记的原图下载到本地 collector/imgs/<note_id>/<i>.webp
 用法：python fetch_images.py
 下完后再跑 view.py，看板会自动引用本地图（不再怕签名 URL 过期裂图）。
 """
@@ -12,7 +12,7 @@ import sqlite3                                             # 读库
 import urllib.request                                      # 下载
 from PIL import Image                                      # 统一转 JPEG（小红书 webp 浏览器不一定认）
 
-DB = "mp.db"                                               # 数据库
+DB = "early_test.db"                                       # 数据库（早期遗留小库）
 IMGDIR = "imgs"                                            # 本地图片根目录
 UA = {"User-Agent": "Mozilla/5.0"}                         # 伪装常规浏览器，CDN 才给图
 

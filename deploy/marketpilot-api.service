@@ -1,0 +1,37 @@
+# ============================================================
+# Market Pilot · 邮箱登录 / 产品 API（FastAPI + uvicorn，systemd）
+# 放到服务器： /etc/systemd/system/marketpilot-api.service
+# 作用：让 api.app:app 以 8001 端口开机自启、崩溃自动拉起
+# 启用：
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now marketpilot-api
+#   sudo systemctl status marketpilot-api      # 看是否 running
+#   journalctl -u marketpilot-api -f           # 看实时日志
+#
+# 与 marketpilot.service（serve.py:8000，看板/采集）并存，端口/职责互不重叠。
+# ============================================================
+
+[Unit]
+Description=Market Pilot API (FastAPI auth + product)
+After=network.target
+
+[Service]
+Type=simple
+User=intern
+WorkingDirectory=/home/intern/marketpilot/collector
+
+Environment=PYTHONIOENCODING=utf-8
+# 生产：cookie 只走 HTTPS（前端经 nginx 443 回源）
+Environment=COOKIE_SECURE=1
+Environment=FRONTEND_BASE=https://marketpilot.worldon.ai
+Environment=CORS_ORIGINS=https://marketpilot.worldon.ai
+# Resend key：二选一 —— 直接写在这（root 可读），或放进受保护的 .env（推荐）
+# Environment=RESEND_API_KEY=__set_on_server__
+EnvironmentFile=/home/intern/marketpilot/.env
+
+ExecStart=/usr/bin/python3 -m uvicorn api.app:app --host 127.0.0.1 --port 8001
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
