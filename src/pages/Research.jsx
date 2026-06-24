@@ -6,7 +6,7 @@ import Result from '../workbench/Result.jsx'
 import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
 
 // 同源相对请求：调用 `${API}/api/run` → `/api/run`。
-// 本地经 Vite 代理转发到 :8000，线上经 nginx 转发到后端。不写死地址，两边都对。
+// 本地经 Vite 代理转发到 :8001，线上经 nginx 转发到后端。不写死地址，两边都对。
 const API = ''
 const RANK = { start: 0, corpus: 1, denoise: 2, match: 3, answer: 4, aggregate: 5, done: 6 }
 const ATT_DOT = { 正面: 'bg-blue-500', 中性: 'bg-ink-300', 负面: 'bg-ink-600', 无相关经验: 'bg-ink-200' }
@@ -195,31 +195,34 @@ function CompactReport({ rep }) {
   )
 }
 
-export default function Research() {
+export default function Research({ replay }) {
+  // replay：传入已存的完整 result → 回放模式（1:1 还原跑完的样子，不重跑、不调接口）
   const navigate = useNavigate()
   const { state } = useLocation()
-  const prompt = state?.prompt || '我想看看在小红书平台上，大家对特斯拉这款汽车的真实反响'
+  const prompt = replay?.query || state?.prompt   // 回放取存好的提问；实时取首页带入的问题
 
-  const [phase, setPhase] = useState('running')
-  const [progress, setProgress] = useState({ stage: 'start' })
-  const [result, setResult] = useState(null)
+  const [phase, setPhase] = useState(replay ? 'done' : 'running')
+  const [progress, setProgress] = useState(replay?.provenance ? { stage: 'done', ...replay.provenance } : { stage: 'start' })
+  const [result, setResult] = useState(replay || null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  const [active, setActive] = useState(0)        // 当前聚焦的大步
+  const [active, setActive] = useState(replay ? STEP_TITLES.length : 0)   // 回放：所有步骤已完成
   const [manual, setManual] = useState({})       // 完成后手动展开
   const [repOpen, setRepOpen] = useState(true)    // 最终报告汇总卡展开
   const pollRef = useRef(null)
 
   useEffect(() => {
+    if (replay) return                       // 回放模式：不跑、不发任何请求
+    if (!prompt) { navigate('/'); return }   // 没带研究问题 → 回首页发起，绝不自动跑写死的 case
     let alive = true
     setPhase('running'); setProgress({ stage: 'start' }); setResult(null); setMessage(''); setError(''); setActive(0); setManual({})
-    fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}`).then((r) => r.json()).then((j) => {
+    fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}`, { credentials: 'include' }).then((r) => r.json()).then((j) => {
       if (!alive) return
       if (j.kind === 'chat') { setMessage(j.message); setPhase('chat') }
       else if (j.kind === 'reject') { setMessage(j.message); setPhase('reject') }
       else if (j.kind === 'pass' && j.job_id) {
         pollRef.current = setInterval(() => {
-          fetch(`${API}/api/job?id=${j.job_id}`).then((r) => r.json()).then((job) => {
+          fetch(`${API}/api/job?id=${j.job_id}`, { credentials: 'include' }).then((r) => r.json()).then((job) => {
             if (!alive) return
             if (job.status === 'running') setProgress(job.progress || { stage: 'start' })
             else if (job.status === 'done') { clearInterval(pollRef.current); setResult(job.result); setProgress(job.result?.provenance ? { stage: 'done', ...job.result.provenance } : { stage: 'done' }); setPhase('done') }
@@ -233,6 +236,7 @@ export default function Research() {
 
   // 大步聚光：0→1→2 计时推进；到 3（作答）后停住，等后端真实完成
   useEffect(() => {
+    if (replay) return                       // 回放模式：无步进动画
     if (phase !== 'running' && phase !== 'done') return
     if (active >= 3) return
     const t = setTimeout(() => setActive((a) => Math.min(a + 1, 3)), 1900)
@@ -329,7 +333,7 @@ export default function Research() {
             </div>
           )}
 
-          {phase === 'error' && <div className="mt-4 text-[13px] text-ink-500">出错：{error}（确认 collector 服务在 :8000 运行）</div>}
+          {phase === 'error' && <div className="mt-4 text-[13px] text-ink-500">出错：{error}（确认 collector 服务在 :8001 运行）</div>}
           <div className="mt-auto pt-6 text-[11px] text-ink-400">数据来源：真实爬取的小红书特斯拉语料 · 个人信息已脱敏 · 以上由 AI 生成</div>
         </div>
 

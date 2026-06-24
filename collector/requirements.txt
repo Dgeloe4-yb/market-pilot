@@ -1,0 +1,5 @@
+fastapi
+uvicorn[standard]
+bcrypt
+httpx
+pydantic[email]

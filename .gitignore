@@ -35,3 +35,4 @@ _*.txt
 .idea/
 .DS_Store
 Thumbs.db
+collector/resend_key.txt

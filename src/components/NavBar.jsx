@@ -1,6 +1,8 @@
 import { Link, NavLink } from 'react-router-dom'
 import Logo from './Logo.jsx'
-import { IconHelp, IconMenu, IconChevronDown } from './Icons.jsx'
+import { IconMenu, IconChevronDown } from './Icons.jsx'
+import { useAuth } from '../auth/AuthContext.jsx'
+import UserMenu from './UserMenu.jsx'
 
 const NAV = [
   { to: '/tech', label: '技术原理' },
@@ -8,6 +10,7 @@ const NAV = [
 ]
 
 export default function NavBar() {
+  const { user, loading } = useAuth()
   return (
     <header className="sticky top-0 z-40 border-b border-ink-200/70 bg-canvas/80 backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-5 sm:px-8">
@@ -32,15 +35,15 @@ export default function NavBar() {
         </div>
 
         <div className="flex items-center gap-2">
-          <button className="hidden h-9 w-9 place-items-center rounded-full text-ink-500 transition-colors hover:bg-ink-100 sm:grid">
-            <IconHelp />
-          </button>
-          <Link
-            to="/research"
-            className="rounded-full bg-ink-900 px-4 py-2 text-[14px] font-600 text-white transition-transform hover:-translate-y-0.5"
-          >
-            开始研究
-          </Link>
+          {!loading && !user && (
+            <Link
+              to="/login"
+              className="hidden items-center gap-1 rounded-full px-3.5 py-2 text-[14px] font-600 text-ink-700 transition-colors hover:text-ink-900 sm:inline-flex"
+            >
+              <span aria-hidden>→]</span> 登录
+            </Link>
+          )}
+          {!loading && user && <UserMenu />}
           <button className="grid h-9 w-9 place-items-center rounded-full text-ink-600 hover:bg-ink-100 md:hidden">
             <IconMenu />
           </button>
