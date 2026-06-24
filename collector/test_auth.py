@@ -207,6 +207,30 @@ for _ in range(auth_mod.LOGIN_MAX + 2):
 check("登录超限触发 429", saw_429, True)
 ratelimit.reset()  # 清掉，避免影响后续
 
+# ---- /me 含 created_at ----
+import api.ratelimit as _rl
+_rl.reset()
+client.post("/api/auth/login", json={"email": "u@test.com", "password": "newpass1234"})
+_me = client.get("/api/auth/me").json()
+check("me 返回含 created_at", "created_at" in _me and bool(_me["created_at"]), True)
+
+# ---- change-password ----
+# 未登录 401
+_fresh = TestClient(app_mod.app)
+_r = _fresh.post("/api/auth/change-password", json={"current_password": "newpass1234", "new_password": "changed12345"})
+check("未登录改密 401", _r.status_code, 401)
+# 当前密码错 400
+_r = client.post("/api/auth/change-password", json={"current_password": "WRONGpw", "new_password": "changed12345"})
+check("当前密码错改密 400", _r.status_code, 400)
+# 正确改密成功
+_r = client.post("/api/auth/change-password", json={"current_password": "newpass1234", "new_password": "changed12345"})
+check("正确改密成功", _r.status_code, 200)
+# 改后旧会话失效（同一 client 的 cookie 已被踢）
+check("改密后旧会话失效(me 401)", client.get("/api/auth/me").status_code, 401)
+# 新密码可登录
+_rl.reset()
+check("新密码可登录", client.post("/api/auth/login", json={"email": "u@test.com", "password": "changed12345"}).status_code, 200)
+
 def _summary():
     print(f"\n{sum(_res)}/{len(_res)} passed")
     sys.exit(0 if all(_res) else 1)
