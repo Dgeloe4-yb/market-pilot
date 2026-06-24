@@ -1,7 +1,7 @@
 # Market Pilot · 交接文档 (handoff)
 
 > 给「新 session 的 Claude」与用户接续用。读完这份就能无缝继续。
-> 最后更新：**邮箱登录功能全栈完成（分支 `feat/email-auth`，未合并 main）+ 站壳登录态整合进行中**。见 §-2（最新）。早前的 P0 内核迭代/GitLab/部署见 §-1。
+> 最后更新：**邮箱登录全栈完成 + 站壳登录态整合 + 历史报告 1:1 回放 全部完成（分支 `feat/email-auth`，未合并 main）。唯一外部待办=Resend 发信（等 mentor）。** 见 §-2（最新）。早前的 P0 内核迭代/GitLab/部署见 §-1。
 
 ---
 
@@ -16,7 +16,15 @@
 - **审查修掉的真 bug**：①`/api/job` 越权(IDOR)已加归属校验；②Account 历史没解包 `{reports:[...]}` 已修。
 - **测试**：`collector/test_auth.py`（`python test_auth.py`，临时 APP_DB 不碰真库、打桩不真发信/不调 LLM）。
 
-**B. 进行中**：`docs/superpowers/plans/2026-06-24-auth-site-integration.md`（7 任务：导航栏感知登录态 + /settings 设置页[只放真实字段] + /account 改纯历史记录 + 后端 /me 增 created_at、新增 /change-password）。spec 见 `docs/superpowers/specs/2026-06-24-auth-site-integration-design.md`。
+**B. 站壳登录态整合（已完成）**：导航栏感知登录态（未登录显「登录」/已登录显头像下拉：邮箱·历史记录·设置·退出，删了帮助按钮）；新建 `/settings` 设置页（**只放真实字段**：邮箱/验证状态/注册日期 + 修改密码，无任何伪造字段/付费 tab）；`/account` 改为纯「历史记录」页；后端 `/me` 增返 created_at + 新增 `/change-password`（校验当前密码、改后踢全部会话）。spec/plan：`docs/superpowers/*/2026-06-24-auth-site-integration*`。
+
+**C. 历史报告 1:1 回放（已完成）**：新建 `/report/:id` 回放页——点历史记录进入，**1:1 还原当时跑完的样子**（左栏流水线各步已完成可展开溯源 + 右栏完整报告 + 提问回显，无假加载）。实现=**复用 Research 加 `replay` 入参**（传入已存完整 result 即跳过 fetch/轮询/动画，以 done 态渲染）；**不重跑、不调 DeepSeek**，只读 `/api/reports/:id`。spec：`docs/superpowers/specs/2026-06-24-history-replay-design.md`。
+
+**D. 一批 UX 修复（已完成）**：① 头像下拉悬停空隙导致点不到 → top-full+pt-2 透明桥接；② 登录后跳 `/research` 自动跑 case → 改跳首页 `/`；③ 删「开始研究」导航按钮 + 删首页「开始演示研究」按钮 + `/research` 无 prompt 跳回首页 + 空输入提示不跑 —— **全站再无"点一下就拿写死问题真跑、烧 DeepSeek"的入口**；④ Account 历史列表正确解包 `{reports:[...]}`；⑤ `/api/job` 越权(IDOR)加归属校验。
+
+**E. 收尾**：`mp.db`→`early_test.db` 改名 + 3 处引用更新（已完成，零残留）。
+
+**⚠ 数据来源说明**：回溯读的是 `app.db/user_reports` 里存下的完整 result JSON——历史里那些当时没真正跑完/报错的记录，回放也是不完整的（存的是当时真实状态）。要干净演示数据就跑几个能完整出报告的 case。
 
 **C. 怎么跑（本地自测，不依赖 Resend）**
 ```
