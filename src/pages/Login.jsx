@@ -17,7 +17,7 @@ export default function Login() {
     setErr(''); setBusy(true)
     try {
       await login(email, password)
-      navigate('/research')
+      navigate('/')   // 登录后落首页（让用户自己发起研究），不直接进工作台自动跑 case
     } catch (e2) {
       setErr(e2.message)
     } finally {
