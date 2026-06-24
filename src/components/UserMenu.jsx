@@ -41,11 +41,15 @@ export default function UserMenu() {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-11 w-56 overflow-hidden rounded-2xl border border-ink-200 bg-surface shadow-lg">
-          <div className="px-4 py-3 text-[13px] text-ink-500 break-all border-b border-ink-100">{user.email}</div>
-          <button onClick={() => { setOpen(false); navigate('/account') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">历史记录</button>
-          <button onClick={() => { setOpen(false); navigate('/settings') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">设置</button>
-          <button onClick={handleLogout} className="block w-full border-t border-ink-100 px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">退出登录</button>
+        // top-full 紧贴按钮底部 + pt-2 透明桥接：把视觉间距留在悬停区内，
+        // 鼠标从头像滑到菜单全程连续，不会触发 mouseleave 提前关闭。
+        <div className="absolute right-0 top-full w-56 pt-2">
+          <div className="overflow-hidden rounded-2xl border border-ink-200 bg-surface shadow-lg">
+            <div className="px-4 py-3 text-[13px] text-ink-500 break-all border-b border-ink-100">{user.email}</div>
+            <button onClick={() => { setOpen(false); navigate('/account') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">历史记录</button>
+            <button onClick={() => { setOpen(false); navigate('/settings') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">设置</button>
+            <button onClick={handleLogout} className="block w-full border-t border-ink-100 px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">退出登录</button>
+          </div>
         </div>
       )}
     </div>
