@@ -5,6 +5,7 @@ import Footer from './components/Footer.jsx'
 import Home from './pages/Home.jsx'
 import Research from './pages/Research.jsx'
 import Account from './pages/Account.jsx'
+import Settings from './pages/Settings.jsx'
 import Solutions from './pages/Solutions.jsx'
 import Tech from './pages/Tech.jsx'
 import Login from './pages/Login.jsx'
@@ -39,6 +40,7 @@ export default function App() {
         <Route path="/solutions" element={<SiteLayout><Solutions /></SiteLayout>} />
         <Route path="/tech" element={<SiteLayout><Tech /></SiteLayout>} />
         <Route path="/account" element={<RequireAuth><SiteLayout><Account /></SiteLayout></RequireAuth>} />
+        <Route path="/settings" element={<RequireAuth><SiteLayout><Settings /></SiteLayout></RequireAuth>} />
         {/* Research workbench owns the whole viewport */}
         <Route path="/research" element={<RequireAuth><Research /></RequireAuth>} />
         <Route path="/login" element={<Login />} />
