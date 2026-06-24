@@ -195,22 +195,24 @@ function CompactReport({ rep }) {
   )
 }
 
-export default function Research() {
+export default function Research({ replay }) {
+  // replay：传入已存的完整 result → 回放模式（1:1 还原跑完的样子，不重跑、不调接口）
   const navigate = useNavigate()
   const { state } = useLocation()
-  const prompt = state?.prompt   // 必须由首页输入框/示例带入；无 prompt 不自动跑（见下方 effect 跳回首页）
+  const prompt = replay?.query || state?.prompt   // 回放取存好的提问；实时取首页带入的问题
 
-  const [phase, setPhase] = useState('running')
-  const [progress, setProgress] = useState({ stage: 'start' })
-  const [result, setResult] = useState(null)
+  const [phase, setPhase] = useState(replay ? 'done' : 'running')
+  const [progress, setProgress] = useState(replay?.provenance ? { stage: 'done', ...replay.provenance } : { stage: 'start' })
+  const [result, setResult] = useState(replay || null)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  const [active, setActive] = useState(0)        // 当前聚焦的大步
+  const [active, setActive] = useState(replay ? STEP_TITLES.length : 0)   // 回放：所有步骤已完成
   const [manual, setManual] = useState({})       // 完成后手动展开
   const [repOpen, setRepOpen] = useState(true)    // 最终报告汇总卡展开
   const pollRef = useRef(null)
 
   useEffect(() => {
+    if (replay) return                       // 回放模式：不跑、不发任何请求
     if (!prompt) { navigate('/'); return }   // 没带研究问题 → 回首页发起，绝不自动跑写死的 case
     let alive = true
     setPhase('running'); setProgress({ stage: 'start' }); setResult(null); setMessage(''); setError(''); setActive(0); setManual({})
@@ -234,6 +236,7 @@ export default function Research() {
 
   // 大步聚光：0→1→2 计时推进；到 3（作答）后停住，等后端真实完成
   useEffect(() => {
+    if (replay) return                       // 回放模式：无步进动画
     if (phase !== 'running' && phase !== 'done') return
     if (active >= 3) return
     const t = setTimeout(() => setActive((a) => Math.min(a + 1, 3)), 1900)

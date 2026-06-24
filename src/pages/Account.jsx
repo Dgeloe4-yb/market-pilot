@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { authApi } from '../auth/api.js'
-import Result from '../workbench/Result.jsx'
 import { IconChart } from '../components/Icons.jsx'
 
 function fmtTime(ts) {
@@ -12,14 +11,10 @@ function fmtTime(ts) {
 }
 
 export default function Account() {
+  const navigate = useNavigate()
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(true)
   const [listError, setListError] = useState('')
-
-  const [selectedId, setSelectedId] = useState(null)
-  const [detail, setDetail] = useState(null)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [detailError, setDetailError] = useState('')
 
   useEffect(() => {
     let alive = true
@@ -29,20 +24,6 @@ export default function Account() {
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [])
-
-  async function openReport(id) {
-    setSelectedId(id)
-    setDetail(null)
-    setDetailError('')
-    setDetailLoading(true)
-    try {
-      setDetail(await authApi.report(id))
-    } catch (e) {
-      setDetailError(e.message || '加载失败')
-    } finally {
-      setDetailLoading(false)
-    }
-  }
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-12 sm:px-8">
@@ -75,10 +56,8 @@ export default function Account() {
             {reports.map((r) => (
               <li key={r.id}>
                 <button
-                  onClick={() => openReport(r.id)}
-                  className={`flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors ${
-                    selectedId === r.id ? 'bg-blue-50' : 'hover:bg-ink-50'
-                  }`}
+                  onClick={() => navigate('/report/' + r.id)}
+                  className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left transition-colors hover:bg-ink-50"
                 >
                   <span className="truncate text-[14px] font-600 text-ink-800">{r.query}</span>
                   <span className="shrink-0 font-mono text-[12px] text-ink-400">{fmtTime(r.created_at)}</span>
@@ -88,18 +67,6 @@ export default function Account() {
           </ul>
         )}
       </div>
-
-      {selectedId && (
-        <div className="mt-6">
-          {detailLoading ? (
-            <div className="rounded-3xl border border-ink-200 bg-surface px-5 py-10 text-center text-[13px] text-ink-400">加载报告中…</div>
-          ) : detailError ? (
-            <div className="rounded-3xl border border-ink-200 bg-surface px-5 py-10 text-center text-[13px] text-ink-500">出错：{detailError}</div>
-          ) : detail?.report ? (
-            <Result data={detail.report} />
-          ) : null}
-        </div>
-      )}
     </div>
   )
 }
