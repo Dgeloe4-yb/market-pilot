@@ -1,7 +1,92 @@
 # Market Pilot · 交接文档 (handoff)
 
 > 给「新 session 的 Claude」与用户接续用。读完这份就能无缝继续。
-> 最后更新：**动作3 全栈完成**（离线底座 + 运行引擎 + 真实产品前端 + 结构化报告 + 脱敏层），MVP 可跑端到端。首页(板块一 Home)待迁移。
+> 最后更新：**邮箱登录功能全栈完成（分支 `feat/email-auth`，未合并 main）+ 站壳登录态整合进行中**。见 §-2（最新）。早前的 P0 内核迭代/GitLab/部署见 §-1。
+
+---
+
+## -2. 最新：邮箱登录功能（分支 `feat/email-auth`，**未合并 main**）
+
+**做到哪了：** 邮箱+密码登录**核心全栈已完成并验证**（后端 47/47 测试 + 浏览器端到端通过）。当前正在补"登录态融入站壳"的前端（导航栏/设置页/历史记录），按计划逐任务做。
+
+**A. 已完成（在 `feat/email-auth` 分支上，~18 commits）**
+- **后端**：新建 FastAPI 服务 `collector/api/`（与老 `serve.py` 看板分离，老看板不动）。模块：`db.py`(独立 `app.db`，4 表 app_users/email_tokens/sessions/user_reports) · `security.py`(bcrypt/token/过期) · `mailer.py`(Resend 适配器，**无 key 时把链接打到控制台**) · `models.py` · `deps.py`(current_user 鉴权) · `auth.py`(注册/验证/登录/登出/me/找回/重置) · `product.py`(迁移 /api/run /api/job 加鉴权 + 报告按账号落库 + /api/reports) · `ratelimit.py`(内存限流) · `app.py`(装配+CORS)。
+- **前端**：`src/auth/`(api.js 同源相对请求 + AuthContext) · 改造 Login 接真 · 新增 Register/Forgot/Reset/Verify 页 · RequireAuth 守卫 · Account 页历史报告列表+详情。
+- **同源关键决策**：session cookie 是 **SameSite=Lax，跨域 fetch 不携带** → 前端全部走**同源相对请求**，Vite 代理 `/api`→**8001**（不是 8000！老 serve.py 看板才是 8000），生产 nginx 同样 `/api`→8001。
+- **审查修掉的真 bug**：①`/api/job` 越权(IDOR)已加归属校验；②Account 历史没解包 `{reports:[...]}` 已修。
+- **测试**：`collector/test_auth.py`（`python test_auth.py`，临时 APP_DB 不碰真库、打桩不真发信/不调 LLM）。
+
+**B. 进行中**：`docs/superpowers/plans/2026-06-24-auth-site-integration.md`（7 任务：导航栏感知登录态 + /settings 设置页[只放真实字段] + /account 改纯历史记录 + 后端 /me 增 created_at、新增 /change-password）。spec 见 `docs/superpowers/specs/2026-06-24-auth-site-integration-design.md`。
+
+**C. 怎么跑（本地自测，不依赖 Resend）**
+```
+后端: cd collector && python -m uvicorn api.app:app --port 8001
+前端: cd "D:\market pilot" && npm run dev   # /api 自动代理到 8001
+```
+注册后**验证链接打印在 uvicorn 控制台**（无 Resend key 时），复制 `…/verify?token=…` 打开即激活。已建测试账号：`testui@gmail.com` / `pw12345678`（已验证）。
+
+---
+
+## ⚑ 给「Resend 上线」新 session 的落地清单（独立任务，不碰代码）
+
+> 目标：让验证/重置邮件**真的发出去**（面向**国外用户**，用 **Resend**，零备案）。开发期不需要这一步——只在真要对外放注册时才需要。
+
+**前置（用户做，基本不用找 mentor，除非域名/服务器权限不在手）：**
+1. **注册 Resend**（resend.com，免费档 3000 封/月、100/天，够 MVP），拿 **API Key**。
+2. **验证发信域名**：在 Resend 添加并验证 `marketpilot.worldon.ai`（或 `worldon.ai`），它会给出 **SPF / DKIM（+DMARC）** 记录 → 去 **Spaceship DNS** 添加（用户之前配过 Spaceship，应有权限）。
+3. **发件人地址**：`noreply@marketpilot.worldon.ai`。
+
+**接代码（很简单，已留好插槽）：**
+- key 放服务器 `collector/resend_key.txt`（已在 `.gitignore`），或设环境变量 `RESEND_API_KEY`。`mailer.py` 自动读取：有 key 走 Resend HTTP API，无 key 打印链接。
+- 发件人可用环境变量 `MAIL_FROM` 覆盖（默认 `noreply@marketpilot.worldon.ai`）。
+- 验证：注册一个真实 Gmail，确认收到验证邮件（Resend 发 Gmail 送达率好）。
+
+**部署（FastAPI 服务上线，文件已备好在 `deploy/`）：**
+- `deploy/marketpilot-api.service`（systemd，uvicorn :8001，已含 `COOKIE_SECURE=1`/`FRONTEND_BASE`/`CORS_ORIGINS`，`WorkingDirectory=/home/intern/marketpilot/collector`）。
+- `deploy/nginx-marketpilot.conf` 已把 `/api/` 反代到 8001。
+- 步骤详见 `deploy/DEPLOY.md` 的「邮箱登录 API（FastAPI, 8001）」小节：装依赖 → 放 key → 配 DNS → 装服务 → reload nginx → `curl /api/health`。
+
+**只需问 mentor（田）的：** 域名 `worldon.ai` DNS / 服务器 是否自己有权限改；公司对"以公司域名对外发信"有无合规流程。**技术 key/记录都在 Resend 后台自取，不用找 mentor。**
+
+---
+
+## -1. 最新进展（P0 内核迭代 / GitLab / 上线 / 基建）
+
+**A. P0 内核迭代：query 子维度归纳（已合并 main 6d37a27，已上线生产）**
+- **问题根因**：旧「核心关注点/维度」来自**画像标签**(`_dims` 统计抽样 agent 的 `focus_points`，与 query 无关)。query="特斯拉的颜色"时右栏显示 价格/FSD/转弯半径——完全不对题。这对**所有 query 都错**，颜色只是暴露最明显的用例。
+- **方案**：新增 `collector/induce.py`，在「逐 agent 作答后、报告生成前」插一步。**LLM 只做语义聚类，代码做确定性计数**——LLM(`deepseek-v4-pro`/非思考/temperature=0/json_object) 归纳本批答案实际谈到的 5-8 个子主题 + 把每条表态归类；代码统计人数/正中负/排序。维度稳定(t=0)、计数 100% 可复现。
+- **设计/计划/实现**：`docs/superpowers/specs/2026-06-22-query-conditioned-aspects-design.md` + `plans/2026-06-22-...md`，子代理驱动 TDD，`test_induce.py` 15 断言全绿。
+- **验证**：颜色 query → 个人喜好31/经典耐看21/价格选装17/耐脏10/视觉6(对题)；宽问题"真实反响" → 价格补贴24/讨论热度16/驾驶体验12(未退化)。
+- **改动文件**：`induce.py`(新) + `gov3_run.py`(L11 import、L172-194 插 induce 并改 report_dims) + `Result.jsx` + `Research.jsx`。
+- **两个 bug 修复(code review 抓到)**：①重复计数——LLM 返回 belong:[0,0] 会双计，改 `idx: set()` 计 distinct；②宽问题 uncovered 文案漏入内部答案编号"如i54..."，加 `_clean_uncovered`(`_IDX_RE` 正则剥除) + prompt 禁引编号。
+
+**B. UI 精简（按用户意见，已上线）**
+- 删「整体倾向」面板 → 核心关注点改整宽(94f362b)。
+- 删维度旁 正/中/负 小拆分(MiniPN 组件、Bar 组件)——理解成本高(8c91c78)。
+- `aspects_uncovered` 非空时在核心关注点下显眼蓝框提示。
+- TOC 标签「倾向/关注点」→「核心关注点」。
+
+**C. GitLab 接入（替代 scp 直传）**
+- 仓库：`http://gitlab.nb-ai.com/wangyb/market-pilot.git`(公司自建 GitLab，用户名 wangyb)。
+- **大坑**：`ssh -T git@gitlab.nb-ai.com` 走的是**宿主机 sshd(22端口)不是 GitLab**(反代在别处)，SSH 推不动。**改用 HTTP + Personal Access Token(write_repository)**，Git Credential Manager 缓存凭证，push 成功。
+- **绝不进 git**(用户明确"不进git,scp单独传")：`collector/data/`(42MB真实用户图+tesla.db)、`*.db`、含真实昵称/IP 的 `run_report.json`/`sample_pipeline.json`、`deepseek_key.txt`。已全进 `.gitignore`。
+- mentor 田要看代码：项目是 private，需在 GitLab **Members 加成员**(不是改 Visibility)。
+
+**D. 生产部署（已替换旧版上线）**
+- 服务器 47.251.243.127，`marketpilot.worldon.ai`(HTTPS/certbot Let's Encrypt)。
+- **worldon.ai / www.worldon.ai → 301 跳转 marketpilot**：`deploy/worldon-redirect.conf`(nginx 80端口 return 301) + certbot `--nginx -d` expand 证书覆盖三个域名。Spaceship DNS 两域名都解析到同 IP。
+- 部署流程总结：`deploy/上线全流程总结.md`。新 bundle `index-BUQ77RRq.js` 已上线，首页 200、/api 正常。
+- **安全边界**：owner 看板(/gov*)保持私有(`MP_PUBLIC=1` 时 404，nginx 只反代 /api)。
+
+**E. 全局 CLAUDE.md 更新**(`C:\Users\lenovo\.claude\CLAUDE.md`)
+- 加了 Karpathy 编码准则(Think Before Coding/Simplicity First/Surgical Changes/Goal-Driven Execution，英文逐字完整版)。
+- 加了「教训捕获」偏好规则(犯错→归纳成可复用原则→旧坑自检→通用原则提议进 CLAUDE.md 需确认 / 项目专属交 claude-mem)。**铁律:存原则不存实例。**
+- 用户问"Karpathy 中文版要不要也放"→ 我判定**不必**(同 4 条原则、英文版更全、中文 outcome 是描述非指令、重复违背"存原则不存实例")。
+
+**F. 待办/可选(均未确认)**
+- 把本会话项目级教训写 claude-mem(进行中)。
+- 删冗余的 karpathy-guidelines skill(内容已进 CLAUDE.md)。
+- 下载 karpathy repo 的 EXAMPLES.md/README.zh.md(可选)。
 
 ---
 
