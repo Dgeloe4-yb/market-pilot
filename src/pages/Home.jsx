@@ -3,11 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
-  IconBolt, IconCompass, IconLayers, IconArrowUpRight, IconSparkle,
+  IconCompass, IconLayers, IconSparkle,
 } from '../components/Icons.jsx'
 
-// 真实可跑的示例问题（全部落在 特斯拉 × 小红书 真实数据域内 → 会真正放行作答）
-const DEMO_PROMPT = '我想看看小红书上，大家对特斯拉这款汽车的真实反响。'
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#0066ff', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
   { key: 'fsd', label: '智驾 / FSD 评价', dot: '#3385ff', prompt: '小红书用户怎么评价特斯拉的智能驾驶和 FSD？' },
@@ -32,12 +30,15 @@ export default function Home() {
   const [value, setValue] = useState('')
   const [active, setActive] = useState(null)
 
+  const [hint, setHint] = useState('')
   const pick = (s) => {
     setActive(s.key)
     setValue(s.prompt)
+    setHint('')
   }
   const start = () => {
-    const q = value.trim() || DEMO_PROMPT
+    const q = value.trim()
+    if (!q) { setHint('请先输入你想研究的问题'); return }   // 空输入不再回退写死示例自动跑
     navigate('/research', { state: { prompt: q } })
   }
 
@@ -127,7 +128,9 @@ export default function Home() {
             </div>
           </div>
           <div className="mt-2 text-[12px] text-ink-400">
-            按 <kbd className="rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 font-mono text-[11px]">⌘ Enter</kbd> 开始 · 演示模式下无需登录
+            {hint
+              ? <span className="text-red-500">{hint}</span>
+              : <>按 <kbd className="rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 font-mono text-[11px]">⌘ Enter</kbd> 开始 · 演示模式下无需登录</>}
           </div>
         </motion.div>
 
@@ -264,15 +267,8 @@ export default function Home() {
               把下一个决策,交给真实的声音
             </h2>
             <p className="mx-auto mt-4 max-w-md text-[15px] text-ink-300">
-              现在就跑一遍真实演示研究,完整体验从提问到可溯源报告的全流程。
+              在上方输入你的研究问题,完整体验从提问到可溯源报告的全流程。
             </p>
-            <button
-              onClick={() => navigate('/research', { state: { prompt: DEMO_PROMPT } })}
-              className="mx-auto mt-8 inline-flex items-center gap-2 rounded-full bg-blue-500 px-6 py-3.5 text-[15px] font-600 text-white shadow-[0_16px_40px_-12px_rgba(0,102,255,0.9)] transition-all hover:bg-blue-400 active:scale-[0.98]"
-            >
-              <IconBolt /> 开始演示研究
-              <IconArrowUpRight />
-            </button>
           </div>
         </div>
       </section>
