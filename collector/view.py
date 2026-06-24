@@ -1,5 +1,5 @@
 """
-把 mp.db 渲染成一个干净的本地网页（viewer.html）——给人看的，不是给机器看的。
+把 early_test.db 渲染成一个干净的本地网页（viewer.html）——给人看的，不是给机器看的。
 用法：  python view.py
 然后双击生成的 collector/viewer.html，浏览器打开即可。离线、零依赖、不联网。
 """

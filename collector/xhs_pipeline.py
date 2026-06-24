@@ -256,7 +256,7 @@ class Storage:                                             # 存储接口（约�
 
 
 class SQLiteStorage(Storage):                              # MVP 默认实现：单文件，零运维
-    def __init__(self, path="mp.db"):                      # 库文件路径
+    def __init__(self, path="early_test.db"):              # 库文件路径（早期遗留小库）
         self.db = sqlite3.connect(path)                    # 连接
         self.db.execute("""CREATE TABLE IF NOT EXISTS notes(
             note_id    TEXT PRIMARY KEY,                   -- 幂等键：同一篇只存一份
