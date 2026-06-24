@@ -16,3 +16,7 @@ class ForgotIn(BaseModel):
 class ResetIn(BaseModel):
     token: str
     password: constr(min_length=8)
+
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: constr(min_length=8)

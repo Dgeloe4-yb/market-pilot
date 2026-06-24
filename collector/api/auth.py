@@ -72,7 +72,7 @@ def logout(request: Request, resp: Response):
 
 @router.get("/me")
 def me(user=Depends(current_user)):
-    return {"email": user["email"], "is_verified": bool(user["is_verified"])}
+    return {"email": user["email"], "is_verified": bool(user["is_verified"]), "created_at": user["created_at"]}
 
 @router.post("/forgot")
 def forgot(body: models.ForgotIn, request: Request):
@@ -98,3 +98,11 @@ def reset(body: models.ResetIn):
     db.mark_token_used(body.token, sec.now_iso())
     db.delete_user_sessions(row["user_id"])  # 改密后所有旧登录失效
     return {"ok": True, "message": "密码已重置，请用新密码登录"}
+
+@router.post("/change-password")
+def change_password(body: models.ChangePasswordIn, user=Depends(current_user)):
+    if not sec.verify_password(body.current_password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="当前密码错误")
+    db.update_password(user["id"], sec.hash_password(body.new_password))
+    db.delete_user_sessions(user["id"])  # 改密后踢掉所有会话（含当前）
+    return {"ok": True, "message": "密码已修改，请重新登录"}
