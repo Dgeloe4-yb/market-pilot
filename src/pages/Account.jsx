@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { authApi } from '../auth/api.js'
-import { useAuth } from '../auth/AuthContext.jsx'
 import Result from '../workbench/Result.jsx'
 import { IconChart } from '../components/Icons.jsx'
 
@@ -13,9 +12,6 @@ function fmtTime(ts) {
 }
 
 export default function Account() {
-  const { user, logout } = useAuth()
-  const navigate = useNavigate()
-
   const [reports, setReports] = useState([])
   const [loading, setLoading] = useState(true)
   const [listError, setListError] = useState('')
@@ -48,24 +44,11 @@ export default function Account() {
     }
   }
 
-  async function handleLogout() {
-    await logout()
-    navigate('/login')
-  }
-
   return (
     <div className="mx-auto max-w-6xl px-5 py-12 sm:px-8">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="font-display text-[28px] font-800 tracking-tight text-ink-900">账户中心</h1>
-          <p className="mt-1 text-[14px] text-ink-500">{user?.email}</p>
-        </div>
-        <button
-          onClick={handleLogout}
-          className="rounded-full border border-ink-200 px-5 py-2.5 text-[13.5px] font-600 text-ink-700 transition-colors hover:bg-ink-100"
-        >
-          登出
-        </button>
+      <div>
+        <h1 className="font-display text-[28px] font-800 tracking-tight text-ink-900">历史记录</h1>
+        <p className="mt-1 text-[14px] text-ink-500">你发起过的研究报告</p>
       </div>
 
       <div className="mt-8 overflow-hidden rounded-3xl border border-ink-200 bg-surface">
