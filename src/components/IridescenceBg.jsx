@@ -19,29 +19,29 @@ float noise(vec2 p){
 }
 float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<5;i++){ v += a*noise(p); p *= 2.0; a *= 0.5; } return v; }
 
-// HSL -> RGB,把色相锁死在冷色带,保证不跳暖色
-vec3 hsl2rgb(vec3 c){
-  vec3 rgb = clamp(abs(mod(c.x*6.0 + vec3(0.0,4.0,2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
-  return c.z + c.y * (rgb - 0.5) * (1.0 - abs(2.0*c.z - 1.0));
+// 全光谱皂泡/油膜调色板(干净彩虹) —— Apple「彩虹泡泡」感
+vec3 spectral(float t){
+  return 0.5 + 0.5 * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));
 }
 
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes;
   float asp = uRes.x / max(uRes.y, 1.0);
-  vec2 p = vec2(uv.x * asp, uv.y) * 1.6;
-  float t = uTime * 0.04;
+  vec2 p = vec2((uv.x - 0.5) * asp, uv.y - 0.5) * 3.0;
+  float t = uTime * 0.16;   // 明显加速
 
   // 域扭曲制造油膜流动
   vec2 q = vec2(fbm(p + vec2(0.0, t)), fbm(p + vec2(3.7, -t) + 1.3));
-  vec2 r = vec2(fbm(p + 2.2*q + vec2(1.7, 9.2) + 0.15*t), fbm(p + 2.2*q + vec2(8.3, 2.8) - 0.12*t));
-  float f = fbm(p + 2.5*r);
+  vec2 r = vec2(fbm(p + 1.8*q + 0.5*t), fbm(p + 1.8*q + vec2(5.2, 1.3) - 0.4*t));
+  float field = fbm(p + 2.0*r);
 
-  float n1 = f*0.9 + (r.x - r.y)*0.5 + t*0.25;
-  float n2 = fbm(p*1.3 + r + vec2(2.1, -4.4) - 0.1*t);
-  float h = 0.57 + 0.12 * sin(6.28318 * n1);   // 色相只在 青↔蓝↔紫蓝 之间漂移
-  float s = 0.32 + 0.22 * n2;                  // 低-中饱和(粉彩油膜)
-  float l = 0.86 + 0.07 * (f - 0.5);           // 高亮度 -> 底偏白
-  vec3 col = hsl2rgb(vec3(h, s, l));
+  // 径向皂泡色散环
+  float rad = length(p);
+  float rings = 0.5 + 0.5 * sin(rad * 3.5 - t * 1.1 + field * 5.0);
+
+  float phase = field * 1.1 + rings * 0.4 + 0.12 * t;
+  vec3 col = spectral(phase);
+  col = mix(vec3(1.0), col, 0.45);   // 通透、白底为主(Apple 那种白上浮彩)
   gl_FragColor = vec4(col, 1.0);
 }
 `
