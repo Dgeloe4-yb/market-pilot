@@ -60,7 +60,7 @@ export default function Home() {
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
           </span>
-          真实数据多智能体·每个结论都能溯源一条真实声音
+          对话即洞察
         </motion.div>
 
         <motion.h1
@@ -84,8 +84,7 @@ export default function Home() {
           transition={{ duration: 0.6, delay: 0.18 }}
           className="mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500"
         >
-          Market Pilot 从真实平台数据构建可对话的虚拟用户,问它们,得到有据可查的洞察。
-          每个判断都有原话佐证——没有证据,就标注 NA,绝不编造。
+          用真数据构造智能体·每个结论都能溯源一条真实声音
         </motion.p>
 
         {/* Input box */}
