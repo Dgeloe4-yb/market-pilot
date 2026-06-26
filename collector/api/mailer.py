@@ -35,10 +35,12 @@ def set_sender(fn):
     global _sender
     _sender = fn
 
-def send_verify(to, link):
-    _sender(to, "验证你的 Market Pilot 邮箱",
-            f'<p>点击链接验证邮箱：</p><p><a href="{link}">{link}</a></p><p>24 小时内有效。</p>')
+def send_verify(to, code):
+    _sender(to, "你的 Market Pilot 验证码",
+            f'<p>你的验证码是 <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
+            f'<p>10 分钟内有效。若非本人操作请忽略。</p>')
 
-def send_reset(to, link):
-    _sender(to, "重置你的 Market Pilot 密码",
-            f'<p>点击链接重置密码：</p><p><a href="{link}">{link}</a></p><p>1 小时内有效，若非本人操作请忽略。</p>')
+def send_reset(to, code):
+    _sender(to, "你的 Market Pilot 重置验证码",
+            f'<p>你的重置验证码是 <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
+            f'<p>10 分钟内有效。若非本人操作请忽略。</p>')
