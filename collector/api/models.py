@@ -10,11 +10,17 @@ class LoginIn(BaseModel):
     email: EmailStr
     password: str
 
-class ForgotIn(BaseModel):
+class SendCodeIn(BaseModel):
     email: EmailStr
+    purpose: str  # "verify" | "reset"
+
+class VerifyCodeIn(BaseModel):
+    email: EmailStr
+    code: constr(min_length=6, max_length=6)
 
 class ResetIn(BaseModel):
-    token: str
+    email: EmailStr
+    code: constr(min_length=6, max_length=6)
     password: constr(min_length=8)
 
 class ChangePasswordIn(BaseModel):
