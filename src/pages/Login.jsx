@@ -14,19 +14,17 @@ export default function Login() {
   const [code, setCode] = useState('')
   const [stage, setStage] = useState('login')   // 'login' | 'code'(未激活)
   const [err, setErr] = useState('')
-  const [notRegistered, setNotRegistered] = useState(false)
   const [busy, setBusy] = useState(false)
 
   async function submitLogin(e) {
     e.preventDefault()
-    setErr(''); setNotRegistered(false); setBusy(true)
+    setErr(''); setBusy(true)
     try {
       const r = await login(email, password)
       if (r.needCode) { setStage('code'); return }   // 未激活:就地输码激活
       navigate('/')
     } catch (e2) {
       setErr(e2.message)
-      if (e2.message === '该邮箱未注册') setNotRegistered(true)
     } finally { setBusy(false) }
   }
 
@@ -61,7 +59,8 @@ export default function Login() {
 
           {err && (
             <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-600">
-              {err}{notRegistered && <> · <Link to="/register" className="font-600 underline">去注册</Link></>}
+              {/* "该邮箱未注册" 文案来自后端 auth.py login 的 detail */}
+              {err}{err === '该邮箱未注册' && <> · <Link to="/register" className="font-600 underline">去注册</Link></>}
             </p>
           )}
 
@@ -86,7 +85,7 @@ export default function Login() {
           ) : (
             <form onSubmit={submitCode} className="mt-8 space-y-4">
               <p className="rounded-lg bg-blue-50 px-3 py-2 text-[13px] text-blue-700">账号未激活,验证码已发至 {email},请输入激活。</p>
-              <CodeInput value={code} onChange={setCode} onResend={() => authApi.sendCode(email, 'verify')} />
+              <CodeInput value={code} onChange={setCode} onResend={() => authApi.sendCode(email, 'verify')} onError={setErr} />
               <button type="submit" disabled={busy || code.length !== 6}
                 className="w-full rounded-xl bg-blue-500 py-3.5 text-[15px] font-600 text-white hover:bg-blue-600 disabled:opacity-50">
                 {busy ? '验证中…' : '激活并登录'}
