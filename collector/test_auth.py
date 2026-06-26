@@ -32,6 +32,18 @@ check("置验证后 is_verified=1", db.get_user_by_id(uid)["is_verified"], 1)
 
 from api import security as sec
 
+# ---- 验证码数据层(OTP) ----
+db.create_code(uid, "123456", "verify", sec.future_iso(1))
+_c = db.get_active_code(uid, "verify")
+check("取到有效码", _c["token"], "123456")
+check("新码 attempts=0", _c["attempts"], 0)
+db.incr_code_attempt(_c["id"])
+check("attempts 自增", db.get_active_code(uid, "verify")["attempts"], 1)
+db.create_code(uid, "654321", "verify", sec.future_iso(1))
+check("发新码作废旧码(只剩最新)", db.get_active_code(uid, "verify")["token"], "654321")
+db.use_code(db.get_active_code(uid, "verify")["id"], sec.now_iso())
+check("用过后无有效码", db.get_active_code(uid, "verify"), None)
+
 # ---- security 层 ----
 h = sec.hash_password("secret123")
 check("哈希不等于明文", h != "secret123", True)
@@ -41,83 +53,107 @@ check("邮箱归一为小写去空格", sec.normalize_email("  A@X.com "), "a@x.
 check("未过期判断", sec.is_expired(sec.future_iso(1)), False)
 check("已过期判断", sec.is_expired(sec.future_iso(-1)), True)
 check("两次 token 不同", sec.new_token() != sec.new_token(), True)
+_codes_seen = {sec.gen_code() for _ in range(50)}
+check("验证码是 6 位数字", all(len(c) == 6 and c.isdigit() for c in _codes_seen), True)
 
 from api import mailer
 
-# ---- mailer 层（注入假发信，不真发）----
+# ---- mailer 层(注入假发信)----
 _sent = []
 mailer.set_sender(lambda to, subj, html: _sent.append((to, subj, html)))
-mailer.send_verify("a@x.com", "http://localhost/verify?token=T1")
+mailer.send_verify("a@x.com", "123456")
 check("verify 邮件发给正确收件人", _sent[-1][0], "a@x.com")
-check("verify 邮件含链接", "token=T1" in _sent[-1][2], True)
-mailer.send_reset("a@x.com", "http://localhost/reset?token=T2")
-check("reset 邮件含链接", "token=T2" in _sent[-1][2], True)
+check("verify 邮件含验证码", "123456" in _sent[-1][2], True)
+mailer.send_reset("a@x.com", "654321")
+check("reset 邮件含验证码", "654321" in _sent[-1][2], True)
 
 from fastapi.testclient import TestClient
-from api import app as app_mod
+from api import app as app_mod, ratelimit
 
-# 测试中拦截发信，捕获链接
-_links = {}
+# 拦截发信,捕获 6 位码
+_codes = {}
 def _capture(to, subj, html):
     import re
-    m = re.search(r'token=([\w\-]+)', html)
-    _links[to] = m.group(1) if m else None
+    m = re.search(r'(\d{6})', html)
+    _codes[to] = m.group(1) if m else None
 mailer.set_sender(_capture)
 
 client = TestClient(app_mod.app)
 
-# 注册
+# 注册 → 发激活码 + needCode
+ratelimit.reset()
 r = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
-check("注册成功", r.status_code, 200)
-r2 = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
-check("重复邮箱 409", r2.status_code, 409)
+check("注册 200", r.status_code, 200)
+check("注册返回 needCode", r.json().get("needCode"), True)
+check("注册发了激活码", bool(_codes.get("u@test.com")), True)
 r3 = client.post("/api/auth/register", json={"email": "bad", "password": "pw12345678"})
 check("邮箱格式非法 422", r3.status_code, 422)
 r4 = client.post("/api/auth/register", json={"email": "w@test.com", "password": "short"})
 check("弱密码 422", r4.status_code, 422)
 
-# 未验证不能登录
+# 未激活登录 → needCode + 自动重发码
+ratelimit.reset()
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
-check("未验证登录 403", r.status_code, 403)
+check("未激活登录 200+needCode", (r.status_code, r.json().get("needCode")), (200, True))
 
-# 验证邮箱
-tok = _links["u@test.com"]
-r = client.get(f"/api/auth/verify?token={tok}")
-check("验证成功", r.status_code, 200)
-r = client.get(f"/api/auth/verify?token={tok}")
-check("token 用过再验 400", r.status_code, 400)
+# 错误验证码
+ratelimit.reset()
+r = client.post("/api/auth/verify-code", json={"email": "u@test.com", "code": "000000"})
+check("错误验证码 400", r.status_code, 400)
 
-# 登录（成功后带 cookie）
+# 正确验证码 → 激活并登录(下发 cookie)
+code = _codes["u@test.com"]
+r = client.post("/api/auth/verify-code", json={"email": "u@test.com", "code": code})
+check("验证码激活成功 200", r.status_code, 200)
+check("激活即登录(有 cookie)", "mp_session" in r.cookies, True)
+r = client.post("/api/auth/verify-code", json={"email": "u@test.com", "code": code})
+check("码用过再验 400", r.status_code, 400)
+
+# 连错 5 次锁定该码
+ratelimit.reset()
+client.post("/api/auth/register", json={"email": "lock@test.com", "password": "pw12345678"})
+for _ in range(5):
+    client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": "000000"})
+r = client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": "000000"})
+check("连错5次后该码作废", (r.status_code, r.json()["detail"]), (400, "验证码错误次数过多，请重新获取"))
+# 即便此后用真码也无效（已作废），需重发
+real = _codes["lock@test.com"]
+r = client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": real})
+check("作废后真码也无效", r.status_code, 400)
+
+# 已激活再注册 → 409
+r = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
+check("已激活邮箱再注册 409", r.status_code, 409)
+
+# 登录:未注册 / 密码错 / 正常
+ratelimit.reset()
+r = client.post("/api/auth/login", json={"email": "nobody@test.com", "password": "pw12345678"})
+check("未注册登录提示", (r.status_code, r.json()["detail"]), (401, "该邮箱未注册"))
+r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "wrongpass1"})
+check("密码错提示", (r.status_code, r.json()["detail"]), (401, "密码错误"))
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
-check("验证后登录成功", r.status_code, 200)
+check("已激活登录成功", r.status_code, 200)
 check("登录设了 session cookie", "mp_session" in r.cookies, True)
 
-# /me（TestClient 自动保留 cookie）
+# /me
 r = client.get("/api/auth/me")
 check("me 返回当前用户", r.json()["email"], "u@test.com")
-
-# 密码错
-r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "wrongpass1"})
-check("密码错 401", r.status_code, 401)
 
 # 登出后 me 401
 client.post("/api/auth/logout")
 r = client.get("/api/auth/me")
 check("登出后 me 401", r.status_code, 401)
 
-# 找回密码
-r = client.post("/api/auth/forgot", json={"email": "u@test.com"})
-check("forgot 已注册邮箱 200", r.status_code, 200)
-r = client.post("/api/auth/forgot", json={"email": "nobody@test.com"})
-check("forgot 不存在邮箱也 200(防枚举)", r.status_code, 200)
-check("forgot 不存在邮箱不发信", "nobody@test.com" in _links, False)
-
-# 重置
-rtok = _links["u@test.com"]
-r = client.post("/api/auth/reset", json={"token": rtok, "password": "newpass1234"})
-check("重置成功", r.status_code, 200)
-r = client.post("/api/auth/reset", json={"token": rtok, "password": "newpass1234"})
-check("重置 token 用过再用 400", r.status_code, 400)
+# 忘记密码(send-code reset) + 重置
+ratelimit.reset()
+r = client.post("/api/auth/send-code", json={"email": "u@test.com", "purpose": "reset"})
+check("发重置码 200", r.status_code, 200)
+r = client.post("/api/auth/send-code", json={"email": "nobody@test.com", "purpose": "reset"})
+check("未注册发码 404", r.status_code, 404)
+rcode = _codes["u@test.com"]
+r = client.post("/api/auth/reset", json={"email": "u@test.com", "code": rcode, "password": "newpass1234"})
+check("重置成功 200", r.status_code, 200)
+ratelimit.reset()
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "newpass1234"})
 check("新密码可登录", r.status_code, 200)
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
@@ -157,9 +193,9 @@ check("报告详情含内容", r.json()["report"]["执行摘要"], "假报告")
 
 # 第二个用户不能读第一个用户的 job（IDOR 防护）
 client2 = TestClient(app_mod.app)
+ratelimit.reset()
 client2.post("/api/auth/register", json={"email": "u2@test.com", "password": "pw12345678"})
-tok2 = _links["u2@test.com"]
-client2.get(f"/api/auth/verify?token={tok2}")
+client2.post("/api/auth/verify-code", json={"email": "u2@test.com", "code": _codes["u2@test.com"]})
 client2.post("/api/auth/login", json={"email": "u2@test.com", "password": "pw12345678"})
 r = client2.get(f"/api/job?id={jid}")
 check("第二用户读他人 job 404", r.status_code, 404)

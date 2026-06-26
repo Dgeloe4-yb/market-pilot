@@ -1,11 +1,40 @@
 # Market Pilot · 交接文档 (handoff)
 
 > 给「新 session 的 Claude」与用户接续用。读完这份就能无缝继续。
-> 最后更新：**邮箱登录全栈完成 + 站壳登录态整合 + 历史报告 1:1 回放 全部完成（分支 `feat/email-auth`，未合并 main）。唯一外部待办=Resend 发信（等 mentor）。** 见 §-2（最新）。早前的 P0 内核迭代/GitLab/部署见 §-1。
+> 最后更新：**邮箱验证码(OTP)改造完成 + Resend 真发信已打通**（分支 `feat/email-otp-verification`，**未合并 main**，用户在做 UI 优化）。见 §-3（最新）。更早的邮箱登录全栈/站壳整合/历史回放见 §-2，P0 内核/GitLab/部署见 §-1。
 
 ---
 
-## -2. 最新：邮箱登录功能（分支 `feat/email-auth`，**未合并 main**）
+## -3. 最新：邮箱验证码(OTP)改造 + Resend 真发信打通（分支 `feat/email-otp-verification`，**未合并 main**）
+
+**一句话**：邮箱验证从「链接」**全面改为「6 位验证码(OTP)」**；Resend 真发信已打通（域名 Verified + key 就位 + 真邮件送达 Gmail/163）。后端 64/64 测试、前端构建通过、两轮代码评审 + 终审 Ready to Merge。**分支保留未合并**，等 UI 优化后一并合/开 MR。spec/plan：`docs/superpowers/*/2026-06-26-email-otp-verification*`。
+
+**A. OTP 改造（前后端）**
+- **登录模型**：登录=邮箱+密码（**验证码只用于注册激活和改密**，登录本身不要码）。
+- **三条流**（全单页内联，共用 `components/CodeInput.jsx`）：① 注册=邮箱+密码→发码→同页填码→完成即登录；② **未激活登录**=输对邮箱密码→后端自动发码+同页弹码框→输码激活并登录（**根治之前"未激活卡死、无重发入口"**）；③ 忘记密码=邮箱→发码→同页填码+新密码→重置→回登录。
+- **友好报错**（用户选，接受泄露邮箱存在性换体验）：未注册→「该邮箱未注册·去注册」；密码错→「密码错误」。
+- **安全默认**：码 6 位 / 10 分钟有效 / 60 秒重发冷却 / 单码错 5 次作废；`send-code`·`verify-code`·`reset` 均按 IP+邮箱限流；**register 限流前置**（防僵尸账号）。
+- **后端**（`auth.py`）端点：`register`·`send-code`·`verify-code`·`login`·`reset`；**移除旧 `GET /verify?token=` 和 `POST /forgot`**。`email_tokens` 加 `attempts` 列（`init_db` 幂等迁移），`token` 列改存 6 位码、去 UNIQUE；新增 `db.create_code/get_active_code/incr_code_attempt/use_code`；`security.gen_code`；`mailer.send_verify/send_reset` 改发码文本；`models` 新增 `SendCodeIn/VerifyCodeIn/ResetIn` 删 `ForgotIn`。
+- **前端**：新增 `CodeInput`；重写 `Login/Register/Forgot`；**删 `pages/Verify.jsx`·`Reset.jsx` 及 `/verify`·`/reset` 路由**；`auth/api.js` 增 `sendCode/verifyCode`、改 `register/login/reset`、删 `verify/forgot`；`AuthContext.login` 处理 `needCode`。
+- **顺手修**：登录页 `[object Object]` 报错 → `api.js._errMsg` 归一化 FastAPI 的 string / 422-array detail。
+
+**B. Resend 真发信已打通（旧 §⚑ 待办现已完成）**
+- 域名 `marketpilot.worldon.ai` 在 Resend **Verified**（Spaceship DNS：DKIM/SPF/MX 生效，DMARC p=none）。
+- key 在**本地** `collector/resend_key.txt`（已 gitignore、git 历史无泄露）；发件人 `noreply@marketpilot.worldon.ai`。
+- 实测：注册/重置邮件真发到 **Gmail、163 都收得到**（163 这类国内邮箱也通；送达性以实测为准，国内优化本期不做）。
+- ⚠️ **生产服务器还没放 key**：上线时要把 key 也放到服务器 `collector/resend_key.txt` 并重启 API 服务（本地已验证，生产是另一台机 47.251.243.127）。
+
+**C. 怎么本地跑（OTP 版，已替代 §-2 的链接版跑法）**
+- 后端：**必须在 collector 目录起** → `cd "D:\market pilot\collector"` 然后 `python -m uvicorn api.app:app --port 8001`。
+- 前端：`cd "D:\market pilot"` 然后 **`npm.cmd run dev`**（PowerShell 下用 `npm.cmd` 不是 `npm`；命令分行，别用 `&&`）。
+- 重启后端要在**同一窗口** Ctrl+C 再起，别新开窗口（否则撞 8001 → `Errno 10048`）。需要释放端口：`Stop-Process -Id (Get-NetTCPConnection -LocalPort 8001 -State Listen).OwningProcess -Force`。
+- 验证码真发到邮箱（Resend 已通）；无 key 时仍打印到控制台。
+
+**D. 分支状态**：`feat/email-otp-verification`（从 main 切出，含 spec/plan + B1-B5 后端 + F1-F6 前端 + 两轮评审整改，共 15 commits）。**未合并 main**——用户选"保留分支先做 UI 优化"，之后再合并/开 MR（远程 GitLab，开 MR 走网页，不是 `gh`）。
+
+---
+
+## -2. 邮箱登录功能（分支 `feat/email-auth`，**已被 §-3 的 OTP 版取代**；本节为历史）
 
 **做到哪了：** 邮箱+密码登录**核心全栈已完成并验证**（后端 47/47 测试 + 浏览器端到端通过）。当前正在补"登录态融入站壳"的前端（导航栏/设置页/历史记录），按计划逐任务做。
 
@@ -35,9 +64,10 @@
 
 ---
 
-## ⚑ 给「Resend 上线」新 session 的落地清单（独立任务，不碰代码）
+## ⚑ Resend 上线落地清单 —— ✅ **本地已全部完成（见 §-3 B）**，仅剩"生产服务器放 key + 重启"
 
-> 目标：让验证/重置邮件**真的发出去**（面向**国外用户**，用 **Resend**，零备案）。开发期不需要这一步——只在真要对外放注册时才需要。
+> ✅ 域名已 Verified、key 已就位、真邮件已送达（Gmail/163 实测通过）。下面为历史步骤备查；**生产上线只差**：把 key 放服务器 `collector/resend_key.txt` 并重启 API 服务。
+> （原始目标：让验证/重置邮件**真的发出去**，面向**国外用户**，用 **Resend**，零备案。）
 
 **前置（用户做，基本不用找 mentor，除非域名/服务器权限不在手）：**
 1. **注册 Resend**（resend.com，免费档 3000 封/月、100/天，够 MVP），拿 **API Key**。
