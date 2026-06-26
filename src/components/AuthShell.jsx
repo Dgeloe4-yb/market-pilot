@@ -70,7 +70,7 @@ export default function AuthShell({ title, subtitle, children, footer }) {
           </div>
 
           <p className="mt-6 text-center text-[12.5px] text-ink-400">
-            像与人对话一样,做完一场市场研究 · 每个结论都能点回一条真实声音
+            像与真人对话一样，进行一场市场调研。
           </p>
         </div>
       </main>

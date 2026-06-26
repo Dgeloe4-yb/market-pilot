@@ -69,9 +69,9 @@ export default function Home() {
           transition={{ duration: 0.55, delay: 0.06 }}
           className="mx-auto mt-6 max-w-3xl font-display text-[40px] font-800 leading-[1.1] tracking-tight text-ink-900 sm:text-[58px]"
         >
-          像与人对话一样,<br className="hidden sm:block" />
+          像与真人对话一样，<br className="hidden sm:block" />
           <span className="relative whitespace-nowrap text-blue-500">
-            做完一场市场研究
+            进行一场市场调研
             <svg className="absolute -bottom-2 left-0 w-full" height="10" viewBox="0 0 300 10" fill="none" preserveAspectRatio="none">
               <path d="M2 7C60 2 240 2 298 6" stroke="#0066FF" strokeWidth="3" strokeLinecap="round" opacity="0.4" />
             </svg>
