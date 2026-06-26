@@ -14,8 +14,9 @@ export function AuthProvider({ children }) {
   useEffect(() => { refresh() }, [])
 
   async function login(email, password) {
-    await authApi.login(email, password)
-    await refresh()
+    const r = await authApi.login(email, password)
+    if (!r.needCode) await refresh()   // needCode=未激活,尚未登录,交给页面处理
+    return r
   }
   async function logout() {
     await authApi.logout()
