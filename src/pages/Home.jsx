@@ -5,6 +5,7 @@ import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
   IconCompass, IconLayers,
 } from '../components/Icons.jsx'
+import IridescenceBg from '../components/IridescenceBg.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#0066ff', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -43,11 +44,17 @@ export default function Home() {
   }
 
   return (
-    <div className="relative overflow-hidden">
-      {/* atmosphere */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[680px] bg-grid [mask-image:linear-gradient(to_bottom,black,transparent)]" />
-      <div className="pointer-events-none absolute -left-40 -top-32 h-[460px] w-[460px] rounded-full bg-blue-200/40 blur-[120px]" />
-      <div className="pointer-events-none absolute -right-32 top-20 h-[380px] w-[380px] rounded-full bg-blue-100/60 blur-[110px]" />
+    <div className="relative overflow-hidden bg-[#f7f9fc]">
+      {/* 自发流动的油膜彩虹底 —— 无鼠标交互,整页铺、向下渐隐 */}
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 h-[135vh] opacity-70"
+        style={{
+          WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 40%, transparent 92%)',
+          maskImage: 'linear-gradient(to bottom, #000 0%, #000 40%, transparent 92%)',
+        }}
+      >
+        <IridescenceBg className="h-full w-full" />
+      </div>
 
       <section className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
         <motion.div
@@ -94,7 +101,7 @@ export default function Home() {
           transition={{ duration: 0.5, delay: 0.26 }}
           className="mx-auto mt-9 max-w-2xl"
         >
-          <div className="group rounded-[22px] border border-ink-200 bg-surface p-2 shadow-[0_30px_70px_-40px_rgba(13,38,76,0.35)] transition-shadow focus-within:border-blue-300 focus-within:shadow-[0_30px_80px_-36px_rgba(0,102,255,0.45)]">
+          <div className="group rounded-[22px] border border-white/60 bg-white/55 p-2 shadow-[0_30px_80px_-36px_rgba(0,40,120,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-2xl transition-all focus-within:border-blue-300/70 focus-within:bg-white/70 focus-within:shadow-[0_34px_90px_-34px_rgba(0,102,255,0.4),inset_0_1px_0_rgba(255,255,255,0.9)]">
             <div className="flex items-center gap-1.5 px-3 pt-2 text-[13px] font-600 text-ink-400">
               <IconCommand className="text-blue-500" />
               开始您的研究
