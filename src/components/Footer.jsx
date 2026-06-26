@@ -2,7 +2,7 @@ import Logo from './Logo.jsx'
 
 const COLS = [
   { h: '产品', items: ['研究工作台', '技术原理', 'API'] },
-  { h: '解决方案', items: ['广告创意测试', '消费者洞察', '概念测试', '定价研究'] },
+  { h: '适用场景', items: ['广告创意测试', '消费者洞察', '概念测试', '定价研究'] },
   { h: '公司', items: ['关于我们', '安全与合规', { label: '联系我们 — contact@renlab.ai', mail: 'contact@renlab.ai' }] },
 ]
 
@@ -14,7 +14,7 @@ export default function Footer() {
           <div>
             <Logo />
             <p className="mt-4 max-w-xs text-[14px] leading-relaxed text-ink-500">
-              用真实数据构造智能体·每个结论都能溯源对应的真实声音
+              用真实数据构造智能体<br />每个结论都能溯源对应的真实声音
             </p>
           </div>
           {COLS.map((c) => (
