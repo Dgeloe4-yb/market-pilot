@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
-  IconCompass, IconLayers, IconSparkle,
+  IconCompass, IconLayers,
 } from '../components/Icons.jsx'
 
 const SCENARIOS = [
@@ -84,7 +84,7 @@ export default function Home() {
           transition={{ duration: 0.6, delay: 0.18 }}
           className="mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500"
         >
-          快 准 真
+          “快” “准” “真”
         </motion.p>
 
         {/* Input box */}
@@ -140,7 +140,7 @@ export default function Home() {
           transition={{ duration: 0.6, delay: 0.36 }}
           className="mx-auto mt-10 max-w-3xl"
         >
-          <div className="mb-3 text-[13px] font-600 text-ink-400">试试这些真实问题（特斯拉 · 小红书）</div>
+          <div className="mb-3 text-[13px] font-600 text-ink-400">试试这些调研主题（特斯拉）</div>
           <div className="flex flex-wrap justify-center gap-2">
             {SCENARIOS.map((s) => (
               <button
@@ -255,22 +255,6 @@ export default function Home() {
         </div>
       </section>
 
-      {/* CTA */}
-      <section className="relative mx-auto my-24 max-w-6xl px-5 sm:px-8">
-        <div className="relative overflow-hidden rounded-[32px] bg-ink-900 px-8 py-16 text-center sm:px-16">
-          <div className="pointer-events-none absolute inset-0 bg-dots opacity-[0.5]" />
-          <div className="pointer-events-none absolute -right-20 -top-20 h-72 w-72 rounded-full bg-blue-500/30 blur-[90px]" />
-          <div className="relative">
-            <IconSparkle className="mx-auto text-[28px] text-blue-300" />
-            <h2 className="mx-auto mt-4 max-w-xl font-display text-[30px] font-800 leading-tight tracking-tight text-white sm:text-[40px]">
-              把下一个决策,交给真实的声音
-            </h2>
-            <p className="mx-auto mt-4 max-w-md text-[15px] text-ink-300">
-              在上方输入你的研究问题,完整体验从提问到可溯源报告的全流程。
-            </p>
-          </div>
-        </div>
-      </section>
     </div>
   )
 }
