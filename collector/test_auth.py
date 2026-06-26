@@ -53,6 +53,8 @@ check("邮箱归一为小写去空格", sec.normalize_email("  A@X.com "), "a@x.
 check("未过期判断", sec.is_expired(sec.future_iso(1)), False)
 check("已过期判断", sec.is_expired(sec.future_iso(-1)), True)
 check("两次 token 不同", sec.new_token() != sec.new_token(), True)
+_codes_seen = {sec.gen_code() for _ in range(50)}
+check("验证码是 6 位数字", all(len(c) == 6 and c.isdigit() for c in _codes_seen), True)
 
 from api import mailer
 
