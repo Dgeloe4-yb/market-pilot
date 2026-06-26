@@ -16,6 +16,10 @@ def verify_password(pw: str, hashed: str) -> bool:
 def new_token() -> str:
     return secrets.token_urlsafe(32)
 
+def gen_code() -> str:
+    """6 位数字验证码(允许前导 0)。"""
+    return f"{secrets.randbelow(1000000):06d}"
+
 def now_iso() -> str:
     return datetime.utcnow().isoformat()
 
