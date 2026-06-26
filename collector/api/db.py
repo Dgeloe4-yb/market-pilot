@@ -17,10 +17,11 @@ CREATE TABLE IF NOT EXISTS app_users (
 CREATE TABLE IF NOT EXISTS email_tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
-  token TEXT UNIQUE NOT NULL,
+  token TEXT NOT NULL,
   purpose TEXT NOT NULL,
   expires_at TEXT NOT NULL,
-  used_at TEXT
+  used_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
@@ -46,6 +47,9 @@ def connect():
 def init_db():
     con = connect()
     con.executescript(_SCHEMA)
+    cols = [r[1] for r in con.execute("PRAGMA table_info(email_tokens)")]
+    if "attempts" not in cols:
+        con.execute("ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
     con.commit()
     con.close()
 
@@ -99,6 +103,32 @@ def get_token(token, purpose):
 def mark_token_used(token, used_at):
     con = connect()
     con.execute("UPDATE email_tokens SET used_at=? WHERE token=?", (used_at, token))
+    con.commit(); con.close()
+
+def create_code(user_id, code, purpose, expires_at):
+    con = connect()
+    con.execute("DELETE FROM email_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL",
+                (user_id, purpose))
+    con.execute("INSERT INTO email_tokens(user_id,token,purpose,expires_at,attempts) VALUES(?,?,?,?,0)",
+                (user_id, code, purpose, expires_at))
+    con.commit(); con.close()
+
+def get_active_code(user_id, purpose):
+    con = connect()
+    row = con.execute(
+        "SELECT * FROM email_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL "
+        "ORDER BY id DESC LIMIT 1", (user_id, purpose)).fetchone()
+    con.close()
+    return row
+
+def incr_code_attempt(token_id):
+    con = connect()
+    con.execute("UPDATE email_tokens SET attempts=attempts+1 WHERE id=?", (token_id,))
+    con.commit(); con.close()
+
+def use_code(token_id, used_at):
+    con = connect()
+    con.execute("UPDATE email_tokens SET used_at=? WHERE id=?", (used_at, token_id))
     con.commit(); con.close()
 
 # ---- sessions ----

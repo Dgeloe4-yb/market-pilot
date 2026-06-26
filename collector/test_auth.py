@@ -32,6 +32,18 @@ check("置验证后 is_verified=1", db.get_user_by_id(uid)["is_verified"], 1)
 
 from api import security as sec
 
+# ---- 验证码数据层(OTP) ----
+db.create_code(uid, "123456", "verify", sec.future_iso(1))
+_c = db.get_active_code(uid, "verify")
+check("取到有效码", _c["token"], "123456")
+check("新码 attempts=0", _c["attempts"], 0)
+db.incr_code_attempt(_c["id"])
+check("attempts 自增", db.get_active_code(uid, "verify")["attempts"], 1)
+db.create_code(uid, "654321", "verify", sec.future_iso(1))
+check("发新码作废旧码(只剩最新)", db.get_active_code(uid, "verify")["token"], "654321")
+db.use_code(db.get_active_code(uid, "verify")["id"], sec.now_iso())
+check("用过后无有效码", db.get_active_code(uid, "verify"), None)
+
 # ---- security 层 ----
 h = sec.hash_password("secret123")
 check("哈希不等于明文", h != "secret123", True)
