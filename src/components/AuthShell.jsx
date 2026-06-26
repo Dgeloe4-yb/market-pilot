@@ -2,14 +2,13 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import LiquidEther from './LiquidEther.jsx'
 
-// 蓝色系流体配色 —— 守 Digital Blue,不碰组件默认的紫粉。
-// 第一个色标是"静息态"主色(占画面最大面积),在深底上要可见,不能用近黑navy。
-const FLUID_COLORS = ['#1452C8', '#2E7BFF', '#8FBEFF']
+// 浅色蓝调流体配色 —— 第一个色标是静息态(占面积最大),在浅底上要够淡;高速处才到 Digital Blue。
+const FLUID_COLORS = ['#BFD8FF', '#6AA8FF', '#1E6BFF']
 
 /**
- * 登录/注册/找回 三页共用的入口外壳:
- * 整屏蓝色 LiquidEther 流体背景 + 居中白卡(表单在静面上始终清晰可读)。
- * reduced-motion 时退化为静态蓝色渐变,不跑 WebGL。
+ * 登录/注册/找回 三页共用的入口外壳(浅色版):
+ * 浅蓝底 + 蓝色为主的交互流体 + 一层"克制的蓝青色散虹彩点缀"(只在边缘、低饱和、不跑成彩虹)
+ * + liquid glass 磨砂玻璃卡(与背景无硬边界)。reduced-motion 时退化为静态浅蓝渐变。
  */
 export default function AuthShell({ title, subtitle, children, footer }) {
   const [motion, setMotion] = useState(false)
@@ -19,18 +18,18 @@ export default function AuthShell({ title, subtitle, children, footer }) {
   }, [])
 
   return (
-    <div className="relative min-h-screen w-full overflow-hidden bg-[#070b18] text-white">
-      {/* 静态蓝色底 —— WebGL 起来前/降级时的兜底,避免纯黑闪烁 */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_15%_0%,rgba(0,102,255,0.28),transparent_55%),radial-gradient(120%_90%_at_85%_100%,rgba(91,155,255,0.20),transparent_55%)]" />
+    <div className="relative min-h-screen w-full overflow-hidden bg-[#f7f9fc] text-ink-800">
+      {/* 浅蓝柔光底 */}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_80%_at_50%_-12%,#e6f0ff,transparent_58%),radial-gradient(95%_70%_at_88%_112%,#eaf1ff,transparent_55%)]" />
 
-      {/* 流体层 */}
+      {/* 交互流体层(浅蓝) */}
       {motion && (
-        <div className="absolute inset-0 opacity-90">
+        <div className="absolute inset-0 opacity-70">
           <LiquidEther
             colors={FLUID_COLORS}
-            mouseForce={22}
+            mouseForce={20}
             cursorSize={100}
-            autoIntensity={2.2}
+            autoIntensity={1.8}
             autoSpeed={0.5}
             resolution={0.5}
             BFECC
@@ -38,20 +37,24 @@ export default function AuthShell({ title, subtitle, children, footer }) {
         </div>
       )}
 
-      {/* 中心柔化暗角 —— 让卡片所在区域略沉静,流体在四周仍清晰活跃(别盖死) */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_62%_55%_at_center,transparent_0%,rgba(7,11,24,0.25)_74%,rgba(7,11,24,0.55)_100%)]" />
+      {/* 克制虹彩点缀 —— 只用蓝/青/紫蓝(不碰暖色),低饱和 + 大模糊 + 径向遮罩只留边缘,绝不跑成全彩虹 */}
+      <div
+        className="pointer-events-none absolute inset-0 opacity-[0.16] blur-[60px]"
+        style={{
+          background:
+            'conic-gradient(from 210deg at 50% 50%, #7cc6ff 0deg, #9db8ff 70deg, #b6a8ff 140deg, #88d6ff 220deg, #a9c4ff 300deg, #7cc6ff 360deg)',
+          WebkitMaskImage: 'radial-gradient(closest-side, transparent 52%, #000 86%)',
+          maskImage: 'radial-gradient(closest-side, transparent 52%, #000 86%)',
+        }}
+      />
 
-      {/* 居中卡片 */}
+      {/* 居中 liquid glass 卡片 */}
       <main className="relative z-10 grid min-h-screen place-items-center px-5 py-12">
         <div className="w-full max-w-[420px]">
-          <div className="rounded-[26px] border border-white/70 bg-white/[0.97] p-8 shadow-[0_40px_120px_-30px_rgba(0,28,84,0.65)] backdrop-blur-xl sm:p-9">
+          <div className="rounded-[28px] border border-white/60 bg-white/45 p-8 shadow-[0_30px_90px_-32px_rgba(0,46,128,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-2xl sm:p-9">
             <div className="flex justify-center">
               <Link to="/" className="group inline-flex items-center gap-2.5">
-                <span className="grid h-9 w-9 place-items-center rounded-[11px] bg-blue-500 shadow-[0_8px_20px_-6px_rgba(0,102,255,0.75)] transition-transform group-hover:-translate-y-0.5">
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M5 18V8l7 6 7-6v10" />
-                  </svg>
-                </span>
+                <img src="/market-pilot-logo.svg" alt="" className="h-9 w-9 transition-transform group-hover:-translate-y-0.5" />
                 <span className="font-display text-[18px] font-700 tracking-tight text-ink-900">
                   Market<span className="text-blue-500"> Pilot</span>
                 </span>
@@ -66,7 +69,7 @@ export default function AuthShell({ title, subtitle, children, footer }) {
             {footer && <div className="mt-6 text-center text-[13px] text-ink-500">{footer}</div>}
           </div>
 
-          <p className="mt-6 text-center text-[12.5px] text-white/45">
+          <p className="mt-6 text-center text-[12.5px] text-ink-400">
             像与人对话一样,做完一场市场研究 · 每个结论都能点回一条真实声音
           </p>
         </div>
