@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 // 6 位验证码输入 + 60s 倒计时重发。受控:value/onChange;onResend 返回 Promise。
-export default function CodeInput({ value, onChange, onResend, cooldown = 60 }) {
+export default function CodeInput({ value, onChange, onResend, onError, cooldown = 60 }) {
   const [left, setLeft] = useState(cooldown)
   const [sending, setSending] = useState(false)
 
@@ -14,7 +14,9 @@ export default function CodeInput({ value, onChange, onResend, cooldown = 60 }) 
   async function resend() {
     if (left > 0 || sending) return
     setSending(true)
-    try { await onResend(); setLeft(cooldown) } finally { setSending(false) }
+    try { await onResend(); setLeft(cooldown) }
+    catch (e) { if (onError) onError(e.message) }
+    finally { setSending(false) }
   }
 
   return (
