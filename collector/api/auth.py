@@ -25,13 +25,16 @@ def _set_session_cookie(resp: Response, user_id: int):
     resp.set_cookie(COOKIE_NAME, token, httponly=True, samesite="lax",
                     secure=COOKIE_SECURE, max_age=SESSION_DAYS * 24 * 3600)
 
-def _send_code(email: str, user_id: int, purpose: str, ip: str):
-    """限流 + 冷却 → 生成码 → 作废旧码存新码 → 发邮件。"""
+def _check_send_limits(email: str, ip: str, purpose: str):
+    """发码前的限流 + 冷却检查（命中即 429）。不写库、不发信。"""
     if not (ratelimit.check(f"send:ip:{ip}", SENDCODE_MAX, SENDCODE_WINDOW)
             and ratelimit.check(f"send:email:{email}", SENDCODE_MAX, SENDCODE_WINDOW)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     if not ratelimit.check(f"cd:{email}:{purpose}", 1, CODE_COOLDOWN):
         raise HTTPException(status_code=429, detail="验证码刚发送过，请稍后再试")
+
+def _issue_code(email: str, user_id: int, purpose: str):
+    """生成码 → 作废旧码存新码 → 发邮件。调用前应已过 _check_send_limits。"""
     code = sec.gen_code()
     db.create_code(user_id, code, purpose, sec.future_iso(CODE_TTL_MIN / 60.0))
     (mailer.send_verify if purpose == "verify" else mailer.send_reset)(email, code)
@@ -57,12 +60,13 @@ def register(body: models.RegisterIn, request: Request):
     u = db.get_user_by_email(email)
     if u and u["is_verified"]:
         raise HTTPException(status_code=409, detail="该邮箱已注册")
+    _check_send_limits(email, ip, "verify")  # 限流前置，防止僵尸账号
     if u:
         uid = u["id"]
         db.update_password(uid, sec.hash_password(body.password))  # 未激活账号允许重注册覆盖密码
     else:
         uid = db.create_user(email, sec.hash_password(body.password), sec.now_iso())
-    _send_code(email, uid, "verify", ip)
+    _issue_code(email, uid, "verify")
     return {"ok": True, "needCode": True, "message": "验证码已发送，请查收"}
 
 @router.post("/send-code")
@@ -76,7 +80,8 @@ def send_code(body: models.SendCodeIn, request: Request):
         raise HTTPException(status_code=404, detail="该邮箱未注册")
     if body.purpose == "verify" and u["is_verified"]:
         raise HTTPException(status_code=409, detail="该邮箱已激活，请直接登录")
-    _send_code(email, u["id"], body.purpose, ip)
+    _check_send_limits(email, ip, body.purpose)
+    _issue_code(email, u["id"], body.purpose)
     return {"ok": True, "message": "验证码已发送"}
 
 @router.post("/verify-code")
@@ -109,17 +114,22 @@ def login(body: models.LoginIn, resp: Response, request: Request):
     if not sec.verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="密码错误")
     if not user["is_verified"]:
-        _send_code(email, user["id"], "verify", ip)   # 未激活:自动发码
-        return {"ok": True, "needCode": True, "message": "账号未激活，验证码已发送"}
+        try:
+            _check_send_limits(email, ip, "verify")
+            _issue_code(email, user["id"], "verify")
+        except HTTPException:
+            pass  # 近期已发码/限流：仍引导用户去输码（旧码可能仍有效）
+        return {"ok": True, "needCode": True, "message": "账号未激活，请输入验证码激活"}
     _set_session_cookie(resp, user["id"])
     return {"ok": True, "email": email}
 
 @router.post("/reset")
 def reset(body: models.ResetIn, request: Request):
     ip = ratelimit.client_ip(request)
-    if not ratelimit.check(f"vc:ip:{ip}", VERIFYCODE_MAX, VERIFYCODE_WINDOW):
-        raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     email = sec.normalize_email(body.email)
+    if not (ratelimit.check(f"vc:ip:{ip}", VERIFYCODE_MAX, VERIFYCODE_WINDOW)
+            and ratelimit.check(f"vc:email:{email}", VERIFYCODE_MAX, VERIFYCODE_WINDOW)):
+        raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     u = db.get_user_by_email(email)
     if not u:
         raise HTTPException(status_code=404, detail="该邮箱未注册")
