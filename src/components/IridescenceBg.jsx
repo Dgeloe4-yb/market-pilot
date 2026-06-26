@@ -19,29 +19,29 @@ float noise(vec2 p){
 }
 float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<5;i++){ v += a*noise(p); p *= 2.0; a *= 0.5; } return v; }
 
-// 全光谱皂泡/油膜调色板(干净彩虹) —— Apple「彩虹泡泡」感
-vec3 spectral(float t){
-  return 0.5 + 0.5 * cos(6.28318 * (t + vec3(0.0, 0.33, 0.67)));
-}
+// 冷蓝调(对齐登录页):近白浅蓝 → 中蓝 → Digital Blue,带一丝青色油膜微光
+
 
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes;
   float asp = uRes.x / max(uRes.y, 1.0);
-  vec2 p = vec2((uv.x - 0.5) * asp, uv.y - 0.5) * 3.0;
-  float t = uTime * 0.16;   // 明显加速
+  vec2 p = vec2((uv.x - 0.5) * asp, uv.y - 0.5) * 2.2;
+  float t = uTime * 0.16;   // 速度保持
 
-  // 域扭曲制造油膜流动
-  vec2 q = vec2(fbm(p + vec2(0.0, t)), fbm(p + vec2(3.7, -t) + 1.3));
-  vec2 r = vec2(fbm(p + 1.8*q + 0.5*t), fbm(p + 1.8*q + vec2(5.2, 1.3) - 0.4*t));
-  float field = fbm(p + 2.0*r);
+  // 多向无规律域扭曲(不再有径向中心 -> 不自内而外扩散)
+  vec2 q = vec2(fbm(p + vec2(0.0, 0.30*t)), fbm(p + vec2(5.2, 1.3) + vec2(-0.25*t, 0.12*t)));
+  vec2 r = vec2(fbm(p + 1.6*q + vec2(1.7, 9.2) + vec2(0.20*t, -0.15*t)), fbm(p + 1.6*q + vec2(8.3, 2.8) + vec2(-0.10*t, 0.22*t)));
+  float f = fbm(p + 2.0*r);
+  float g = fbm(p*1.4 + r + vec2(2.1, -4.4) - vec2(0.08*t, 0.0));
 
-  // 径向皂泡色散环
-  float rad = length(p);
-  float rings = 0.5 + 0.5 * sin(rad * 3.5 - t * 1.1 + field * 5.0);
-
-  float phase = field * 1.1 + rings * 0.4 + 0.12 * t;
-  vec3 col = spectral(phase);
-  col = mix(vec3(1.0), col, 0.45);   // 通透、白底为主(Apple 那种白上浮彩)
+  // 冷蓝渐变(登录页色调)
+  vec3 c1 = vec3(0.82, 0.89, 1.00);   // 近白浅蓝
+  vec3 c2 = vec3(0.42, 0.64, 1.00);   // 中蓝
+  vec3 c3 = vec3(0.13, 0.42, 0.95);   // Digital Blue 深
+  vec3 col = mix(c1, c2, smoothstep(0.0, 0.62, f));
+  col = mix(col, c3, smoothstep(0.58, 1.0, f));
+  col = mix(col, vec3(0.55, 0.86, 0.99), 0.16 * smoothstep(0.62, 1.0, g));  // 一丝青色油膜微光
+  col = mix(vec3(1.0), col, 0.92);
   gl_FragColor = vec4(col, 1.0);
 }
 `
