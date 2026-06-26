@@ -54,8 +54,8 @@ export default function AuthShell({ title, subtitle, children, footer }) {
           <div className="rounded-[28px] border border-white/60 bg-white/45 p-8 shadow-[0_30px_90px_-32px_rgba(0,46,128,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-2xl sm:p-9">
             <div className="flex justify-center">
               <Link to="/" className="group inline-flex items-center gap-2.5">
-                <img src="/market-pilot-logo.svg" alt="" className="h-9 w-9 transition-transform group-hover:-translate-y-0.5" />
-                <span className="font-display text-[18px] font-700 tracking-tight text-ink-900">
+                <img src="/market-pilot-logo.svg" alt="" className="h-11 w-11 transition-transform group-hover:-translate-y-0.5" />
+                <span className="font-display text-[20px] font-700 tracking-tight text-ink-900">
                   Market<span className="text-blue-500"> Pilot</span>
                 </span>
               </Link>
