@@ -176,7 +176,7 @@ export default function Tech() {
             onClick={() => navigate('/solutions')}
             className="inline-flex items-center gap-2 rounded-full border border-ink-300 bg-surface px-6 py-3.5 text-[15px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
           >
-            查看解决方案
+            查看适用场景
           </button>
         </div>
       </div>
