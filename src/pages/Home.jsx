@@ -84,7 +84,7 @@ export default function Home() {
           transition={{ duration: 0.6, delay: 0.18 }}
           className="mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500"
         >
-          用真数据构造智能体·每个结论都能溯源一条真实声音
+          快 准 真
         </motion.p>
 
         {/* Input box */}
