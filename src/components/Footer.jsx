@@ -14,10 +14,7 @@ export default function Footer() {
           <div>
             <Logo />
             <p className="mt-4 max-w-xs text-[14px] leading-relaxed text-ink-500">
-              用多智能体与真实人设,把一次消费者研究的周期从数周压缩到几分钟。
-            </p>
-            <p className="mt-5 text-[12px] text-ink-400">
-              演示原型 · 仅用于界面与交互参考,非真实商业产品。
+              用真实数据构造智能体·每个结论都能溯源对应的真实声音
             </p>
           </div>
           {COLS.map((c) => (
