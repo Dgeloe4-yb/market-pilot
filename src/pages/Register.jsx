@@ -34,7 +34,7 @@ export default function Register() {
 
   return (
     <AuthShell
-      title="注册 Market Pilot"
+      title="注册"
       footer={<>已有账号? <Link to="/login" className="font-600 text-blue-600 hover:underline">登录</Link></>}
     >
       {err && <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-600">{err}</p>}

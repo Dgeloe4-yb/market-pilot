@@ -40,7 +40,7 @@ export default function Login() {
 
   return (
     <AuthShell
-      title="登录 Market Pilot"
+      title="登录"
       footer={<>还没有账号? <Link to="/register" className="font-600 text-blue-600 hover:underline">注册</Link></>}
     >
       {err && (
