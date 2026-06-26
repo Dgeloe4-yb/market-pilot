@@ -109,6 +109,18 @@ check("激活即登录(有 cookie)", "mp_session" in r.cookies, True)
 r = client.post("/api/auth/verify-code", json={"email": "u@test.com", "code": code})
 check("码用过再验 400", r.status_code, 400)
 
+# 连错 5 次锁定该码
+ratelimit.reset()
+client.post("/api/auth/register", json={"email": "lock@test.com", "password": "pw12345678"})
+for _ in range(5):
+    client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": "000000"})
+r = client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": "000000"})
+check("连错5次后该码作废", (r.status_code, r.json()["detail"]), (400, "验证码错误次数过多，请重新获取"))
+# 即便此后用真码也无效（已作废），需重发
+real = _codes["lock@test.com"]
+r = client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": real})
+check("作废后真码也无效", r.status_code, 400)
+
 # 已激活再注册 → 409
 r = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
 check("已激活邮箱再注册 409", r.status_code, 409)

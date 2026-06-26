@@ -87,24 +87,6 @@ def update_password(uid, password_hash):
     con.commit(); con.close()
 
 # ---- email_tokens ----
-def create_token(user_id, token, purpose, expires_at):
-    con = connect()
-    con.execute("INSERT INTO email_tokens(user_id,token,purpose,expires_at) VALUES(?,?,?,?)",
-                (user_id, token, purpose, expires_at))
-    con.commit(); con.close()
-
-def get_token(token, purpose):
-    con = connect()
-    row = con.execute("SELECT * FROM email_tokens WHERE token=? AND purpose=?",
-                      (token, purpose)).fetchone()
-    con.close()
-    return row
-
-def mark_token_used(token, used_at):
-    con = connect()
-    con.execute("UPDATE email_tokens SET used_at=? WHERE token=?", (used_at, token))
-    con.commit(); con.close()
-
 def create_code(user_id, code, purpose, expires_at):
     con = connect()
     con.execute("DELETE FROM email_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL",
