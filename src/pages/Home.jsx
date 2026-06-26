@@ -47,7 +47,7 @@ export default function Home() {
     <div className="relative overflow-hidden bg-[#f7f9fc]">
       {/* 自发流动的油膜彩虹底 —— 无鼠标交互,整页铺、向下渐隐 */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-[135vh] opacity-70"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[135vh] opacity-80"
         style={{
           WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 40%, transparent 92%)',
           maskImage: 'linear-gradient(to bottom, #000 0%, #000 40%, transparent 92%)',
