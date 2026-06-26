@@ -60,7 +60,7 @@ export default function Home() {
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
           </span>
-          真实数据多智能体 · 每个结论都能点回一条真实声音
+          真实数据多智能体·每个结论都能溯源一条真实声音
         </motion.div>
 
         <motion.h1
