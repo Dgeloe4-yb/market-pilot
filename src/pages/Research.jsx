@@ -260,7 +260,7 @@ export default function Research({ replay }) {
             <div className="max-w-[80%] rounded-2xl rounded-tr-md bg-blue-500 px-4 py-3 text-[14px] leading-relaxed text-white shadow-[0_10px_24px_-12px_rgba(0,102,255,0.8)]">{prompt}</div>
           </div>
           <div className="mt-4 flex gap-3">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-ink-900 text-[15px]">🧭</span>
+            <img src="/favicon.svg" alt="Market Pilot" className="h-8 w-8 shrink-0 rounded-xl ring-1 ring-ink-200" />
             <div className="rounded-2xl rounded-tl-md bg-surface px-4 py-3 text-[14px] leading-relaxed text-ink-700 ring-1 ring-ink-200">
               {phase === 'chat' ? '👋' : phase === 'reject' ? '这个问题超出了我目前的真实数据范围。' : '收到。下面是真实的数据治理流水线，逐步执行给你看——每一大步会展开内核处理，跑完自动收起，结束后可随时点开溯源。'}
             </div>
