@@ -5,7 +5,7 @@ import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
   IconCompass, IconLayers,
 } from '../components/Icons.jsx'
-import GridFieldBg from '../components/GridFieldBg.jsx'
+import SilkBg from '../components/SilkBg.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#0066ff', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -45,15 +45,15 @@ export default function Home() {
 
   return (
     <div className="relative overflow-hidden bg-[#f7f9fc]">
-      {/* 缓慢 3D 起伏的点阵网格 —— 无鼠标交互,整页铺、向下渐隐 */}
+      {/* 柔顺丝绸/缎面流动底 —— 无鼠标交互,整页铺、向下渐隐 */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-[135vh]"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[135vh] opacity-90"
         style={{
           WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 45%, transparent 92%)',
           maskImage: 'linear-gradient(to bottom, #000 0%, #000 45%, transparent 92%)',
         }}
       >
-        <GridFieldBg className="h-full w-full" />
+        <SilkBg className="h-full w-full" />
       </div>
 
       <section className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
