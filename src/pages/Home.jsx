@@ -5,7 +5,6 @@ import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
   IconCompass, IconLayers,
 } from '../components/Icons.jsx'
-import DotField from '../components/DotField.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#0066ff', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -44,17 +43,8 @@ export default function Home() {
   }
 
   return (
-    <div className="relative overflow-hidden bg-[#f7f9fc]">
-      {/* 点阵网络(1:1 复刻 React Bits DotField,换 Digital Blue) —— 整页铺、向下渐隐 */}
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-[135vh]"
-        style={{
-          WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 50%, transparent 94%)',
-          maskImage: 'linear-gradient(to bottom, #000 0%, #000 50%, transparent 94%)',
-        }}
-      >
-        <DotField className="h-full w-full" />
-      </div>
+    <div className="relative overflow-hidden">
+      {/* 背景点阵已上移到全站 SiteLayout(App.jsx) */}
 
       <section className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
         <motion.div
