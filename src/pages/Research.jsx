@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import Logo from '../components/Logo.jsx'
+import DotField from '../components/DotField.jsx'
 import Result from '../workbench/Result.jsx'
 import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
 
@@ -248,13 +249,17 @@ export default function Research({ replay }) {
   const toggle = (i) => setManual((m) => ({ ...m, [i]: !m[i] }))
 
   return (
-    <div className="flex h-screen flex-col bg-canvas">
-      <header className="flex h-14 items-center justify-between border-b border-ink-200 bg-surface/80 px-4 backdrop-blur-xl sm:px-6">
+    <div className="relative flex h-screen flex-col">
+      {/* 全站统一点阵背景 */}
+      <div className="pointer-events-none fixed inset-0 z-0">
+        <DotField className="h-full w-full" />
+      </div>
+      <header className="relative z-10 flex h-14 items-center justify-between border-b border-ink-200 bg-surface/80 px-4 backdrop-blur-xl sm:px-6">
         <Logo />
         <button onClick={() => navigate('/')} className="rounded-full border border-ink-200 px-3 py-1.5 text-[13px] font-600 text-ink-700 hover:border-blue-200 hover:text-blue-600">新研究</button>
       </header>
 
-      <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
+      <div className="relative z-10 grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
         <div className="flex min-h-0 flex-col overflow-y-auto border-r border-ink-200 px-5 py-6 sm:px-7">
           <div className="flex justify-end">
             <div className="max-w-[80%] rounded-2xl rounded-tr-md bg-blue-500 px-4 py-3 text-[14px] leading-relaxed text-white shadow-[0_10px_24px_-12px_rgba(0,102,255,0.8)]">{prompt}</div>
