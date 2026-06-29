@@ -4,7 +4,7 @@ import CountUp from './CountUp.jsx'
 
 const STATS = [
   { end: 200, suffix: '+', label: '真实人设 / 次', sub: '每个都锚定真实背景' },
-  { end: 4, suffix: '', label: '主流平台', sub: 'Reddit · TikTok · YouTube · Instagram' },
+  { end: 20, suffix: '+', label: '主流平台', sub: 'Reddit · TikTok · YouTube · 小红书 等' },
   { end: 100, suffix: '%', label: '结论可溯源', sub: '每条都点回一条原话' },
   { end: 0, suffix: '', label: '编造', sub: '没证据就标 NA' },
 ]
@@ -16,8 +16,8 @@ export default function StatContrast() {
         <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">
           By the numbers · 量变到质变
         </div>
-        <h2 className="mx-auto mt-4 max-w-2xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[44px]">
-          一个声音是观点，<br className="sm:hidden" />上百个声音是分布
+        <h2 className="mx-auto mt-4 max-w-3xl font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:whitespace-nowrap sm:text-[40px]">
+          一个声音是观点，上百个声音是分布
         </h2>
       </div>
 
@@ -25,7 +25,7 @@ export default function StatContrast() {
       <div className="mx-auto mt-12 flex max-w-3xl flex-col items-center gap-4 sm:flex-row sm:justify-center sm:gap-8">
         <div className="rounded-2xl border border-dashed border-ink-300 bg-white/[0.015] px-6 py-5 text-center">
           <div className="font-display text-[40px] font-800 leading-none text-ink-400">1</div>
-          <div className="mt-2 text-[12.5px] text-ink-400">其他：1 个 LLM 编的人设</div>
+          <div className="mt-2 text-[12.5px] text-ink-400">1 个 LLM 编出的无数个「人设」</div>
         </div>
         <span className="font-mono text-[13px] text-ink-500">而我们</span>
         <div className="rounded-2xl border border-blue-400/30 bg-blue-500/[0.07] px-6 py-5 text-center shadow-[0_0_40px_-12px_rgba(94,106,210,0.6)]">
