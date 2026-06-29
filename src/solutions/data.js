@@ -90,22 +90,3 @@ export const GALLERY_CARDS = [
   { cat: '受众与定位', platform: 'YouTube', headline: '前 5 大购买障碍：致敏排第一', quote: '"成分表看不懂的，我直接放弃。"', dist: [22, 31, 47] },
   { cat: '代理 / 顾问专属', platform: 'Reddit', headline: '一页客户洞察 deck，竞标前一晚出', quote: '"这页比我们调了两周的还准。"', dist: [70, 20, 10] },
 ]
-
-// —— 小闭环示例（文档 2.0.1 锚点）——
-export const CLOSED_LOOP = {
-  audience: '抗老 / 平价护肤受众',
-  platforms: 'Reddit · TikTok · YouTube',
-  scenario: '广告钩子测试',
-  question: '这 5 版广告 hook，哪个最打动人、为什么？',
-  answeredBy: 200,
-  winner: '第 3 版 · 数据开场',
-  findings: [
-    { label: '第 3 版', desc: '"28 天数据"开场，留存力最高', tone: 'pos', pct: 62 },
-    { label: '第 1 版', desc: '稳，但缺记忆点', tone: 'neu', pct: 26 },
-    { label: '第 5 版', desc: '钩子过夸张，反而被划走', tone: 'neg', pct: 12 },
-  ],
-  voices: [
-    { who: '成分怀疑党 · 38', plat: 'Reddit', say: '"前 3 秒先甩数据，我才停下手。"' },
-    { who: '极简男士 · 31', plat: 'YouTube', say: '"没粉饰、直接讲效果那版我信。"' },
-  ],
-}

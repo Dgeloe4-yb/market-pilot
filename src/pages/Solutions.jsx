@@ -3,7 +3,6 @@ import { IconArrowRight, IconArrowUpRight } from '../components/Icons.jsx'
 import HeroGallery from '../solutions/HeroGallery.jsx'
 import ScenarioCatalog from '../solutions/ScenarioCatalog.jsx'
 import IndustryGrid from '../solutions/IndustryGrid.jsx'
-import ClosedLoopDemo from '../solutions/ClosedLoopDemo.jsx'
 
 /* 适用场景页 ·「场景图鉴」—— 介绍/showcase（非交互控制台，刻意区隔 Home）。
    设计文档：docs/superpowers/specs/2026-06-29-solutions-page-design.md
@@ -16,9 +15,8 @@ export default function Solutions() {
       <HeroGallery />
       <ScenarioCatalog />
       <IndustryGrid />
-      <ClosedLoopDemo />
 
-      {/* 05 · CTA + 回环 —— 把人送去 Home 真用，技术原理一句带过 */}
+      {/* CTA + 回环 —— 把人送去 Home 真用，技术原理一句带过 */}
       <section className="relative mx-auto max-w-3xl px-5 pb-24 pt-6 text-center sm:px-8">
         <h2 className="font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[32px]">
           找到你的场景了？去问真实的人
