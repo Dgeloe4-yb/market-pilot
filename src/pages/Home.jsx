@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
-  IconCompass, IconLayers,
 } from '../components/Icons.jsx'
 import BlurText from '../components/BlurText.jsx'
 import ShinyText from '../components/ShinyText.jsx'
@@ -242,49 +241,18 @@ export default function Home() {
         </div>
       </section>
 
-      {/* how it works */}
-      <section className="relative mx-auto mt-24 max-w-6xl px-5 pb-8 sm:px-8">
-        <div className="text-center">
-          <div className="text-[13px] font-700 uppercase tracking-[0.2em] text-blue-500">How it works</div>
-          <h2 className="mx-auto mt-3 max-w-xl font-display text-[32px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
-            一句话进去,一份可溯源的洞察出来
-          </h2>
-        </div>
-        <div className="mt-12 grid gap-5 md:grid-cols-3">
-          {[
-            { I: IconCompass, t: '采集 · 真实数据', d: '按你的问题，从主流平台采集真实、可溯源、最新的用户声音，并在源头过滤噪声。' },
-            { I: IconLayers, t: '治理 · 构建人设', d: '去噪、抽取三元组画像、构建虚拟用户——每个判断都锚定原话，没有证据就标 NA。' },
-            { I: IconUsers, t: '提问 · 即得洞察', d: '数百个真实虚拟用户各自表态并引用原话为证，聚合成结构化报告，敏感信息已脱敏。' },
-          ].map((s, i) => (
-            <motion.div
-              key={s.t}
-              initial={{ opacity: 0, y: 18 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-60px' }}
-              transition={{ duration: 0.5, delay: i * 0.08 }}
-              className="group relative overflow-hidden rounded-3xl border border-ink-200 bg-surface p-7"
-            >
-              <div className="absolute right-5 top-5 font-display text-[44px] font-800 text-ink-100">0{i + 1}</div>
-              <div className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-[22px] text-blue-500">
-                <s.I />
-              </div>
-              <div className="mt-5 font-display text-[19px] font-700 text-ink-900">{s.t}</div>
-              <p className="mt-2 text-[14px] leading-relaxed text-ink-500">{s.d}</p>
-            </motion.div>
-          ))}
-        </div>
-
-        {/* bridges into the deeper marketing pages — keep Home, Tech, Solutions a connected loop */}
-        <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
+      {/* 通往深层营销页的桥 —— 保持 Home / 技术原理 / 场景 的回环 */}
+      <section className="relative mx-auto mt-24 max-w-6xl px-6 pb-8 sm:px-8">
+        <div className="flex flex-wrap items-center justify-center gap-4">
           <button
             onClick={() => navigate('/tech')}
-            className="inline-flex items-center gap-1.5 rounded-full border border-ink-300 bg-surface px-5 py-2.5 text-[14px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
+            className="inline-flex h-10 items-center gap-2 rounded-full border border-ink-300 bg-surface px-5 text-[14px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
           >
             深入了解技术原理 <IconArrowRight />
           </button>
           <button
             onClick={() => navigate('/solutions')}
-            className="inline-flex items-center gap-1.5 rounded-full border border-ink-300 bg-surface px-5 py-2.5 text-[14px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
+            className="inline-flex h-10 items-center gap-2 rounded-full border border-ink-300 bg-surface px-5 text-[14px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
           >
             查看应用场景 <IconArrowRight />
           </button>
