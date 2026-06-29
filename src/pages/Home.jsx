@@ -35,6 +35,13 @@ const SOURCES = [
   { slug: 'x', name: 'X / Twitter' },
   { slug: 'xiaohongshu', name: 'REDnote / 小红书' },
   { slug: 'wechat', name: 'WeChat' },
+  { slug: 'telegram', name: 'Telegram' },
+  { slug: 'discord', name: 'Discord' },
+  { slug: 'bilibili', name: 'Bilibili' },
+  { slug: 'sinaweibo', name: 'Weibo / 微博' },
+  { slug: 'zhihu', name: 'Zhihu / 知乎' },
+  { slug: 'quora', name: 'Quora' },
+  { slug: 'tumblr', name: 'Tumblr' },
 ]
 
 // 选择场景后展示「将使用以下能力」—— 对应真实引擎模块

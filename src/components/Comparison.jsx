@@ -30,7 +30,7 @@ export default function Comparison() {
           The difference · 分水岭
         </div>
         <h2 className="mx-auto mt-4 max-w-2xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[44px]">
-          同行在「编」用户，<br className="sm:hidden" />我们在「找」用户
+          同行在「编」用户，<br />我们在「找」用户
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
           一样是「虚拟用户」，区别在于：背后到底有没有一个真实的人。
@@ -72,7 +72,7 @@ export default function Comparison() {
           <div className="mt-6 rounded-2xl border border-blue-400/25 bg-canvas/40 p-4">
             <div className="flex items-center gap-2 text-[12.5px]">
               <span className="grid h-7 w-7 place-items-center rounded-lg bg-blue-500/15 text-blue-300"><IconUsers /></span>
-              <span className="font-700 text-ink-800">真实人设 #1042</span>
+              <span className="font-700 text-ink-800">真实人设</span>
               <span className="ml-auto rounded-full bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-ink-400">Reddit</span>
             </div>
             <div className="mt-3 space-y-1.5 text-[12px] text-ink-600">
