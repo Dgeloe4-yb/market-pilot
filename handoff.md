@@ -186,7 +186,7 @@
 ```
 范围闸(gate.route) → 能力闸(capability) → 抽样 → 逐agent作答(answer) → 聚合报告(aggregate) → 脱敏装配契约
 ```
-- **抽样 sample=60**：控延迟。相关 agent>60 时均匀抽 60（`_sample`，不偏富/销售）。
+- **抽样 sample=200**：覆盖最大化（接近全量 205 agent）。相关 agent>200 时均匀抽 200（`_sample`，不偏富/销售）；不足则全要。注意延迟随 agent 数线性增长。
 - **进度流**：emit corpus/denoise/match(含真实明细) → answer(逐个 on_done，recent 实时冒泡) → aggregate → done。
 - **金句墙** `_quote_wall`：确定性从脱敏声音抽正/中/负混合代表原话（零编）。
 - **process 明细** `_process_detail`：每步真实数据结构（语料样本+赞数+规则 / 去噪规则+删除记录 / 完整三元组画像matched），供前端"查看处理过程"溯源。
