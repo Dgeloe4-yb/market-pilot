@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   IconUsers, IconLayers, IconTarget, IconArrowRight, IconMic, IconCompass,
@@ -6,6 +6,7 @@ import {
 } from '../components/Icons.jsx'
 import Reveal from '../components/Reveal.jsx'
 import ScrollRails from '../components/ScrollRails.jsx'
+import TechSignature from '../components/TechSignature.jsx'
 import SpotlightCard from '../components/SpotlightCard.jsx'
 import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
@@ -71,65 +72,6 @@ const PROOF_EVIDENCE = [
 
 function Eyebrow({ children }) {
   return <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">{children}</div>
-}
-
-/* ───────── 03 核心流水线:sticky 滚动驱动逐阶段点亮 ───────── */
-function PipelineScroller() {
-  const ref = useRef(null)
-  const [act, setAct] = useState(0)
-  const N = PIPE.length
-
-  useEffect(() => {
-    const onScroll = () => {
-      const el = ref.current
-      if (!el) return
-      const total = el.offsetHeight - window.innerHeight
-      const passed = Math.min(Math.max(-el.getBoundingClientRect().top, 0), total)
-      const p = total > 0 ? passed / total : 0
-      const idx = Math.min(N - 1, Math.floor(p * N + 0.0001))
-      setAct((a) => (a === idx ? a : idx))
-    }
-    onScroll()
-    window.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', onScroll)
-    return () => { window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', onScroll) }
-  }, [N])
-
-  const s = PIPE[act]
-  const Icon = s.I
-
-  return (
-    <div ref={ref} style={{ height: `${N * 60}vh` }} className="relative">
-      <div className="sticky top-0 flex h-screen items-center overflow-hidden">
-        <div className="mx-auto grid w-full max-w-5xl grid-cols-[200px_1fr] items-center gap-10 px-6 sm:px-10">
-          {/* 左:阶段清单(竖向进度) */}
-          <div className="flex flex-col gap-3">
-            {PIPE.map((p, i) => {
-              const on = i === act
-              return (
-                <div key={p.t} className="flex items-center gap-3">
-                  <span className={`font-mono text-[12px] transition-colors ${on ? 'text-blue-300' : 'text-ink-400'}`}>0{i + 1}</span>
-                  <span className={`h-px transition-all duration-300 ${on ? 'w-7 bg-blue-400' : 'w-3 bg-ink-300'}`} />
-                  <span className={`text-[13px] transition-all duration-300 ${on ? 'font-700 text-ink-900' : 'font-500 text-ink-400 opacity-50'}`}>{p.t}</span>
-                </div>
-              )
-            })}
-          </div>
-
-          {/* 右:当前阶段大卡 */}
-          <SpotlightCard key={act} className="chap-num rounded-[28px] border border-white/10 bg-white/[0.04] p-8 backdrop-blur-2xl sm:p-10">
-            <div className="flex items-center justify-between">
-              <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-500/15 text-[26px] text-blue-300"><Icon /></div>
-              <span className="font-mono text-[40px] font-800 leading-none text-ink-200">0{act + 1}</span>
-            </div>
-            <h3 className="mt-6 font-display text-[26px] font-800 tracking-tight text-ink-900 sm:text-[32px]">{s.t}</h3>
-            <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-ink-500">{s.d}</p>
-            <div className="mt-6 inline-flex rounded-xl bg-canvas/50 px-3.5 py-2 font-mono text-[12px] text-blue-300">{s.meta}</div>
-          </SpotlightCard>
-        </div>
-      </div>
-    </div>
-  )
 }
 
 /* ───────── 06 可溯源:结论 → 真实原话 ───────── */
@@ -254,17 +196,8 @@ export default function Tech() {
         </Reveal>
       </section>
 
-      {/* ───────── 03 核心流水线(scrollytelling) ───────── */}
-      <section id="t-pipeline" className="relative">
-        <Reveal>
-          <div className="mx-auto max-w-5xl px-5 pt-12 text-center sm:px-8">
-            <Eyebrow>03 · Pipeline</Eyebrow>
-            <h2 className="mx-auto mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">一句提问,到一份可溯源报告</h2>
-            <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">向下滚动,看它一步步执行——每一步都为「不编造」服务。</p>
-          </div>
-        </Reveal>
-        <PipelineScroller />
-      </section>
+      {/* ───────── 03 克制地用 AI(招牌屏) ───────── */}
+      <TechSignature />
 
       {/* ───────── 04 数据治理(分层) ───────── */}
       <section id="t-govern" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">

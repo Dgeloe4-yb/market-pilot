@@ -148,6 +148,10 @@ input:-webkit-autofill:focus {
   color: var(--color-blue-500);
 }
 
+/* TechSignature —— 蓝图描边自绘(轨道线) */
+@keyframes techDraw { to { stroke-dashoffset: 0; } }
+.tech-draw { animation: techDraw 1.4s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards; }
+
 /* ScrollRails —— 左侧章节数字切换淡入上移 */
 @keyframes chapNum {
   from { opacity: 0; transform: translateY(10px); }
