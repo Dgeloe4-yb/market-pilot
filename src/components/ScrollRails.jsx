@@ -51,15 +51,19 @@ export default function ScrollRails() {
 
   return (
     <>
-      {/* 左:Apple 风章节数字 */}
-      <div className="pointer-events-none fixed left-8 top-1/2 z-30 hidden -translate-y-1/2 select-none lg:block">
+      {/* 左:Apple 风章节数字(SF Pro 系统栈 · Mac/iOS 渲染真 SF,Win 回落) */}
+      <div
+        className="pointer-events-none fixed left-8 top-1/2 z-30 hidden -translate-y-1/2 select-none lg:block"
+        style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Inter, Arial, sans-serif' }}
+      >
         <div
           key={active}
-          className="chap-num font-display text-[64px] font-800 leading-none tracking-tight text-ink-800"
+          className="chap-num text-[40px] font-600 leading-none tracking-tight text-ink-700"
+          style={{ fontVariantNumeric: 'tabular-nums' }}
         >
           {String(active + 1).padStart(2, '0')}
         </div>
-        <div className="mt-1 font-mono text-[12px] tracking-[0.2em] text-ink-400">
+        <div className="mt-1 text-[12px] font-500 tracking-[0.16em] text-ink-400" style={{ fontVariantNumeric: 'tabular-nums' }}>
           ／ {String(N).padStart(2, '0')}
         </div>
       </div>
