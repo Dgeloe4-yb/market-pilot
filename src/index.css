@@ -148,14 +148,6 @@ input:-webkit-autofill:focus {
   color: var(--color-blue-500);
 }
 
-/* PinnedChapters —— 换章时中栏/数字淡入上移 */
-@keyframes chapIn {
-  from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.chap-in { animation: chapIn 0.5s cubic-bezier(0.22, 1, 0.36, 1); }
-.chap-num { animation: chapIn 0.4s cubic-bezier(0.22, 1, 0.36, 1); }
-
 /* LogoLoop —— 无限横向滚动 logo 墙(单色 mask + 边缘渐隐) */
 .logoloop {
   position: relative;
