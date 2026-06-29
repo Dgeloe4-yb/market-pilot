@@ -29,6 +29,21 @@
   font-display: swap;
   src: url('/fonts/NotoSansSC-Bold.subset.woff2') format('woff2');
 }
+/* 思源宋体(Noto Serif SC) —— 仅用于中文大标题(font-display),正文/拉丁仍走 Inter/黑体 */
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-weight: 100 600;
+  font-display: swap;
+  src: url('/fonts/NotoSerifSC-SemiBold.subset.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-weight: 700 900;
+  font-display: swap;
+  src: url('/fonts/NotoSerifSC-Bold.subset.woff2') format('woff2');
+}
 
 @theme {
   /* 强调色(原 Digital Blue)→ Apple 石墨黑:按钮/链接/重点走近黑,浅档为中性灰 */
@@ -60,7 +75,7 @@
   --color-surface: #ffffff;
 
   /* Apple 风字体栈:Inter(拉丁/数字) → Noto Sans SC(中文,webfont) → 系统回落 */
-  --font-display: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-display: 'Inter', 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
   --font-sans: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'SFMono-Regular', 'SF Mono', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
 
