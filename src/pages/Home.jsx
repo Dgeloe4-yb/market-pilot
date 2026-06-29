@@ -7,7 +7,7 @@ import {
 } from '../components/Icons.jsx'
 import BlurText from '../components/BlurText.jsx'
 import ShinyText from '../components/ShinyText.jsx'
-import EvidenceDemo from '../components/EvidenceDemo.jsx'
+import ProductShowcase from '../components/ProductShowcase.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -196,8 +196,8 @@ export default function Home() {
         )}
       </section>
 
-      {/* 证据发光 —— 结论点回真实原话(杀手锏交互) */}
-      <EvidenceDemo />
+      {/* 真实流水线 —— 两张产品缩小 mock(过程可信 + 结果可溯源) */}
+      <ProductShowcase />
 
       {/* credibility strip — mechanism over vanity numbers */}
       <section className="relative mx-auto mt-12 max-w-5xl px-5 sm:px-8">
