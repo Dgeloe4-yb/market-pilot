@@ -39,3 +39,7 @@ _*.txt
 .DS_Store
 Thumbs.db
 collector/resend_key.txt
+
+# shadcn mcp 测试日志
+mcp_err.log
+mcp_out.log
