@@ -30,7 +30,7 @@ export default function Comparison() {
           The difference · 分水岭
         </div>
         <h2 className="mx-auto mt-4 max-w-2xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[44px]">
-          同行在「编」用户，<br />我们在「找」用户
+          同行在「编」用户<br />而我们在「找」用户
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
           一样是「虚拟用户」，区别在于：背后到底有没有一个真实的人。
