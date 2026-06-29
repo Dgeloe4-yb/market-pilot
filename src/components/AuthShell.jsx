@@ -7,7 +7,7 @@ import DotField from './DotField.jsx'
  */
 export default function AuthShell({ title, subtitle, children, footer }) {
   return (
-    <div className="relative min-h-screen w-full overflow-hidden bg-[#f7f9fc] text-ink-800">
+    <div className="relative min-h-screen w-full overflow-hidden bg-canvas text-ink-800">
       {/* 全站统一点阵背景 */}
       <div className="pointer-events-none fixed inset-0 z-0">
         <DotField className="h-full w-full" />
@@ -16,7 +16,7 @@ export default function AuthShell({ title, subtitle, children, footer }) {
       {/* 居中 liquid glass 卡片 */}
       <main className="relative z-10 grid min-h-screen place-items-center px-5 py-12">
         <div className="w-full max-w-[420px]">
-          <div className="rounded-[28px] border border-white/60 bg-white/45 p-8 shadow-[0_30px_90px_-32px_rgba(0, 0, 0,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-2xl sm:p-9">
+          <div className="rounded-[28px] border border-white/10 bg-white/[0.04] p-8 shadow-[0_30px_90px_-32px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl sm:p-9">
             <div className="flex justify-center">
               <Link to="/" className="group inline-flex items-center gap-2.5">
                 <img src="/market-pilot-logo.svg" alt="" className="h-11 w-11 transition-transform group-hover:-translate-y-0.5" />

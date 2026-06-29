@@ -46,33 +46,33 @@
 }
 
 @theme {
-  /* 强调色(原 Digital Blue)→ Apple 石墨黑:按钮/链接/重点走近黑,浅档为中性灰 */
-  --color-blue-50: #f5f5f7;
-  --color-blue-100: #e8e8ed;
-  --color-blue-200: #d2d2d7;
-  --color-blue-300: #b0b0b8;
-  --color-blue-400: #6e6e73;
-  --color-blue-500: #1d1d1f;
-  --color-blue-600: #000000;
-  --color-blue-700: #000000;
-  --color-blue-800: #000000;
-  --color-blue-900: #000000;
-  --color-blue-950: #000000;
+  /* 强调色 → Linear 靛蓝(深色主题):按钮/链接/重点;hover 更亮 */
+  --color-blue-50: #1a1b28;
+  --color-blue-100: #20223a;
+  --color-blue-200: #2c2f4d;
+  --color-blue-300: #555c9e;
+  --color-blue-400: #7882e6;
+  --color-blue-500: #5e6ad2;
+  --color-blue-600: #818cf0;
+  --color-blue-700: #9aa1ee;
+  --color-blue-800: #2a2f6e;
+  --color-blue-900: #20244f;
+  --color-blue-950: #16193a;
 
-  /* 中性 ink —— Apple 中性灰阶(去蓝味) */
-  --color-ink-50: #f5f5f7;
-  --color-ink-100: #e8e8ed;
-  --color-ink-200: #d2d2d7;
-  --color-ink-300: #b0b0b8;
-  --color-ink-400: #86868b;
-  --color-ink-500: #6e6e73;
-  --color-ink-600: #515154;
-  --color-ink-700: #3a3a3c;
-  --color-ink-800: #2c2c2e;
-  --color-ink-900: #1d1d1f;
+  /* 中性 ink —— 深色主题反转:高档=浅(文字),低档=暗(表面/边框) */
+  --color-ink-50: #141518;
+  --color-ink-100: #1a1b1e;
+  --color-ink-200: #292a2e;
+  --color-ink-300: #3a3b40;
+  --color-ink-400: #6b6d75;
+  --color-ink-500: #8a8c94;
+  --color-ink-600: #a8aab1;
+  --color-ink-700: #c7c9cf;
+  --color-ink-800: #e4e5e9;
+  --color-ink-900: #f4f5f7;
 
-  --color-canvas: #f5f5f7;
-  --color-surface: #ffffff;
+  --color-canvas: #0b0c0e;
+  --color-surface: #16171a;
 
   /* Apple 风字体栈:Inter(拉丁/数字) → Noto Sans SC(中文,webfont) → 系统回落 */
   --font-display: 'Inter', 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
@@ -104,13 +104,13 @@ body {
 /* Grid + dot atmosphere for hero, like the reference */
 .bg-grid {
   background-image:
-    linear-gradient(to right, rgba(0, 0, 0, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
   background-size: 32px 32px;
 }
 
 .bg-dots {
-  background-image: radial-gradient(rgba(0, 0, 0, 0.14) 1.2px, transparent 1.2px);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.12) 1.2px, transparent 1.2px);
   background-size: 28px 28px;
 }
 
