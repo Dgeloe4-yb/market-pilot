@@ -147,7 +147,7 @@ def _sample(relevant, n):
     return [relevant[int(i * step)] for i in range(n)]
 
 
-def run_with_progress(query, progress=None, db=DB, sample=60, answer_call=None, summary_call=None,
+def run_with_progress(query, progress=None, db=DB, sample=200, answer_call=None, summary_call=None,
                       report_model="deepseek-v4-pro", report_think=False):
     """逐 query 真跑引擎，每一步把【真实进度】回调出去（供前端流式展示真实处理过程）。"""
     def emit(stage, **kw):
