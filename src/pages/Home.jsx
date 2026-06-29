@@ -8,6 +8,8 @@ import {
 import BlurText from '../components/BlurText.jsx'
 import ShinyText from '../components/ShinyText.jsx'
 import ProductShowcase from '../components/ProductShowcase.jsx'
+import Comparison from '../components/Comparison.jsx'
+import StatContrast from '../components/StatContrast.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -198,6 +200,12 @@ export default function Home() {
 
       {/* 真实流水线 —— 两张产品缩小 mock(过程可信 + 结果可溯源) */}
       <ProductShowcase />
+
+      {/* 分水岭 —— 编的 vs 真抓的 对比 */}
+      <Comparison />
+
+      {/* 量变到质变 —— 大数字反差 */}
+      <StatContrast />
 
       {/* credibility strip — mechanism over vanity numbers */}
       <section className="relative mx-auto mt-12 max-w-5xl px-5 sm:px-8">
