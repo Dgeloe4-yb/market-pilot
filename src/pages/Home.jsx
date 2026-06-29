@@ -10,6 +10,7 @@ import ProductShowcase from '../components/ProductShowcase.jsx'
 import Comparison from '../components/Comparison.jsx'
 import StatContrast from '../components/StatContrast.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
+import PinnedChapters from '../components/PinnedChapters.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -214,6 +215,9 @@ export default function Home() {
           </motion.div>
         )}
       </section>
+
+      {/* 【MVP】三路并发 pinned 章节区(软 pin · 中间可交互) */}
+      <PinnedChapters />
 
       {/* 真实流水线 —— 两张产品缩小 mock(过程可信 + 结果可溯源) */}
       <ProductShowcase />
