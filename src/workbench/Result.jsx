@@ -57,7 +57,7 @@ export default function Result({ data }) {
       </div>
 
       {/* 执行摘要 */}
-      <div id="s-sum" className="scroll-mt-12 rounded-3xl border-2 border-blue-200 bg-surface p-5 shadow-[0_0_0_4px_rgba(0,102,255,0.04)]">
+      <div id="s-sum" className="scroll-mt-12 rounded-3xl border-2 border-blue-200 bg-surface p-5 shadow-[0_0_0_4px_rgba(0, 0, 0,0.04)]">
         <div className="text-[11px] font-700 uppercase tracking-[0.18em] text-blue-500">研究洞察 · 执行摘要</div>
         <p className="mt-2 text-[15px] leading-[1.75] text-ink-800">{rep.执行摘要 || data.summary}</p>
         {data.practitioner_note && <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-[12.5px] text-blue-700">{data.practitioner_note}</div>}
