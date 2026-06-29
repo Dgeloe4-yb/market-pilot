@@ -16,7 +16,7 @@ export default function StatContrast() {
         <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">
           By the numbers · 量变到质变
         </div>
-        <h2 className="mx-auto mt-4 max-w-3xl font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:whitespace-nowrap sm:text-[40px]">
+        <h2 className="mx-auto mt-4 max-w-3xl font-display text-[28px] font-800 leading-tight tracking-tight text-ink-900 sm:whitespace-nowrap sm:text-[44px]">
           一个声音是观点，上百个声音是分布
         </h2>
       </div>
