@@ -10,6 +10,7 @@ import ProductShowcase from '../components/ProductShowcase.jsx'
 import Comparison from '../components/Comparison.jsx'
 import StatContrast from '../components/StatContrast.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
+import ScrollRails from '../components/ScrollRails.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -71,7 +72,9 @@ export default function Home() {
     <div className="relative overflow-hidden">
       {/* 背景点阵已上移到全站 SiteLayout(App.jsx) */}
 
-      <section className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
+      <ScrollRails />
+
+      <section id="ch-hero" className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
         {/* 标题后方的靛蓝辉光(Linear 招牌) */}
         <div className="pointer-events-none absolute left-1/2 top-28 -z-0 h-[280px] w-[640px] max-w-[90vw] -translate-x-1/2 rounded-full bg-blue-500/20 blur-[130px]" />
 
@@ -188,7 +191,7 @@ export default function Home() {
           </div>
 
           {/* 数据来源 —— 平台 logo 墙 */}
-          <div className="mt-10">
+          <div id="ch-sources" className="mt-10">
             <div className="mb-4 text-[13px] font-600 text-ink-400">数据来源</div>
             <LogoLoop logos={SOURCES} />
           </div>
@@ -216,13 +219,13 @@ export default function Home() {
       </section>
 
       {/* 真实流水线 —— 两张产品缩小 mock(过程可信 + 结果可溯源) */}
-      <ProductShowcase />
+      <div id="ch-pipeline"><ProductShowcase /></div>
 
       {/* 分水岭 —— 编的 vs 真抓的 对比 */}
-      <Comparison />
+      <div id="ch-diff"><Comparison /></div>
 
       {/* 量变到质变 —— 大数字反差 */}
-      <StatContrast />
+      <div id="ch-stats"><StatContrast /></div>
 
       {/* credibility strip — mechanism over vanity numbers */}
       <section className="relative mx-auto mt-12 max-w-5xl px-5 sm:px-8">
