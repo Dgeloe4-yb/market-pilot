@@ -19,7 +19,7 @@ export default function TechSignature() {
       </Reveal>
 
       <Reveal delay={0.08}>
-        <div className="mt-14 overflow-hidden rounded-[28px] border border-white/10 bg-white/[0.03] p-4 backdrop-blur-xl sm:p-6">
+        <div className="mt-14 overflow-hidden rounded-[28px] border border-white/15 bg-gradient-to-b from-white/[0.08] to-white/[0.02] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_30px_80px_-40px_rgba(0,0,0,0.8)] backdrop-blur-2xl backdrop-saturate-150 sm:p-6">
           <ParticlePipeline />
           {/* 图例 */}
           <div className="mt-4 flex flex-wrap items-center justify-center gap-6 text-[13px]">
