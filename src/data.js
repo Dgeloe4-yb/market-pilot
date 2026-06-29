@@ -8,15 +8,15 @@ export const BRAND = {
 
 // Homepage scenario chips — colored dots like the reference.
 export const SCENARIOS = [
-  { key: 'creative', label: '广告创意测试', dot: '#1d1d1f', prompt: '帮我测试三版「国潮气泡水」短视频广告创意，看 Z 世代更买单哪一版，以及为什么。' },
-  { key: 'audience', label: '受众洞察', dot: '#86868b', prompt: '分析一线城市 25-30 岁白领女性对轻食外卖品牌的真实诉求与痛点。' },
+  { key: 'creative', label: '广告创意测试', dot: '#c7c9cf', prompt: '帮我测试三版「国潮气泡水」短视频广告创意，看 Z 世代更买单哪一版，以及为什么。' },
+  { key: 'audience', label: '受众洞察', dot: '#9aa1ee', prompt: '分析一线城市 25-30 岁白领女性对轻食外卖品牌的真实诉求与痛点。' },
   { key: 'concept', label: '概念测试', dot: '#00a3a3', prompt: '验证「订阅制宠物零食盒子」这个新品概念在年轻养宠人群中的接受度。' },
   { key: 'panel', label: '构建 Panel', dot: '#7a5cff', prompt: '帮我构建一个「下沉市场短视频重度用户」的研究 Panel。' },
   { key: 'focus', label: '焦点小组', dot: '#ff8a3d', prompt: '围绕新能源车主对车机广告的容忍度，组织一场焦点小组。' },
   { key: 'interview', label: '深度访谈', dot: '#ff5c8a', prompt: '对 10 位咖啡日饮用户做深度访谈，挖掘他们换品牌的真实触发点。' },
   { key: 'plan', label: '研究规划', dot: '#1fa971', prompt: '我要给一个美妆新品牌做上市前的消费者研究，帮我规划完整方案。' },
-  { key: 'pricing', label: '定价与归因', dot: '#1d1d1f', prompt: '测试我的会员订阅在 ¥19 / ¥29 / ¥39 三档下的价格敏感度。' },
-  { key: 'forecast', label: '投放预测', dot: '#86868b', prompt: '预测我这波双十一信息流广告投放在不同人群的转化倾向。' },
+  { key: 'pricing', label: '定价与归因', dot: '#c7c9cf', prompt: '测试我的会员订阅在 ¥19 / ¥29 / ¥39 三档下的价格敏感度。' },
+  { key: 'forecast', label: '投放预测', dot: '#9aa1ee', prompt: '预测我这波双十一信息流广告投放在不同人群的转化倾向。' },
   { key: 'social', label: '社交探察', dot: '#00a3a3', prompt: '扫描社媒上关于「无糖」食品的真实情绪与争议点。' },
   { key: 'academic', label: '品牌研究', dot: '#7a5cff', prompt: '研究我的品牌在年轻人心智中的真实联想与差异化机会。' },
   { key: 'podcast', label: '洞察播客', dot: '#ff8a3d', prompt: '把这次广告创意研究的发现做成一期 10 分钟的洞察播客。' },

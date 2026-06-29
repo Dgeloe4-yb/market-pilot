@@ -63,7 +63,7 @@ export default function Solutions() {
         </button>
         <button
           onClick={() => navigate('/research')}
-          className="inline-flex items-center gap-2 rounded-full bg-ink-900 px-5 py-2.5 text-[14px] font-600 text-white transition-transform hover:-translate-y-0.5"
+          className="inline-flex items-center gap-2 rounded-full bg-blue-500 px-5 py-2.5 text-[14px] font-600 text-white transition-transform hover:-translate-y-0.5"
         >
           开始研究 <IconArrowUpRight />
         </button>

@@ -168,7 +168,7 @@ export default function Tech() {
         <div className="mt-16 flex flex-wrap items-center gap-3">
           <button
             onClick={() => navigate('/research')}
-            className="inline-flex items-center gap-2 rounded-full bg-ink-900 px-6 py-3.5 text-[15px] font-600 text-white transition-transform hover:-translate-y-0.5"
+            className="inline-flex items-center gap-2 rounded-full bg-blue-500 px-6 py-3.5 text-[15px] font-600 text-white transition-transform hover:-translate-y-0.5"
           >
             看它如何运转 <IconArrowRight />
           </button>
