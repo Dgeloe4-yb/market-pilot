@@ -7,11 +7,11 @@ import {
 } from '../components/Icons.jsx'
 
 const SCENARIOS = [
-  { key: 'reputation', label: '整体真实口碑', dot: '#0066ff', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
-  { key: 'fsd', label: '智驾 / FSD 评价', dot: '#3385ff', prompt: '小红书用户怎么评价特斯拉的智能驾驶和 FSD？' },
-  { key: 'price', label: '价格与降价态度', dot: '#0066ff', prompt: '大家对特斯拉的价格和频繁降价，是什么真实态度？' },
-  { key: 'proscons', label: '真实槽点与好评', dot: '#3385ff', prompt: '小红书上特斯拉车主最常吐槽、和最满意的点分别是什么？' },
-  { key: 'intent', label: '潜在买家关注点', dot: '#0066ff', prompt: '想买特斯拉的人，在小红书上最关心、最纠结的是什么？' },
+  { key: 'reputation', label: '整体真实口碑', dot: '#1d1d1f', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
+  { key: 'fsd', label: '智驾 / FSD 评价', dot: '#86868b', prompt: '小红书用户怎么评价特斯拉的智能驾驶和 FSD？' },
+  { key: 'price', label: '价格与降价态度', dot: '#1d1d1f', prompt: '大家对特斯拉的价格和频繁降价，是什么真实态度？' },
+  { key: 'proscons', label: '真实槽点与好评', dot: '#86868b', prompt: '小红书上特斯拉车主最常吐槽、和最满意的点分别是什么？' },
+  { key: 'intent', label: '潜在买家关注点', dot: '#1d1d1f', prompt: '想买特斯拉的人，在小红书上最关心、最纠结的是什么？' },
 ]
 const SCENARIOS_SOON = [
   { key: 'brands', label: '更多品牌' },
@@ -70,7 +70,7 @@ export default function Home() {
           <span className="relative whitespace-nowrap text-blue-500">
             进行一场市场调研
             <svg className="absolute -bottom-2 left-0 w-full" height="10" viewBox="0 0 300 10" fill="none" preserveAspectRatio="none">
-              <path d="M2 7C60 2 240 2 298 6" stroke="#0066FF" strokeWidth="3" strokeLinecap="round" opacity="0.4" />
+              <path d="M2 7C60 2 240 2 298 6" stroke="#1d1d1f" strokeWidth="3" strokeLinecap="round" opacity="0.4" />
             </svg>
           </span>
         </motion.h1>
@@ -91,7 +91,7 @@ export default function Home() {
           transition={{ duration: 0.5, delay: 0.26 }}
           className="mx-auto mt-9 max-w-2xl"
         >
-          <div className="group rounded-[22px] border border-white/60 bg-white/55 p-2 shadow-[0_30px_80px_-36px_rgba(0,40,120,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-2xl transition-all focus-within:border-blue-300/70 focus-within:bg-white/70 focus-within:shadow-[0_34px_90px_-34px_rgba(0,102,255,0.4),inset_0_1px_0_rgba(255,255,255,0.9)]">
+          <div className="group rounded-[22px] border border-white/60 bg-white/55 p-2 shadow-[0_30px_80px_-36px_rgba(0, 0, 0,0.28),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-2xl transition-all focus-within:border-blue-300/70 focus-within:bg-white/70 focus-within:shadow-[0_34px_90px_-34px_rgba(0, 0, 0,0.4),inset_0_1px_0_rgba(255,255,255,0.9)]">
             <div className="flex items-center gap-1.5 px-3 pt-2 text-[13px] font-600 text-ink-400">
               <IconCommand className="text-blue-500" />
               开始您的研究
@@ -116,7 +116,7 @@ export default function Home() {
               </div>
               <button
                 onClick={start}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-500 px-4 py-2.5 text-[14px] font-600 text-white shadow-[0_10px_24px_-10px_rgba(0,102,255,0.8)] transition-all hover:bg-blue-600 active:scale-[0.98]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-500 px-4 py-2.5 text-[14px] font-600 text-white shadow-[0_10px_24px_-10px_rgba(0, 0, 0,0.8)] transition-all hover:bg-blue-600 active:scale-[0.98]"
               >
                 研究
                 <IconArrowRight />

@@ -257,7 +257,7 @@ export default function Research({ replay }) {
       <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
         <div className="flex min-h-0 flex-col overflow-y-auto border-r border-ink-200 px-5 py-6 sm:px-7">
           <div className="flex justify-end">
-            <div className="max-w-[80%] rounded-2xl rounded-tr-md bg-blue-500 px-4 py-3 text-[14px] leading-relaxed text-white shadow-[0_10px_24px_-12px_rgba(0,102,255,0.8)]">{prompt}</div>
+            <div className="max-w-[80%] rounded-2xl rounded-tr-md bg-blue-500 px-4 py-3 text-[14px] leading-relaxed text-white shadow-[0_10px_24px_-12px_rgba(0, 0, 0,0.8)]">{prompt}</div>
           </div>
           <div className="mt-4 flex gap-3">
             <img src="/favicon.svg" alt="Market Pilot" className="h-8 w-8 shrink-0 rounded-xl ring-1 ring-ink-200" />
@@ -309,7 +309,7 @@ export default function Research({ replay }) {
               {/* 第5张卡：最终报告（汇总）—— 结果也落在左栏 */}
               {phase === 'done' && result?.report && (
                 <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
-                  className="rounded-2xl border-2 border-blue-200 bg-blue-50/30 px-4 py-3 shadow-[0_0_0_4px_rgba(0,102,255,0.04)]">
+                  className="rounded-2xl border-2 border-blue-200 bg-blue-50/30 px-4 py-3 shadow-[0_0_0_4px_rgba(0, 0, 0,0.04)]">
                   <div className="flex items-start gap-3">
                     <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-blue-500 text-white"><IconSparkle className="text-[13px]" /></span>
                     <div className="min-w-0 flex-1">

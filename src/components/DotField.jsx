@@ -12,8 +12,8 @@ const DotField = memo(({
   glowRadius = 160,
   sparkle = false,
   waveAmplitude = 0,
-  gradientFrom = 'rgba(0, 82, 204, 0.78)',
-  gradientTo = 'rgba(51, 133, 255, 0.50)',
+  gradientFrom = 'rgba(40, 40, 45, 0.55)',
+  gradientTo = 'rgba(120, 120, 128, 0.35)',
   style,
   className,
 }) => {
@@ -267,8 +267,8 @@ const DotField = memo(({
       >
         <defs>
           <radialGradient id="dot-field-glow">
-            <stop offset="0%" stopColor="#0066ff" stopOpacity="0.12" />
-            <stop offset="100%" stopColor="#0066ff" stopOpacity="0" />
+            <stop offset="0%" stopColor="#1d1d1f" stopOpacity="0.10" />
+            <stop offset="100%" stopColor="#1d1d1f" stopOpacity="0" />
           </radialGradient>
         </defs>
         <circle
