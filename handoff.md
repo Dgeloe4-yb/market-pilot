@@ -281,7 +281,7 @@
 3. **模型选型(实测定论)**：作答=flash非思考(克制不编)；报告=**pro非思考**(最厚最快不编，pro思考反而慢且少)；闸门tier2=flash非思考。**思考模式 reasoning 吃 max_tokens 要给足(8000)**。
 4. **两道闸 + chat 三分类**：域外研究→商业话术；闲聊→友好引导(不套话术)；品牌/情感=宽问题。
 5. **脱敏**：定向按敏感类别，不按字数；报告输出也要过 mask_report；owner看板看原始。
-6. **延迟**：单次约 40s(作答~20s 实时流 + pro报告~20s)。可降样本(60→40)提速，或聚合步加进度态——**未做，待用户定**。
+6. **延迟**：作答逐 agent 调 LLM，延迟随样本数线性增长。**当前 `sample=200`**（覆盖最大化，见 §3.2），作答阶段约为旧 60 样本的 ~3 倍；要提速可下调 `gov3_run.run_with_progress` 的 `sample` 默认值，或聚合步加进度态。
 7. **前端动态分层**：大步聚光是前端计时(因 corpus/denoise/match 是瞬时确定性 op)，作答步同步后端真实进度；内容全真。
 8. **SQLite 跨线程** worker 纯函数返回、主线程写库；**Windows 后台服务**用 Bash run_in_background；**改后端必重启 serve.py**(import 时加载)，前端 Vite 自动 HMR。
 9. **截图工具**(preview_screenshot)常被页面动画拖超时——用 DOM(preview_eval)逐项验，不靠截图。
