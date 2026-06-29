@@ -293,3 +293,30 @@ input:-webkit-autofill:focus {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1); }
 }
+
+/* 适用场景页 · 3D 螺旋画廊 —— 场景成品卡绕圆柱自转;hover 暂停细看 */
+.sol-stage {
+  perspective: 1200px;
+  perspective-origin: 50% 42%;
+}
+.sol-ring {
+  position: relative;
+  transform-style: preserve-3d;
+  animation: solspin 46s linear infinite;
+  will-change: transform;
+}
+.sol-stage:hover .sol-ring { animation-play-state: paused; }
+.sol-ring-card {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  backface-visibility: hidden;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+@keyframes solspin {
+  from { transform: rotateY(0deg); }
+  to { transform: rotateY(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sol-ring { animation: none; }
+}
