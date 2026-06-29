@@ -36,7 +36,7 @@ export default function Solutions() {
               <span className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-[22px] text-blue-500">
                 <c.I />
               </span>
-              <IconArrowUpRight className="text-ink-300 transition-colors group-hover:text-blue-500" />
+              <IconArrowUpRight className="text-ink-400 transition-colors group-hover:text-blue-500" />
             </div>
             <div className="mt-5 font-display text-[19px] font-700 text-ink-900">{c.t}</div>
             <p className="mt-2 text-[14px] leading-relaxed text-ink-500">{c.d}</p>

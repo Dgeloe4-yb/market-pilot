@@ -101,6 +101,15 @@ body {
   font-family: var(--font-sans);
 }
 
+/* 深色主题:浏览器自动填充不再爆白 */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--color-ink-900);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-surface) inset;
+  caret-color: var(--color-ink-900);
+}
+
 /* Grid + dot atmosphere for hero, like the reference */
 .bg-grid {
   background-image:

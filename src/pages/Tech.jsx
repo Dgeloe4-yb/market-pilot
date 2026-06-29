@@ -50,8 +50,8 @@ export default function Tech() {
   const navigate = useNavigate()
   return (
     <div className="relative overflow-hidden">
-      <div className="pointer-events-none absolute -right-32 top-10 h-96 w-96 rounded-full bg-blue-100/60 blur-[120px]" />
-      <div className="pointer-events-none absolute -left-40 top-[640px] h-96 w-96 rounded-full bg-blue-50/80 blur-[130px]" />
+      <div className="pointer-events-none absolute -right-32 top-10 h-96 w-96 rounded-full bg-blue-500/10 blur-[120px]" />
+      <div className="pointer-events-none absolute -left-40 top-[640px] h-96 w-96 rounded-full bg-blue-500/[0.06] blur-[130px]" />
 
       <div className="relative mx-auto max-w-6xl px-5 py-16 sm:px-8">
         {/* ── Hero ── */}
@@ -110,13 +110,13 @@ export default function Tech() {
               <div key={p.t} className="relative flex flex-col rounded-2xl border border-ink-200 bg-surface p-5">
                 <div className="flex items-center justify-between">
                   <div className="grid h-11 w-11 place-items-center rounded-xl bg-blue-50 text-[20px] text-blue-500"><p.I /></div>
-                  <span className="font-mono text-[12px] font-600 text-ink-300">0{i + 1}</span>
+                  <span className="font-mono text-[12px] font-600 text-ink-400">0{i + 1}</span>
                 </div>
                 <div className="mt-4 font-display text-[15px] font-700 leading-snug text-ink-900">{p.t}</div>
                 <p className="mt-1.5 flex-1 text-[13px] leading-relaxed text-ink-500">{p.d}</p>
                 <div className="mt-3 rounded-lg bg-ink-50 px-2.5 py-1.5 font-mono text-[10.5px] leading-snug text-blue-600">{p.meta}</div>
                 {i < PIPE.length - 1 && (
-                  <IconArrowRight className="absolute -right-3 top-9 z-10 hidden -translate-y-1/2 text-ink-300 lg:block" />
+                  <IconArrowRight className="absolute -right-3 top-9 z-10 hidden -translate-y-1/2 text-ink-400 lg:block" />
                 )}
               </div>
             ))}
@@ -135,7 +135,7 @@ export default function Tech() {
               <div key={g.t} className="bg-surface p-6">
                 <div className="flex items-center gap-3">
                   <div className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-[19px] text-blue-500"><g.I /></div>
-                  <span className="font-display text-[26px] font-800 text-ink-200">{g.n}</span>
+                  <span className="font-display text-[26px] font-800 text-ink-400">{g.n}</span>
                 </div>
                 <div className="mt-4 font-display text-[16px] font-700 text-ink-900">{g.t}</div>
                 <p className="mt-2 text-[13.5px] leading-relaxed text-ink-500">{g.d}</p>
