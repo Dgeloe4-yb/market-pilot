@@ -148,6 +148,53 @@ input:-webkit-autofill:focus {
   color: var(--color-blue-500);
 }
 
+/* React Bits SpotlightCard —— 光标跟随的径向光晕(Linear 招牌) */
+.spotlight-card {
+  position: relative;
+}
+.spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    520px circle at var(--mx, 50%) var(--my, 0%),
+    var(--spot, rgba(94, 106, 210, 0.22)),
+    transparent 42%
+  );
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  pointer-events: none;
+  z-index: 0;
+}
+.spotlight-card:hover::before {
+  opacity: 1;
+}
+.spotlight-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* React Bits ShinyText —— 暗银底 + 白光横扫(深色主题) */
+.shiny-text {
+  color: var(--color-ink-500);
+  background: linear-gradient(
+    110deg,
+    transparent 35%,
+    rgba(244, 245, 247, 0.95) 50%,
+    transparent 65%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  display: inline-block;
+  animation: shine linear infinite;
+}
+@keyframes shine {
+  0% { background-position: 150% 0; }
+  100% { background-position: -150% 0; }
+}
+
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }

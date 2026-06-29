@@ -5,6 +5,9 @@ import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
   IconCompass, IconLayers,
 } from '../components/Icons.jsx'
+import BlurText from '../components/BlurText.jsx'
+import ShinyText from '../components/ShinyText.jsx'
+import EvidenceDemo from '../components/EvidenceDemo.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -47,6 +50,9 @@ export default function Home() {
       {/* 背景点阵已上移到全站 SiteLayout(App.jsx) */}
 
       <section className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
+        {/* 标题后方的靛蓝辉光(Linear 招牌) */}
+        <div className="pointer-events-none absolute left-1/2 top-28 -z-0 h-[280px] w-[640px] max-w-[90vw] -translate-x-1/2 rounded-full bg-blue-500/20 blur-[130px]" />
+
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -57,31 +63,35 @@ export default function Home() {
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
           </span>
-          对话即洞察
+          拒绝完美的假调研
         </motion.div>
 
-        <motion.h1
-          initial={{ opacity: 0, y: 16 }}
+        {/* 英文 kicker —— 一道高光横扫 */}
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, delay: 0.06 }}
-          className="mx-auto mt-6 max-w-3xl font-display text-[40px] font-800 leading-[1.1] tracking-tight text-ink-900 sm:text-[58px]"
+          transition={{ duration: 0.6, delay: 0.05 }}
+          className="mt-9"
         >
-          像与真人对话一样，<br className="hidden sm:block" />
-          <span className="relative whitespace-nowrap text-blue-500">
-            进行一场市场调研
-            <svg className="absolute -bottom-2 left-0 w-full" height="10" viewBox="0 0 300 10" fill="none" preserveAspectRatio="none">
-              <path d="M2 7C60 2 240 2 298 6" stroke="#c7c9cf" strokeWidth="3" strokeLinecap="round" opacity="0.4" />
-            </svg>
-          </span>
-        </motion.h1>
+          <ShinyText
+            text="Insight, by conversation."
+            speed={6}
+            className="font-display text-[18px] font-600 tracking-[0.18em] sm:text-[21px]"
+          />
+        </motion.div>
+
+        {/* 中文巨幕标题 —— 思源宋体,逐字从模糊到清晰 */}
+        <h1 className="mx-auto mt-3 font-display text-[60px] font-800 leading-[1.04] tracking-tight text-ink-900 sm:text-[92px]">
+          <BlurText text="对话即洞察" stagger={0.1} startDelay={0.15} />
+        </h1>
 
         <motion.p
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.6, delay: 0.18 }}
+          transition={{ duration: 0.7, delay: 0.75 }}
           className="mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500"
         >
-          “快” “准” “真”
+          用真实数据构造智能体 · 每个结论都能溯源对应的真实声音
         </motion.p>
 
         {/* Input box */}
@@ -185,6 +195,9 @@ export default function Home() {
           </motion.div>
         )}
       </section>
+
+      {/* 证据发光 —— 结论点回真实原话(杀手锏交互) */}
+      <EvidenceDemo />
 
       {/* credibility strip — mechanism over vanity numbers */}
       <section className="relative mx-auto mt-12 max-w-5xl px-5 sm:px-8">
