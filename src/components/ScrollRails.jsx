@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
    左=Apple 风章节数字;右=章节名清单(当前高亮,可点跳转)。
    纯滚动监听(无 framer / 无 pin),不动任何内容。lg 以下隐藏。 */
 
-const CHAPTERS = [
+const HOME_CHAPTERS = [
   { id: 'ch-hero', name: '对话即洞察' },
   { id: 'ch-sources', name: '数据来源' },
   { id: 'ch-pipeline', name: '真实流水线' },
@@ -12,7 +12,8 @@ const CHAPTERS = [
   { id: 'ch-stats', name: '量变到质变' },
 ]
 
-export default function ScrollRails() {
+export default function ScrollRails({ chapters = HOME_CHAPTERS }) {
+  const CHAPTERS = chapters
   const [active, setActive] = useState(0)
 
   useEffect(() => {
