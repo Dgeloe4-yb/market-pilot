@@ -10,6 +10,7 @@ import ShinyText from '../components/ShinyText.jsx'
 import ProductShowcase from '../components/ProductShowcase.jsx'
 import Comparison from '../components/Comparison.jsx'
 import StatContrast from '../components/StatContrast.jsx'
+import LogoLoop from '../components/LogoLoop.jsx'
 
 const SCENARIOS = [
   { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
@@ -18,9 +19,22 @@ const SCENARIOS = [
   { key: 'proscons', label: '真实槽点与好评', dot: '#9aa1ee', prompt: '小红书上特斯拉车主最常吐槽、和最满意的点分别是什么？' },
   { key: 'intent', label: '潜在买家关注点', dot: '#c7c9cf', prompt: '想买特斯拉的人，在小红书上最关心、最纠结的是什么？' },
 ]
-const SCENARIOS_SOON = [
-  { key: 'brands', label: '更多品牌' },
-  { key: 'platforms', label: '更多平台' },
+// 数据来源平台(logo 墙)—— 单色处理,贴合产品色调
+const SOURCES = [
+  { slug: 'facebook', name: 'Facebook' },
+  { slug: 'whatsapp', name: 'WhatsApp' },
+  { slug: 'snapchat', name: 'Snapchat' },
+  { slug: 'pinterest', name: 'Pinterest' },
+  { slug: 'reddit', name: 'Reddit' },
+  { slug: 'instagram', name: 'Instagram' },
+  { slug: 'tiktok', name: 'TikTok' },
+  { slug: 'threads', name: 'Threads' },
+  { slug: 'linkedin', name: 'LinkedIn' },
+  { slug: 'lemon8', name: 'Lemon8' },
+  { slug: 'youtube', name: 'YouTube' },
+  { slug: 'x', name: 'X / Twitter' },
+  { slug: 'xiaohongshu', name: 'REDnote / 小红书' },
+  { slug: 'wechat', name: 'WeChat' },
 ]
 
 // 选择场景后展示「将使用以下能力」—— 对应真实引擎模块
@@ -165,15 +179,12 @@ export default function Home() {
                 {s.label}
               </button>
             ))}
-            {SCENARIOS_SOON.map((s) => (
-              <span
-                key={s.key}
-                className="inline-flex items-center gap-2 rounded-full border border-dashed border-ink-200 px-3.5 py-2 text-[13.5px] font-500 text-ink-400"
-              >
-                {s.label}
-                <span className="rounded-full bg-ink-100 px-1.5 py-0.5 text-[10px] text-ink-400">即将开放</span>
-              </span>
-            ))}
+          </div>
+
+          {/* 数据来源 —— 平台 logo 墙 */}
+          <div className="mt-10">
+            <div className="mb-4 text-[13px] font-600 text-ink-400">数据来源</div>
+            <LogoLoop logos={SOURCES} />
           </div>
         </motion.div>
 

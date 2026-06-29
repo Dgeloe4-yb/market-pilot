@@ -148,6 +148,48 @@ input:-webkit-autofill:focus {
   color: var(--color-blue-500);
 }
 
+/* LogoLoop —— 无限横向滚动 logo 墙(单色 mask + 边缘渐隐) */
+.logoloop {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+}
+.logoloop-track {
+  display: flex;
+  width: max-content;
+  align-items: center;
+  animation-name: logoloop;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.logoloop:hover .logoloop-track {
+  animation-play-state: paused;
+}
+@keyframes logoloop {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.logo-mark {
+  display: inline-block;
+  flex: 0 0 auto;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  opacity: 0.5;
+  transition: opacity 0.25s ease, color 0.25s ease;
+  cursor: default;
+}
+.logo-mark:hover {
+  opacity: 1;
+  color: var(--color-blue-400);
+}
+
 /* ProductShowcase 内部滚动框 —— 细滚动条 */
 .ps-scroll::-webkit-scrollbar {
   width: 6px;
