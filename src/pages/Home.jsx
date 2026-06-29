@@ -156,7 +156,7 @@ export default function Home() {
             {SCENARIOS_SOON.map((s) => (
               <span
                 key={s.key}
-                className="inline-flex items-center gap-2 rounded-full border border-dashed border-ink-200 px-3.5 py-2 text-[13.5px] font-500 text-ink-300"
+                className="inline-flex items-center gap-2 rounded-full border border-dashed border-ink-200 px-3.5 py-2 text-[13.5px] font-500 text-ink-400"
               >
                 {s.label}
                 <span className="rounded-full bg-ink-100 px-1.5 py-0.5 text-[10px] text-ink-400">即将开放</span>

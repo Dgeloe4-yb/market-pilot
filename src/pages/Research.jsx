@@ -65,7 +65,7 @@ function MatchedCard({ u }) {
         <span className="font-700 text-ink-800">{u.label}</span>
         {u.is_practitioner && <span className="rounded-full bg-blue-100 px-1.5 text-[10.5px] font-700 text-blue-700">从业者</span>}
         <span className="text-ink-400">· {u.role}</span>
-        <span className="font-mono text-[11px] text-ink-300">{u.masked_nick}</span>
+        <span className="font-mono text-[11px] text-ink-400">{u.masked_nick}</span>
       </div>
       <Triples stance={u.stance} />
       {u.grounding && (
