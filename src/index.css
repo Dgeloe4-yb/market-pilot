@@ -302,7 +302,7 @@ input:-webkit-autofill:focus {
 .sol-ring {
   position: relative;
   transform-style: preserve-3d;
-  animation: solspin 46s linear infinite;
+  animation: solspin 34s linear infinite;
   will-change: transform;
 }
 .sol-stage:hover .sol-ring { animation-play-state: paused; }

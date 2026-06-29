@@ -78,15 +78,3 @@ export const INDUSTRIES = [
   { name: '教育自提升', persona: '成人自学要效果证据' },
   { name: '汽车出行', persona: '电动车里程焦虑党' },
 ]
-
-// —— 招牌 3D 螺旋画廊：场景成品卡（每张 = 一个场景洞察预览）——
-export const GALLERY_CARDS = [
-  { cat: '创意与信息', platform: 'Reddit', headline: '第 3 版 hook 留存力最高', quote: '"前 3 秒先甩 28 天数据，我才停下手。"', dist: [62, 26, 12] },
-  { cat: '定价与价值感', platform: 'YouTube', headline: '49 美元是多数人的越界点', quote: '"超过 49 我就去翻平替，没有例外。"', dist: [38, 33, 29] },
-  { cat: '受众与定位', platform: 'TikTok', headline: '"修护屏障"比"抗老"更被接受', quote: '"先说温和不致敏，我才敢往下看。"', dist: [55, 30, 15] },
-  { cat: '概念与产品验证', platform: 'Reddit', headline: '冷萃浓缩液：手冲党买单、尝鲜党观望', quote: '"概念有意思，但我要先看到萃取数据。"', dist: [48, 34, 18] },
-  { cat: '竞品与转换', platform: 'Reddit', headline: '迁移成本是切换第一道坎', quote: '"切换太麻烦，除非你帮我搬数据。"', dist: [33, 40, 27] },
-  { cat: '渠道与增长', platform: 'Instagram', headline: '他们信"素人长测"胜过大 KOL', quote: '"广告我跳过，真人用三个月的我看完。"', dist: [58, 28, 14] },
-  { cat: '受众与定位', platform: 'YouTube', headline: '前 5 大购买障碍：致敏排第一', quote: '"成分表看不懂的，我直接放弃。"', dist: [22, 31, 47] },
-  { cat: '代理 / 顾问专属', platform: 'Reddit', headline: '一页客户洞察 deck，竞标前一晚出', quote: '"这页比我们调了两周的还准。"', dist: [70, 20, 10] },
-]
