@@ -17,11 +17,8 @@ export default function Solutions() {
       {/* CTA + 回环 —— 把人送去 Home 真用，技术原理一句带过 */}
       <section className="relative mx-auto max-w-3xl px-5 pb-24 pt-6 text-center sm:px-8">
         <h2 className="font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[32px]">
-          找到你的场景了？去问真实的人
+          看不如试，开始你的第一份调研吧！
         </h2>
-        <p className="mx-auto mt-3 max-w-xl text-[14px] leading-relaxed text-ink-500">
-          浏览到这里只是菜单。真正的研究在工作台里发生 —— 输入你的问题，几分钟拿到可溯源的洞察。
-        </p>
         <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
           <button
             onClick={() => navigate('/research')}
