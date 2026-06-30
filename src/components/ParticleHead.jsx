@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import faceGuideUrl from '../assets/particle-face-guide-mask.png'
-import headModelUrl from '../assets/particle-face-head-model.glb?url'
 
 const DESKTOP_COUNT = 70000
 const MOBILE_COUNT = 36000
@@ -140,173 +139,6 @@ function loadFaceMap(url, isMobile) {
     image.onerror = () => resolve(null)
     image.src = url
   })
-}
-
-function pickTriangle(cumulativeAreas, totalArea, rnd) {
-  const target = rnd() * totalArea
-  let lo = 0
-  let hi = cumulativeAreas.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (cumulativeAreas[mid] < target) lo = mid + 1
-    else hi = mid
-  }
-  return lo
-}
-
-async function loadModelPortrait(THREE, count, isMobile, guideMap) {
-  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js')
-  const loader = new GLTFLoader()
-  const gltf = await loader.loadAsync(headModelUrl)
-  const triangles = []
-  const cumulativeAreas = []
-  const bounds = new THREE.Box3()
-  const a = new THREE.Vector3()
-  const b = new THREE.Vector3()
-  const c = new THREE.Vector3()
-  const ab = new THREE.Vector3()
-  const ac = new THREE.Vector3()
-  const normal = new THREE.Vector3()
-  let totalArea = 0
-
-  gltf.scene.updateMatrixWorld(true)
-  gltf.scene.traverse((object) => {
-    if (!object.isMesh || !object.geometry?.attributes?.position) return
-    const geometry = object.geometry
-    const position = geometry.attributes.position
-    const index = geometry.index
-    const triangleCount = index ? index.count / 3 : position.count / 3
-
-    for (let i = 0; i < triangleCount; i++) {
-      const ia = index ? index.getX(i * 3) : i * 3
-      const ib = index ? index.getX(i * 3 + 1) : i * 3 + 1
-      const ic = index ? index.getX(i * 3 + 2) : i * 3 + 2
-      a.fromBufferAttribute(position, ia).applyMatrix4(object.matrixWorld)
-      b.fromBufferAttribute(position, ib).applyMatrix4(object.matrixWorld)
-      c.fromBufferAttribute(position, ic).applyMatrix4(object.matrixWorld)
-      ab.subVectors(b, a)
-      ac.subVectors(c, a)
-      const area = normal.crossVectors(ab, ac).length() * 0.5
-      if (!Number.isFinite(area) || area <= 0.000001) continue
-      bounds.expandByPoint(a)
-      bounds.expandByPoint(b)
-      bounds.expandByPoint(c)
-      totalArea += area
-      cumulativeAreas.push(totalArea)
-      triangles.push({
-        a: a.clone(),
-        b: b.clone(),
-        c: c.clone(),
-        normal: normal.clone().normalize(),
-      })
-    }
-  })
-
-  if (!triangles.length || !Number.isFinite(totalArea)) return null
-
-  const rnd = rand(3917)
-  const center = bounds.getCenter(new THREE.Vector3())
-  const size = bounds.getSize(new THREE.Vector3())
-  const modelHeight = Math.max(size.y, 0.001)
-  const scale = (isMobile ? 3.45 : 4.05) / modelHeight
-  const targets = new Float32Array(count * 3)
-  const colors = new Float32Array(count * 3)
-  const sampled = []
-  const point = new THREE.Vector3()
-  let cx = 0
-  let cy = 0
-  let cz = 0
-
-  for (let i = 0; i < count; i++) {
-    const k = i * 3
-    const guide = guideMap && rnd() < 0.08 ? guideMap[Math.floor(rnd() * guideMap.length)] : null
-    let x
-    let y
-    let z
-    let glow
-
-    if (guide) {
-      x = guide[0] + (rnd() - 0.5) * 0.018
-      y = guide[1] + (rnd() - 0.5) * 0.018
-      z = 0.72 + guide[3] * 0.28 + (rnd() - 0.5) * 0.08
-      glow = 0.42 + guide[3] * 0.36 + rnd() * 0.05
-    } else {
-      const triangle = triangles[pickTriangle(cumulativeAreas, totalArea, rnd)]
-      let u = rnd()
-      let v = rnd()
-      if (u + v > 1) {
-        u = 1 - u
-        v = 1 - v
-      }
-      point
-        .copy(triangle.a)
-        .addScaledVector(ab.subVectors(triangle.b, triangle.a), u)
-        .addScaledVector(ac.subVectors(triangle.c, triangle.a), v)
-        .sub(center)
-        .multiplyScalar(scale)
-
-      x = point.x
-      y = point.y - (isMobile ? 0.02 : 0.04)
-      z = point.z * 0.82
-      const front = Math.max(0, triangle.normal.z * 0.5 + 0.5)
-      const rim = Math.min(1, Math.abs(x) / 1.25)
-      glow = 0.32 + front * 0.3 + rim * 0.16 + rnd() * 0.08
-    }
-
-    targets[k] = x
-    targets[k + 1] = y
-    targets[k + 2] = z
-    cx += x
-    cy += y
-    cz += z
-    colors[k] = glow
-    colors[k + 1] = Math.min(1, glow + 0.03)
-    colors[k + 2] = Math.min(1, glow + 0.09)
-
-    if (i % 18 === 0) sampled.push([x, y, z, glow])
-  }
-
-  cx /= count
-  cy /= count
-  cz /= count
-  for (let i = 0; i < count; i++) {
-    const k = i * 3
-    targets[k] -= cx
-    targets[k + 1] -= cy
-    targets[k + 2] -= cz
-  }
-  sampled.forEach((sample) => {
-    sample[0] -= cx
-    sample[1] -= cy
-    sample[2] -= cz
-  })
-
-  const lineSegments = []
-  for (let i = 0; i < 1600; i++) {
-    const source = sampled[Math.floor(rnd() * sampled.length)]
-    let nearest = null
-    let best = Infinity
-    for (let tries = 0; tries < 24; tries++) {
-      const other = sampled[Math.floor(rnd() * sampled.length)]
-      const distance = Math.hypot(source[0] - other[0], source[1] - other[1], (source[2] - other[2]) * 0.35)
-      if (distance > 0.045 && distance < best && distance < 0.22) {
-        nearest = other
-        best = distance
-      }
-    }
-    if (nearest) {
-      lineSegments.push(source, nearest)
-    }
-  }
-
-  const lines = new Float32Array(lineSegments.length * 3)
-  lineSegments.forEach((segment, index) => {
-    lines[index * 3] = segment[0]
-    lines[index * 3 + 1] = segment[1]
-    lines[index * 3 + 2] = segment[2]
-  })
-
-  return { targets, colors, lines }
 }
 
 function faceWidthAt(y, headRx, headRy, centerY) {
@@ -550,7 +382,6 @@ export default function ParticleHead({ className = '' }) {
       const isMobile = window.matchMedia('(max-width: 640px)').matches
       const count = isMobile ? MOBILE_COUNT : DESKTOP_COUNT
       const faceMap = await loadFaceMap(faceGuideUrl, isMobile)
-      const modelPortrait = await loadModelPortrait(THREE, count, isMobile, faceMap).catch(() => null)
       if (!mounted || !hostRef.current) return
       const scene = new THREE.Scene()
       const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 100)
@@ -562,7 +393,7 @@ export default function ParticleHead({ className = '' }) {
       host.appendChild(renderer.domElement)
 
       const field = buildHourglass(count, isMobile)
-      const portrait = modelPortrait || buildPortraitTarget(count, isMobile, faceMap)
+      const portrait = buildPortraitTarget(count, isMobile, faceMap)
       const current = new Float32Array(field.positions.length)
       const currentColors = new Float32Array(field.colors.length)
       current.set(field.positions)
@@ -693,11 +524,11 @@ export default function ParticleHead({ className = '' }) {
     <div
       className={`relative overflow-visible ${className}`}
       style={{
-        WebkitMaskImage: 'radial-gradient(ellipse at center, #000 58%, rgba(0,0,0,0.86) 68%, transparent 86%)',
-        maskImage: 'radial-gradient(ellipse at center, #000 58%, rgba(0,0,0,0.86) 68%, transparent 86%)',
+        WebkitMaskImage: 'radial-gradient(ellipse at center, #000 74%, rgba(0,0,0,0.9) 86%, transparent 98%)',
+        maskImage: 'radial-gradient(ellipse at center, #000 74%, rgba(0,0,0,0.9) 86%, transparent 98%)',
       }}
     >
-      <div ref={hostRef} className="relative h-[520px] w-full sm:h-[640px]" aria-label="Three.js particle vortex field" />
+      <div ref={hostRef} className="relative h-[600px] w-full sm:h-[720px]" aria-label="Three.js particle vortex field" />
     </div>
   )
 }
