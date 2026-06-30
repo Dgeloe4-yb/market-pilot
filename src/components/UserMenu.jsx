@@ -34,7 +34,7 @@ export default function UserMenu() {
     >
       <button
         onClick={() => setOpen((v) => !v)}
-        className="grid h-9 w-9 place-items-center rounded-full bg-ink-900 text-[14px] font-700 text-white"
+        className="grid h-9 w-9 place-items-center rounded-full bg-blue-500 text-[14px] font-700 text-white"
         aria-label="账户菜单"
       >
         {initial}

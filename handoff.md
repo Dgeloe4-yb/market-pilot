@@ -1,7 +1,67 @@
 # Market Pilot · 交接文档 (handoff)
 
 > 给「新 session 的 Claude」与用户接续用。读完这份就能无缝继续。
-> 最后更新：**邮箱验证码(OTP)改造完成 + Resend 真发信已打通**（分支 `feat/email-otp-verification`，**未合并 main**，用户在做 UI 优化）。见 §-3（最新）。更早的邮箱登录全栈/站壳整合/历史回放见 §-2，P0 内核/GitLab/部署见 §-1。
+> 最后更新：**前端 UI 深色 Linear 改版进行中**（分支 `feat/ui-polish`）。当前**两个 session 并行**：A=Home 页、B=技术原理(Tech)页。见 §-4（最新）。OTP 改造见 §-3，邮箱登录见 §-2，P0/部署见 §-1。
+
+---
+
+## -4. 前端 UI 改版（分支 `feat/ui-polish`）—— 双 session 并行：Home + 技术原理
+
+> ⚠️ **本节是给「技术原理(Tech)页 session」的主交接**。Home 页由另一 session(A)在改，两边共享同一工作区,务必按下面的边界来,别互相覆盖。
+
+### ① 并行协作边界（最重要，先读）
+- **能并行，前提=各改各的文件。** 同一个 `D:\market pilot` 文件夹、同一 git 工作区。
+- **Home session(A) 拥有**：`src/pages/Home.jsx`、`src/components/{ProductShowcase,BlurText,ShinyText,RotatingText,SpotlightCard}.jsx`。
+- **Tech session(B) 只动**：`src/pages/Tech.jsx` + 新建 `Tech*` 前缀的组件（如 `TechPipeline.jsx`）。
+- **高危共享区 = `src/index.css`**：两边都可能加样式 → 约定**只追加、各加各的块、不改对方的**；能用组件 inline/类就别动全局 css。
+- **共享组件**（`SpotlightCard`、`BlurText`、`ShinyText`、`RotatingText`、`Icons.jsx`）：**只读复用，别改签名/删 prop**。要改先在本节留言。
+- **提交纪律**：别用 `git add -A`（会暂存对方半成品）。各自 `git add <自己的文件>`；commit message scope 写 `(home)` 或 `(tech)`。push 前 `git pull --rebase`。
+
+### ② ⚠️ 预览环境的 framer / CSS 过渡坑（必读，省你半小时）
+**preview/截图渲染器是「隐藏标签页」，浏览器会暂停 framer 动画 + CSS 过渡。** 后果：
+- `whileInView`（IntersectionObserver 入场）**不触发** → 元素永远停在 `initial`（常见 `opacity:0` → 整块看不见）。
+- `AnimatePresence` 的 **exit 回调不触发** → 退场元素不卸载、会**堆叠**。
+- `height: 0 → auto`、Tailwind 任意值 `max-h-[...]`、`grid-rows-[1fr]` 在预览里**量到 0px**（过渡卡在首帧）。
+- `preview_screenshot` 在有动画画布(DotField)/无限 CSS 动画的页上**超时**。
+**对策（已在 ProductShowcase 落地，照抄）**：
+- 关键内容**别依赖 framer 才可见**：要么不写 `initial:opacity0`，要么用 `animate`(挂载即播)替代 `whileInView`。
+- 折叠/展开用 **inline `style={{maxHeight: open?600:0, transition:'max-height 320ms'}}`**（inline 必生效），别用 framer height、别用 Tailwind 任意值。
+- 验证别靠截图：用 `preview_inspect` / `preview_eval` 读 DOM + `getComputedStyle`；动画/过渡类的视觉**以用户真实浏览器为准**（预览看不到是正常的）。
+
+### ③ 设计语言（深色 Linear，已锁定）
+- **主题**：近黑底 + Linear 靛蓝强调。token 在 `src/index.css @theme`：`--color-canvas:#0b0c0e`、`--color-surface:#16171a`、强调 `--color-blue-500:#5e6ad2`(hover 更亮 600/700)；`ink-*` 深色**反转**(高档=浅=文字，低档=暗=表面/边框)。**改色只动 token，全站 className 自动跟。**
+- **字体**：拉丁/数字=Inter；**中文大标题=思源宋体**(`font-display`)；正文中文=Noto Sans SC；mono=SF Mono 栈。大标题用 `font-display`，正文 `font-sans`。
+- **视觉招数**（学 atypica/aaru/Linear，已在用）：① mono 小标签(`font-mono uppercase tracking-[0.18em] text-blue-500`)做 eyebrow；② 玻璃卡 `border-white/10 bg-white/[0.035] backdrop-blur-2xl`；③ `SpotlightCard` 光标跟随光晕；④ 靛蓝辉光 `bg-blue-500/20 blur-[130px]`；⑤ 把**真产品 UI 缩小成 mock 截图**当实证(不是抽象描述)。
+- **审美红线**(用户全局)：无高饱和紫粉渐变、无 emoji 当图标、克制留白有质感。
+
+### ④ 品牌价值框架（已和用户聊定，Tech 页要承接这套）
+- **品牌主张**：「**拒绝完美的假调研**」/「太完美的调研，往往是假的」。反套路——同行的合成数据"太完美所以是假的"，我们敢标 NA、敢说不知道。
+- **命门(为什么信我们)**：真实数据建模 → 可溯源(每个结论点回一条原话) + 不编造(NA 纪律) + 脱敏。**这是和所有同行的分水岭**(别人是 LLM 拿 query 直接编 agent，我们是 query+平台 → 实时抓真实数据 → pipeline → 才生成 agent)。
+- **两大技术护城河(并列，都吹)**：① 强数据爬取(顺着用户要研究的任意平台实时抓真人建模，按问题现做 Panel)；② 真实 pipeline(数据治理)。
+- **规模(放心吹，后续兑现)**：上百个 agent 同时仿真，量变引起质变——既吹「数量多」，也讲「看的是声音的**分布**(分歧/长尾)而非平均」。
+- **资产飞轮**：私有人设库，用一次沉淀一次，越用越值钱。
+- **平台口径**：愿景版图覆盖国际平台 **Reddit / TikTok / YouTube / Instagram**(见用户的行业矩阵：父行业/子品类/孙人群/主料源)。营销页按愿景吹，但用**假案例**要标「演示·已脱敏」。（注意：现网真实产品当前写死「小红书×特斯拉」，Tech 页吹愿景时口径要圆得过去。）
+
+### ⑤ Home 页进度（A session 已做，供 B 参考风格，勿改）
+- 首屏：门牌「拒绝完美的假调研」+ ShinyText 英文 kicker `Insight, by conversation.` + 思源宋体巨幕「对话即洞察」(BlurText 逐字浮现) + 靛蓝辉光。
+- `ProductShowcase`：两张**缩小版真面板**(左=数据治理流水线/每步可展开+内部滚动；右=可溯源报告)，案例=美妆·35-45 成分怀疑党(Reddit+TikTok)，全演示假数据。**这是 atypica 式「产品 UI 当实证」的范本，Tech 页可复用同套视觉。**
+- 待接：「编的 vs 真抓的」对比图、CountUp 大数字反差屏。
+
+### ⑥ 技术原理(Tech)页 —— 优化思路 & 当前任务（B session 干这个）
+**现状**：`src/pages/Tech.jsx` 已有内容骨架(论证是对的)，但排版还是「卡片宫格」太平、缺重音节奏，且**视觉未按深色 Linear 精修**。现有结构：Hero → 三信条(真实/可溯源/不编造) → 数据来源三种 → **端到端流水线五阶段** → 自研数据治理三道工序 → 可靠性护城河四条 → CTA。
+
+**优化思路(把"宫格"换成"一屏一论点+一个视觉装置")**：
+1. **保留论证骨架，重排呈现**——内容基本对，主要是换装置、做深色精修、加节奏。
+2. **三信条** → 改成**编号叙事段 01·02·03**(学 atypica 的章节脊柱)，别再三张并列卡。
+3. **数据来源三种** → 配真实**平台 logo**(Reddit/TikTok/YT/IG)实证。
+4. **流水线五阶段(重头戏)** → 做成**滚动逐步点亮的流程图**：一句 query 从左流到报告。⚠️ 入场动画用 `animate`(挂载即播)或纯 CSS，别用 `whileInView`(预览不触发)。可考虑复用 Home 的 `ProductShowcase` 那种「真面板 mock」当某一步的展开示例。
+5. **数据治理三道工序** → 做成**分层堆叠图**(学 atypica 四层数据集)，强调「逐层提炼，不是凭空生成」=命门可视化。
+6. **护城河** → 把 **NA 纪律**单独拎出来做一个**反差金句屏**(「同行永远有答案，我们敢说不知道」)，呼应品牌主张。
+7. 可加一屏 **「编的 vs 真抓的」对比图**(左 LLM 凭空编 / 右 实时抓真人→pipeline)——命门的核心论点图，Home 也想要，谁先做谁建组件、另一边复用。
+
+**可直接复用的组件**：`SpotlightCard`(光标光晕卡)、`BlurText`(逐字浮现，仅挂载播放，安全)、`ShinyText`(高光扫字)、`RotatingText`(词条轮播)、`Icons.jsx`。需要展开/折叠就抄 `ProductShowcase` 里 `PipelineStep` 的 inline-maxHeight 写法。
+
+**本地怎么跑**：见 §-3 C（后端在 collector 起 8001，前端 `npm.cmd run dev` 起 5173）。Tech 页路由 `/tech`。
 
 ---
 

@@ -30,9 +30,16 @@ _*.txt
 # ── 编辑器本地配置 ──
 .claude/
 
+# ── 字体子集化临时目录（源 otf,不进库）──
+.fonttmp/
+
 # ── 编辑器 / 系统 ──
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 collector/resend_key.txt
+
+# shadcn mcp 测试日志
+mcp_err.log
+mcp_out.log

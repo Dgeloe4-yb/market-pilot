@@ -1,12 +1,12 @@
 import { Link, NavLink } from 'react-router-dom'
 import Logo from './Logo.jsx'
-import { IconMenu, IconChevronDown } from './Icons.jsx'
+import { IconMenu } from './Icons.jsx'
 import { useAuth } from '../auth/AuthContext.jsx'
 import UserMenu from './UserMenu.jsx'
 
 const NAV = [
   { to: '/tech', label: '技术原理' },
-  { to: '/solutions', label: '解决方案', caret: true },
+  { to: '/solutions', label: '适用场景' },
 ]
 
 export default function NavBar() {
@@ -28,7 +28,6 @@ export default function NavBar() {
                 }
               >
                 {n.label}
-                {n.caret && <IconChevronDown className="text-ink-400" />}
               </NavLink>
             ))}
           </nav>
