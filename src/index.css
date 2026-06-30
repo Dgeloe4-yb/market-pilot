@@ -322,19 +322,37 @@ input:-webkit-autofill:focus {
   padding: 6px 68px 18px;
   scroll-padding-inline: 68px;
   scroll-snap-type: x mandatory;
-  scrollbar-width: thin;
-  scrollbar-color: rgb(129 140 248 / 0.72) rgb(255 255 255 / 0.08);
+  scrollbar-width: none;
 }
 .sol-film-viewport::-webkit-scrollbar {
-  height: 8px;
+  display: none;
 }
-.sol-film-viewport::-webkit-scrollbar-track {
+.sol-film-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 30;
+  display: grid;
+  height: 44px;
+  width: 44px;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 0.12);
   border-radius: 999px;
-  background: rgb(255 255 255 / 0.08);
+  background: rgb(18 19 23 / 0.72);
+  color: rgb(151 160 255);
+  transform: translateY(-50%);
+  backdrop-filter: blur(18px);
+  transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
 }
-.sol-film-viewport::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgb(129 140 248 / 0.72);
+.sol-film-nav:hover {
+  border-color: rgb(129 140 248 / 0.45);
+  background: rgb(94 106 210 / 0.14);
+  transform: translateY(-50%) scale(1.04);
+}
+.sol-film-nav-left {
+  left: 18px;
+}
+.sol-film-nav-right {
+  right: 18px;
 }
 .sol-film-frame {
   position: relative;

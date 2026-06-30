@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Reveal from '../components/Reveal.jsx'
 import {
   IconSparkle, IconCoin, IconUsers, IconBolt, IconCompass, IconChart, IconDoc, IconArrowRight,
@@ -103,6 +103,7 @@ function BriefFrame({ cat, idx, activeIndex }) {
 export default function ScenarioCatalog() {
   const filmRef = useRef(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [pinned, setPinned] = useState(false)
 
   function updateActiveIndex() {
     const el = filmRef.current
@@ -115,10 +116,35 @@ export default function ScenarioCatalog() {
   function scrollByFrame(direction) {
     const el = filmRef.current
     if (!el) return
+    setPinned(true)
     const frame = el.querySelector('.sol-film-frame')
     const amount = frame ? frame.getBoundingClientRect().width + 28 : el.clientWidth * 0.75
     el.scrollBy({ left: direction * amount, behavior: 'smooth' })
   }
+
+  useEffect(() => {
+    if (pinned) return undefined
+
+    let frameId = 0
+    let last = performance.now()
+    const speed = 18
+
+    function tick(now) {
+      const el = filmRef.current
+      if (el) {
+        const delta = Math.min(64, now - last) / 1000
+        const maxScroll = el.scrollWidth - el.clientWidth
+        el.scrollLeft = maxScroll > 0 && el.scrollLeft >= maxScroll - 1
+          ? 0
+          : el.scrollLeft + speed * delta
+      }
+      last = now
+      frameId = window.requestAnimationFrame(tick)
+    }
+
+    frameId = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(frameId)
+  }, [pinned])
 
   return (
     <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 py-20 sm:px-8">
@@ -141,33 +167,42 @@ export default function ScenarioCatalog() {
             <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-blue-300">
               {String(activeIndex + 1).padStart(2, '0')} / 07
             </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => scrollByFrame(-1)}
-                className="grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-white/[0.03] text-blue-300 transition-colors hover:border-blue-300/30 hover:bg-blue-500/10"
-                aria-label="Previous scenario"
-              >
-                <IconArrowRight className="rotate-180" />
-              </button>
-              <button
-                type="button"
-                onClick={() => scrollByFrame(1)}
-                className="grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-white/[0.03] text-blue-300 transition-colors hover:border-blue-300/30 hover:bg-blue-500/10"
-                aria-label="Next scenario"
-              >
-                <IconArrowRight />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setPinned((value) => !value)}
+              className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400 transition-colors hover:border-blue-300/30 hover:text-blue-300"
+            >
+              {pinned ? 'pinned' : 'auto'}
+            </button>
           </div>
         </div>
 
         <div className="relative mt-8">
           <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-20 bg-gradient-to-r from-canvas to-transparent" />
           <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-20 bg-gradient-to-l from-canvas to-transparent" />
+          <button
+            type="button"
+            onClick={() => scrollByFrame(-1)}
+            className="sol-film-nav sol-film-nav-left"
+            aria-label="Previous scenario"
+          >
+            <IconArrowRight className="rotate-180" />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollByFrame(1)}
+            className="sol-film-nav sol-film-nav-right"
+            aria-label="Next scenario"
+          >
+            <IconArrowRight />
+          </button>
           <div
             ref={filmRef}
             onScroll={updateActiveIndex}
+            onPointerDown={() => setPinned(true)}
+            onWheel={(event) => {
+              if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) setPinned(true)
+            }}
             className="sol-film-viewport"
           >
             {SCENARIO_CATEGORIES.map((cat, idx) => (
@@ -184,6 +219,7 @@ export default function ScenarioCatalog() {
               onClick={() => {
                 const el = filmRef.current
                 if (!el) return
+                setPinned(true)
                 const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
                 el.scrollTo({
                   left: (idx / Math.max(1, SCENARIO_CATEGORIES.length - 1)) * maxScroll,
