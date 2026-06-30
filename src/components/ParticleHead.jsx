@@ -654,8 +654,9 @@ export default function ParticleHead({ className = '' }) {
 
         geometry.attributes.position.needsUpdate = true
         geometry.attributes.color.needsUpdate = true
-        const targetY = pointer.x * (1 - morph * 0.45) + Math.sin(t * 0.12) * (0.12 - morph * 0.09)
-        const targetX = -pointer.y + Math.sin(t * 0.16) * (0.05 - morph * 0.025)
+        const interaction = 1 - smoothstep(0.45, 0.88, morph)
+        const targetY = pointer.x * interaction + Math.sin(t * 0.12) * (0.12 - morph * 0.11)
+        const targetX = -pointer.y * interaction + Math.sin(t * 0.16) * (0.05 - morph * 0.04)
         group.rotation.y += (targetY - group.rotation.y) * 0.035
         group.rotation.x += (targetX - group.rotation.x) * 0.03
         group.rotation.z = -0.09 * (1 - morph) + Math.sin(t * 0.1) * 0.016
