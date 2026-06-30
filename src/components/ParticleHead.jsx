@@ -168,9 +168,13 @@ export default function ParticleHead({ className = '' }) {
   }, [])
 
   return (
-    <div className={`relative overflow-hidden rounded-[32px] border border-white/10 bg-black shadow-[0_35px_120px_-70px_rgba(94,106,210,0.9)] ${className}`}>
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_49%_50%,rgba(244,245,247,0.16),transparent_18%),radial-gradient(circle_at_48%_50%,rgba(120,130,230,0.22),transparent_36%)]" />
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-blue-300/45 to-transparent" />
+    <div
+      className={`relative overflow-visible ${className}`}
+      style={{
+        WebkitMaskImage: 'radial-gradient(ellipse at center, #000 58%, rgba(0,0,0,0.86) 68%, transparent 86%)',
+        maskImage: 'radial-gradient(ellipse at center, #000 58%, rgba(0,0,0,0.86) 68%, transparent 86%)',
+      }}
+    >
       <div ref={hostRef} className="relative h-[520px] w-full sm:h-[640px]" aria-label="Three.js particle vortex field" />
     </div>
   )
