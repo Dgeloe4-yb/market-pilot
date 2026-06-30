@@ -9,6 +9,7 @@ import ScrollRails from '../components/ScrollRails.jsx'
 import SpotlightCard from '../components/SpotlightCard.jsx'
 import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
+import ParticleHead from '../components/ParticleHead.jsx'
 
 /* ───────── 内容(半技术粒度:讲清工序与机制,不暴露技术栈) ───────── */
 
@@ -69,13 +70,6 @@ const PROOF_EVIDENCE = [
   { id: '03', platform: '小红书', stance: '智驾 · 正面', conf: 0.88, quote: 'FSD 在市区跟车是真省心,堵车那段几乎不用接管。' },
 ]
 
-const LEDGER_STEPS = [
-  { n: '01', t: '真实公开表达', d: '从帖子、评论、作者资料里取原话,先保留语境。', tag: 'raw voice', I: IconMic },
-  { n: '02', t: '去噪但不误删', d: '空话、占位、纯符号被挡掉;有态度的弱信号先留下。', tag: 'signal gate', I: IconList },
-  { n: '03', t: '画像三元组', d: '每个字段都必须带值、置信度和可引用证据。', tag: 'value / confidence / proof', I: IconLayers },
-  { n: '04', t: '空画像闭嘴', d: 'richness=0 的人不进入作答池,避免薄画像硬编。', tag: 'NA discipline', I: IconCheck },
-]
-
 const OFFLINE_LOOP = [
   { t: '采集', d: '公开声音 + 作者/评论者资料', kind: 'code' },
   { t: '去噪', d: '纯本地规则,可回滚', kind: 'code' },
@@ -118,59 +112,8 @@ function EvidenceHero() {
           </div>
         </div>
 
-        <div>
-          <div className="relative overflow-hidden rounded-[32px] border border-white/12 bg-white/[0.045] p-4 shadow-[0_35px_120px_-70px_rgba(94,106,210,0.9)] backdrop-blur-2xl">
-            <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-blue-300/50 to-transparent" />
-            <div className="min-w-0 rounded-[24px] border border-white/[0.07] bg-canvas/50 p-5">
-              <div className="flex min-w-0 items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">source voice</div>
-                  <p className="mt-2 break-all text-[15px] leading-relaxed text-ink-800 sm:break-words">
-                    “提车三个月就降了 2 万多,真的破防……早知道再等等。”
-                  </p>
-                </div>
-                <div className="hidden shrink-0 rounded-full border border-white/10 px-3 py-1.5 font-mono text-[11px] text-ink-400 sm:block">
-                  unsanitized input
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4 grid gap-3">
-              {LEDGER_STEPS.map((step, index) => (
-                <div
-                  key={step.t}
-                  className="group grid min-w-0 gap-4 rounded-[22px] border border-white/[0.08] bg-black/[0.16] p-4 transition-colors hover:border-blue-300/25 sm:grid-cols-[44px_1fr_auto]"
-                >
-                  <div className="grid h-11 w-11 place-items-center rounded-2xl bg-blue-500/12 text-blue-300">
-                    <step.I />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[11px] text-ink-400">{step.n}</span>
-                      <span className="font-display text-[16px] font-700 text-ink-900">{step.t}</span>
-                    </div>
-                    <p className="mt-1 break-all text-[13px] leading-relaxed text-ink-500 sm:break-words">{step.d}</p>
-                  </div>
-                  <div className="w-fit max-w-full self-center break-words rounded-full border border-white/10 bg-white/[0.035] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">
-                    {step.tag}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-4 grid gap-px overflow-hidden rounded-[24px] border border-white/10 bg-white/[0.06] sm:grid-cols-3">
-              {[
-                ['205', '可用 agent'],
-                ['88', '空画像被挡'],
-                ['100%', '结论可回链'],
-              ].map(([n, label]) => (
-                <div key={label} className="bg-canvas/55 px-5 py-4 text-center">
-                  <div className="font-display text-[28px] font-800 text-ink-900">{n}</div>
-                  <div className="mt-1 text-[12px] text-ink-500">{label}</div>
-                </div>
-              ))}
-            </div>
-          </div>
+        <div className="min-w-0">
+          <ParticleHead />
         </div>
       </div>
     </section>
