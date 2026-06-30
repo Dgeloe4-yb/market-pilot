@@ -5,7 +5,7 @@ import ScenarioCatalog from '../solutions/ScenarioCatalog.jsx'
 
 /* 适用场景页 ·「场景图鉴」—— 介绍/showcase（非交互控制台，刻意区隔 Home）。
    设计文档：docs/superpowers/specs/2026-06-29-solutions-page-design.md
-   装配 5 段：招牌 3D 画廊 → 7 大场景类 → 14 行业 → 小闭环成品 → CTA。 */
+   装配：招牌 3D 画廊 + 行业字幕轨 → 7+ 大场景类 → CTA。 */
 
 export default function Solutions() {
   const navigate = useNavigate()
