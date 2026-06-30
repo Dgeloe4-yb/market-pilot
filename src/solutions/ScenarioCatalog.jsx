@@ -51,9 +51,6 @@ function BriefFrame({ cat, idx, activeIndex }) {
             <p className="mt-1 text-[13px] text-ink-400">{cat.kicker}</p>
           </div>
         </div>
-        <div className="hidden rounded-full border border-white/10 bg-white/[0.035] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400 sm:block">
-          traceable brief
-        </div>
       </div>
 
       <div className="mt-8 grid gap-3">
@@ -151,11 +148,8 @@ export default function ScenarioCatalog() {
       <Reveal className="mx-auto max-w-2xl text-center">
         <div className="font-mono text-[12px] font-600 tracking-[0.28em] text-blue-400">7+ 大场景类</div>
         <h2 className="mt-3 font-display text-[30px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[38px]">
-          你能拿它问什么
+          你可以调研什么
         </h2>
-        <p className="mt-3 text-[14.5px] leading-relaxed text-ink-500">
-          像浏览一条研究胶片：每一帧是一类可直接开跑的 brief，问题会被转成可溯源交付物。
-        </p>
       </Reveal>
 
       <div className="mt-10 hidden lg:block">
@@ -170,9 +164,14 @@ export default function ScenarioCatalog() {
             <button
               type="button"
               onClick={() => setPinned((value) => !value)}
-              className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400 transition-colors hover:border-blue-300/30 hover:text-blue-300"
+              className={`grid h-8 w-8 place-items-center rounded-full border transition-colors ${
+                pinned
+                  ? 'border-blue-300/35 bg-blue-500/12'
+                  : 'border-white/10 bg-white/[0.03] hover:border-blue-300/30'
+              }`}
+              aria-label={pinned ? 'Resume auto scroll' : 'Pin film strip'}
             >
-              {pinned ? 'pinned' : 'auto'}
+              <span className={`h-2 w-2 rounded-full ${pinned ? 'bg-blue-300' : 'bg-ink-400'}`} />
             </button>
           </div>
         </div>
