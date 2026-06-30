@@ -12,6 +12,7 @@ import gate, capability, answer, aggregate, mask, induce
 
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
+FINAL_RESPONDENT_COUNT = 200
 
 
 def load_agents(db=DB):
@@ -147,7 +148,7 @@ def _sample(relevant, n):
     return [relevant[int(i * step)] for i in range(n)]
 
 
-def run_with_progress(query, progress=None, db=DB, sample=60, answer_call=None, summary_call=None,
+def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT, answer_call=None, summary_call=None,
                       report_model="deepseek-v4-pro", report_think=False):
     """逐 query 真跑引擎，每一步把【真实进度】回调出去（供前端流式展示真实处理过程）。"""
     def emit(stage, **kw):
