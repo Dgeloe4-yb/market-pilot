@@ -294,29 +294,29 @@ input:-webkit-autofill:focus {
   50% { opacity: 1; transform: scale(1); }
 }
 
-/* 适用场景页 · 3D 螺旋画廊 —— 场景成品卡绕圆柱自转;hover 暂停细看 */
-.sol-stage {
-  perspective: 1200px;
-  perspective-origin: 50% 42%;
-}
-.sol-ring {
+/* 适用场景页 · Three.js 弯曲胶片画廊 */
+.sol-gallery-shell {
   position: relative;
-  transform-style: preserve-3d;
-  animation: solspin 34s linear infinite;
-  will-change: transform;
+  height: min(72vw, 680px);
+  min-height: 520px;
+  max-width: 1060px;
+  overflow: hidden;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
-.sol-stage:hover .sol-ring { animation-play-state: paused; }
-.sol-ring-card {
+.sol-webgl-stage {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  backface-visibility: hidden;
-  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  inset: 0;
 }
-@keyframes solspin {
-  from { transform: rotateY(0deg); }
-  to { transform: rotateY(360deg); }
+.sol-webgl-stage canvas {
+  display: block;
+  height: 100%;
+  width: 100%;
 }
-@media (prefers-reduced-motion: reduce) {
-  .sol-ring { animation: none; }
+@media (max-width: 640px) {
+  .sol-gallery-shell {
+    height: 540px;
+    min-height: 540px;
+  }
 }

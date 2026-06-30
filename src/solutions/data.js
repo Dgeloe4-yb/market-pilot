@@ -78,3 +78,22 @@ export const INDUSTRIES = [
   { name: '教育自提升', persona: '成人自学要效果证据' },
   { name: '汽车出行', persona: '电动车里程焦虑党' },
 ]
+
+export const GALLERY_IMAGES = [
+  { src: '/imgs/solutions/01.jpg', label: '护肤' },
+  { src: '/imgs/solutions/02.jpg', label: '彩妆' },
+  { src: '/imgs/solutions/03.jpg', label: '保健' },
+  { src: '/imgs/solutions/04.jpg', label: '咖啡' },
+  { src: '/imgs/solutions/05.jpg', label: '食品' },
+  { src: '/imgs/solutions/06.jpg', label: '宠物' },
+  { src: '/imgs/solutions/07.jpg', label: '萌宠' },
+  { src: '/imgs/solutions/08.jpg', label: '健身' },
+  { src: '/imgs/solutions/09.jpg', label: '母婴' },
+  { src: '/imgs/solutions/10.jpg', label: '家居' },
+  { src: '/imgs/solutions/11.jpg', label: '数码' },
+  { src: '/imgs/solutions/12.jpg', label: '时尚' },
+  { src: '/imgs/solutions/13.jpg', label: '旅行' },
+  { src: '/imgs/solutions/14.jpg', label: '软件' },
+  { src: '/imgs/solutions/15.jpg', label: '理财' },
+  { src: '/imgs/solutions/16.jpg', label: '出行' },
+]
