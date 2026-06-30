@@ -147,7 +147,7 @@ export default function ScenarioCatalog() {
   }, [pinned])
 
   return (
-    <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 py-20 sm:px-8">
+    <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 pb-20 pt-8 sm:px-8">
       <Reveal className="mx-auto max-w-2xl text-center">
         <div className="font-mono text-[12px] font-600 tracking-[0.28em] text-blue-400">7+ 大场景类</div>
         <h2 className="mt-3 font-display text-[30px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[38px]">
@@ -158,7 +158,7 @@ export default function ScenarioCatalog() {
         </p>
       </Reveal>
 
-      <div className="mt-14 hidden lg:block">
+      <div className="mt-10 hidden lg:block">
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-5">
           <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400">
             Research film strip
