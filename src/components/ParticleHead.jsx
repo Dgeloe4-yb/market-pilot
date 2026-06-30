@@ -736,7 +736,7 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
           map: targetPlaneTexture,
           color: 0xffffff,
           transparent: true,
-          opacity: 0.52,
+          opacity: 0,
           blending: THREE.AdditiveBlending,
           depthTest: false,
           depthWrite: false,
@@ -889,6 +889,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
         lineMaterial.opacity = smoothstep(0.72, 1, morph) * (isMobile ? 0.08 : 0.12)
         featureMaterial.opacity = smoothstep(0.78, 1, morph) * 0.08
         featureLineMaterial.opacity = smoothstep(0.86, 1, morph) * (isMobile ? 0.02 : 0.025)
+        if (targetPlaneMaterial) {
+          targetPlaneMaterial.opacity = smoothstep(0.82, 1, morph) * 0.52
+        }
         renderer.render(scene, camera)
         raf = requestAnimationFrame(animate)
       }
@@ -926,13 +929,6 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
 
   return (
     <div className={`relative overflow-visible ${className}`}>
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-[-4%] z-0"
-        style={{
-          background: 'radial-gradient(ellipse at center, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.82) 42%, rgba(0,0,0,0.32) 62%, rgba(0,0,0,0) 78%)',
-        }}
-      />
       <div ref={hostRef} className="relative z-10 h-[680px] w-full sm:h-[820px]" aria-label="Three.js particle vortex field" />
       {debugFeatureGuides ? <FeatureGuides /> : null}
     </div>
