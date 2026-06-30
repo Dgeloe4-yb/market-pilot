@@ -260,7 +260,7 @@ function IndustryTickerRail() {
       <div className="flex items-center justify-center gap-4 text-center">
         <span className="h-px w-16 bg-white/10" />
         <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">
-          14 industries
+          14+ industries
         </div>
         <span className="h-px w-16 bg-white/10" />
       </div>
@@ -297,24 +297,14 @@ export default function HeroGallery() {
         <BlurText text="先问真实的人" stagger={0.09} startDelay={0.1} />
       </h1>
       <p className="mx-auto mt-6 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-        从美妆到汽车 —— <span className="text-ink-300">14 个行业、7 类研究目的</span>，
+        从美妆到汽车 —— <span className="text-ink-300">14+ 个行业、7+ 类研究目的</span>，
         每一群真实人群，都能成为你的仿真受众。
       </p>
 
       <div className="sol-gallery-shell mx-auto mt-10">
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-24 bg-gradient-to-b from-canvas/80 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-28 bg-gradient-to-t from-canvas/80 to-transparent" />
-        <div className="pointer-events-none absolute left-5 top-5 z-20 hidden text-left font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400 sm:block">
-          scroll driven<br />curved film
-        </div>
-        <div className="pointer-events-none absolute bottom-5 right-5 z-20 hidden text-right font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400 sm:block">
-          demo images<br />replace anytime
-        </div>
         <FilmSpiral images={GALLERY_IMAGES} />
-      </div>
-
-      <div className="mt-3 text-[12px] text-ink-400">
-        3D 场景画廊 · 演示图示，可替换为你的正式行业照片
       </div>
 
       <IndustryTickerRail />

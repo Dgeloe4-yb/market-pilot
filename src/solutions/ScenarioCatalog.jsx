@@ -41,10 +41,10 @@ function BriefFrame({ cat, idx, activeIndex }) {
           <span className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-500/10 text-[20px] text-blue-400 ring-1 ring-blue-300/10">
             <Icon />
           </span>
-          <div className="text-left">
-            <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-blue-300">
-              frame {String(idx + 1).padStart(2, '0')} / 07
-            </div>
+            <div className="text-left">
+              <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-blue-300">
+              frame {String(idx + 1).padStart(2, '0')} / 7+
+              </div>
             <h3 className="mt-2 font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[34px]">
               {cat.title}
             </h3>
@@ -149,7 +149,7 @@ export default function ScenarioCatalog() {
   return (
     <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 py-20 sm:px-8">
       <Reveal className="mx-auto max-w-2xl text-center">
-        <div className="font-mono text-[12px] font-600 tracking-[0.28em] text-blue-400">7 大场景类</div>
+        <div className="font-mono text-[12px] font-600 tracking-[0.28em] text-blue-400">7+ 大场景类</div>
         <h2 className="mt-3 font-display text-[30px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[38px]">
           你能拿它问什么
         </h2>
@@ -165,7 +165,7 @@ export default function ScenarioCatalog() {
           </div>
           <div className="flex items-center gap-3">
             <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-blue-300">
-              {String(activeIndex + 1).padStart(2, '0')} / 07
+              {String(activeIndex + 1).padStart(2, '0')} / 7+
             </div>
             <button
               type="button"
