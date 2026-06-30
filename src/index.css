@@ -341,6 +341,7 @@ input:-webkit-autofill:focus {
   font-size: 13px;
   font-weight: 650;
   line-height: 1;
+  transform: translateY(var(--wave-y));
   transition: border-color 180ms ease, background 180ms ease, color 180ms ease, transform 180ms ease;
 }
 .sol-industry-chip::before {
@@ -350,20 +351,11 @@ input:-webkit-autofill:focus {
   border-radius: 999px;
   background: rgb(255 255 255 / 0.18);
 }
-.sol-industry-chip.is-priority {
-  border-color: rgb(129 140 248 / 0.32);
-  background: rgb(94 106 210 / 0.1);
-  color: rgb(177 183 255);
-}
-.sol-industry-chip.is-priority::before {
-  background: rgb(129 140 248);
-  box-shadow: 0 0 18px rgb(129 140 248 / 0.45);
-}
 .sol-industry-chip:hover {
   border-color: rgb(129 140 248 / 0.48);
   background: rgb(94 106 210 / 0.14);
   color: rgb(238 239 255);
-  transform: translateY(-1px);
+  transform: translateY(calc(var(--wave-y) - 1px));
 }
 @keyframes solIndustryMarquee {
   from { transform: translateX(0); }

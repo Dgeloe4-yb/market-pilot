@@ -271,7 +271,8 @@ function IndustryTickerRail() {
             <button
               key={`${industry.name}-${idx}`}
               type="button"
-              className={`sol-industry-chip ${industry.tier1 ? 'is-priority' : ''}`}
+              className="sol-industry-chip"
+              style={{ '--wave-y': `${Math.sin(idx * 0.82) * 4}px` }}
             >
               <span>{industry.name}</span>
             </button>
