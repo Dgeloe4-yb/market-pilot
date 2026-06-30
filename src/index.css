@@ -1,37 +1,83 @@
 @import 'tailwindcss';
 
+/* 自托管 webfont —— Inter(拉丁/数字) + Noto Sans SC(中文,子集化),全部 font-display: swap(不空等) */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/Inter-latin.var.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Sans SC';
+  font-style: normal;
+  font-weight: 100 400;
+  font-display: swap;
+  src: url('/fonts/NotoSansSC-Regular.subset.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Sans SC';
+  font-style: normal;
+  font-weight: 500 600;
+  font-display: swap;
+  src: url('/fonts/NotoSansSC-Medium.subset.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Sans SC';
+  font-style: normal;
+  font-weight: 700 900;
+  font-display: swap;
+  src: url('/fonts/NotoSansSC-Bold.subset.woff2') format('woff2');
+}
+/* 思源宋体(Noto Serif SC) —— 仅用于中文大标题(font-display),正文/拉丁仍走 Inter/黑体 */
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-weight: 100 600;
+  font-display: swap;
+  src: url('/fonts/NotoSerifSC-SemiBold.subset.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Noto Serif SC';
+  font-style: normal;
+  font-weight: 700 900;
+  font-display: swap;
+  src: url('/fonts/NotoSerifSC-Bold.subset.woff2') format('woff2');
+}
+
 @theme {
-  /* Digital Blue — light region only */
-  --color-blue-50: #e5f0ff;
-  --color-blue-100: #cce0ff;
-  --color-blue-200: #99c2ff;
-  --color-blue-300: #66a3ff;
-  --color-blue-400: #3385ff;
-  --color-blue-500: #0066ff;
-  --color-blue-600: #0052cc;
-  --color-blue-700: #003d99;
-  --color-blue-800: #002966;
-  --color-blue-900: #001433;
-  --color-blue-950: #000e24;
+  /* 强调色 → Linear 靛蓝(深色主题):按钮/链接/重点;hover 更亮 */
+  --color-blue-50: #1a1b28;
+  --color-blue-100: #20223a;
+  --color-blue-200: #2c2f4d;
+  --color-blue-300: #555c9e;
+  --color-blue-400: #7882e6;
+  --color-blue-500: #5e6ad2;
+  --color-blue-600: #818cf0;
+  --color-blue-700: #9aa1ee;
+  --color-blue-800: #2a2f6e;
+  --color-blue-900: #20244f;
+  --color-blue-950: #16193a;
 
-  /* Neutral / ink — cool navy-grey ramp */
-  --color-ink-50: #f6f8fc;
-  --color-ink-100: #eef2f9;
-  --color-ink-200: #e1e8f3;
-  --color-ink-300: #cdd7e8;
-  --color-ink-400: #9aa9c4;
-  --color-ink-500: #6b7c9c;
-  --color-ink-600: #4a5a78;
-  --color-ink-700: #33415c;
-  --color-ink-800: #1d2840;
-  --color-ink-900: #0c1326;
+  /* 中性 ink —— 深色主题反转:高档=浅(文字),低档=暗(表面/边框) */
+  --color-ink-50: #141518;
+  --color-ink-100: #1a1b1e;
+  --color-ink-200: #292a2e;
+  --color-ink-300: #3a3b40;
+  --color-ink-400: #6b6d75;
+  --color-ink-500: #8a8c94;
+  --color-ink-600: #a8aab1;
+  --color-ink-700: #c7c9cf;
+  --color-ink-800: #e4e5e9;
+  --color-ink-900: #f4f5f7;
 
-  --color-canvas: #f7f9fc;
-  --color-surface: #ffffff;
+  --color-canvas: #0b0c0e;
+  --color-surface: #16171a;
 
-  --font-display: 'Sora', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-sans: 'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'IBM Plex Mono', 'SFMono-Regular', 'Menlo', monospace;
+  /* Apple 风字体栈:Inter(拉丁/数字) → Noto Sans SC(中文,webfont) → 系统回落 */
+  --font-display: 'Inter', 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
+  --font-sans: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'SFMono-Regular', 'SF Mono', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
 
   --radius-xl: 1rem;
   --radius-2xl: 1.25rem;
@@ -55,16 +101,25 @@ body {
   font-family: var(--font-sans);
 }
 
+/* 深色主题:浏览器自动填充不再爆白 */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--color-ink-900);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-surface) inset;
+  caret-color: var(--color-ink-900);
+}
+
 /* Grid + dot atmosphere for hero, like the reference */
 .bg-grid {
   background-image:
-    linear-gradient(to right, rgba(0, 102, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 102, 255, 0.05) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
   background-size: 32px 32px;
 }
 
 .bg-dots {
-  background-image: radial-gradient(rgba(0, 102, 255, 0.18) 1.2px, transparent 1.2px);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.12) 1.2px, transparent 1.2px);
   background-size: 28px 28px;
 }
 
@@ -93,6 +148,134 @@ body {
   color: var(--color-blue-500);
 }
 
+/* TechSignature —— 蓝图描边自绘(轨道线) */
+@keyframes techDraw { to { stroke-dashoffset: 0; } }
+.tech-draw { animation: techDraw 1.4s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards; }
+
+/* ScrollRails —— 左侧章节数字切换淡入上移 */
+@keyframes chapNum {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.chap-num { animation: chapNum 0.4s cubic-bezier(0.22, 1, 0.36, 1); }
+
+/* LogoLoop —— 无限横向滚动 logo 墙(单色 mask + 边缘渐隐) */
+.logoloop {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+}
+.logoloop-track {
+  display: flex;
+  width: max-content;
+  align-items: center;
+  animation-name: logoloop;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.logoloop-rev {
+  animation-direction: reverse;
+}
+.logoloop:hover .logoloop-track {
+  animation-play-state: paused;
+}
+@keyframes logoloop {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.logo-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  color: var(--color-ink-500);
+  opacity: 0.6;
+  transition: opacity 0.25s ease, color 0.25s ease;
+  cursor: default;
+}
+.logo-item:hover {
+  opacity: 1;
+  color: var(--color-blue-400);
+}
+.logo-mark {
+  display: inline-block;
+  flex: 0 0 auto;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+.logo-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ProductShowcase 内部滚动框 —— 细滚动条 */
+.ps-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.ps-scroll::-webkit-scrollbar-thumb {
+  background: var(--color-ink-300);
+  border-radius: 999px;
+  border: none;
+}
+.ps-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--color-ink-400);
+}
+
+/* React Bits SpotlightCard —— 光标跟随的径向光晕(Linear 招牌) */
+.spotlight-card {
+  position: relative;
+}
+.spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    520px circle at var(--mx, 50%) var(--my, 0%),
+    var(--spot, rgba(94, 106, 210, 0.22)),
+    transparent 42%
+  );
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  pointer-events: none;
+  z-index: 0;
+}
+.spotlight-card:hover::before {
+  opacity: 1;
+}
+.spotlight-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* React Bits ShinyText —— 暗银底 + 白光横扫(深色主题) */
+.shiny-text {
+  color: var(--color-ink-500);
+  background: linear-gradient(
+    110deg,
+    transparent 35%,
+    rgba(244, 245, 247, 0.95) 50%,
+    transparent 65%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  display: inline-block;
+  animation: shine linear infinite;
+}
+@keyframes shine {
+  0% { background-position: 150% 0; }
+  100% { background-position: -150% 0; }
+}
+
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
@@ -109,4 +292,153 @@ body {
 @keyframes dotpulse {
   0%, 100% { opacity: 0.3; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1); }
+}
+
+/* 适用场景页 · Three.js 弯曲胶片画廊 */
+.sol-gallery-shell {
+  position: relative;
+  height: min(72vw, 680px);
+  min-height: 520px;
+  max-width: 1060px;
+  overflow: hidden;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.sol-webgl-stage {
+  position: absolute;
+  inset: 0;
+}
+.sol-webgl-stage canvas {
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+.sol-industry-ticker {
+  position: relative;
+  overflow: hidden;
+  padding-block: 22px;
+  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+}
+.sol-industry-track {
+  display: flex;
+  width: max-content;
+  gap: 10px;
+  align-items: center;
+  min-height: 78px;
+  animation: solIndustryMarquee 34s linear infinite;
+}
+.sol-industry-ticker:hover .sol-industry-track {
+  animation-play-state: paused;
+}
+.sol-industry-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.03);
+  padding: 10px 16px;
+  color: rgb(167 171 184);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  transform: translateY(var(--wave-y));
+  transition: border-color 180ms ease, background 180ms ease, color 180ms ease, transform 180ms ease;
+}
+.sol-industry-chip::before {
+  content: "";
+  height: 6px;
+  width: 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.18);
+}
+.sol-industry-chip:hover {
+  border-color: rgb(129 140 248 / 0.48);
+  background: rgb(94 106 210 / 0.14);
+  color: rgb(238 239 255);
+  transform: translateY(calc(var(--wave-y) - 1px));
+}
+@keyframes solIndustryMarquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.sol-film-viewport {
+  display: flex;
+  gap: 28px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 6px 68px 18px;
+  scroll-padding-inline: 68px;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.sol-film-viewport::-webkit-scrollbar {
+  display: none;
+}
+.sol-film-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 30;
+  display: grid;
+  height: 44px;
+  width: 44px;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 999px;
+  background: rgb(18 19 23 / 0.72);
+  color: rgb(151 160 255);
+  transform: translateY(-50%);
+  backdrop-filter: blur(18px);
+  transition: border-color 180ms ease, background 180ms ease, transform 180ms ease;
+}
+.sol-film-nav:hover {
+  border-color: rgb(129 140 248 / 0.45);
+  background: rgb(94 106 210 / 0.14);
+  transform: translateY(-50%) scale(1.04);
+}
+.sol-film-nav-left {
+  left: 18px;
+}
+.sol-film-nav-right {
+  right: 18px;
+}
+.sol-film-frame {
+  position: relative;
+  min-height: 520px;
+  min-width: min(760px, calc(100vw - 280px));
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 32px;
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.018)),
+    rgb(17 18 21 / 0.94);
+  padding: 28px;
+  box-shadow: 0 30px 100px rgb(0 0 0 / 0.24);
+  scroll-snap-align: center;
+  transition: opacity 180ms ease, border-color 180ms ease;
+}
+.sol-film-frame::before,
+.sol-film-frame::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  left: 26px;
+  right: 26px;
+  height: 7px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgb(255 255 255 / 0.16) 0 12px,
+    transparent 12px 24px
+  );
+  opacity: 0.22;
+}
+.sol-film-frame::before { top: 16px; }
+.sol-film-frame::after { bottom: 16px; }
+@media (max-width: 640px) {
+  .sol-gallery-shell {
+    height: 540px;
+    min-height: 540px;
+  }
 }

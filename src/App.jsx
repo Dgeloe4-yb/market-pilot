@@ -13,13 +13,20 @@ import Login from './pages/Login.jsx'
 import Register from './pages/Register.jsx'
 import Forgot from './pages/Forgot.jsx'
 import RequireAuth from './components/RequireAuth.jsx'
+import DotField from './components/DotField.jsx'
 
 function SiteLayout({ children }) {
   return (
-    <div className="flex min-h-full flex-col">
-      <NavBar />
-      <main className="flex-1">{children}</main>
-      <Footer />
+    <div className="relative flex min-h-full flex-col">
+      {/* 全站统一点阵背景(1:1 复刻 React Bits DotField,Digital Blue) */}
+      <div className="pointer-events-none fixed inset-0 z-0">
+        <DotField className="h-full w-full" />
+      </div>
+      <div className="relative z-10 flex min-h-full flex-col">
+        <NavBar />
+        <main className="flex-1">{children}</main>
+        <Footer />
+      </div>
     </div>
   )
 }
