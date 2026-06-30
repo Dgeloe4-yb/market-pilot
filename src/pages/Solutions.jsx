@@ -2,7 +2,6 @@ import { useNavigate } from 'react-router-dom'
 import { IconArrowRight, IconArrowUpRight } from '../components/Icons.jsx'
 import HeroGallery from '../solutions/HeroGallery.jsx'
 import ScenarioCatalog from '../solutions/ScenarioCatalog.jsx'
-import IndustryGrid from '../solutions/IndustryGrid.jsx'
 
 /* 适用场景页 ·「场景图鉴」—— 介绍/showcase（非交互控制台，刻意区隔 Home）。
    设计文档：docs/superpowers/specs/2026-06-29-solutions-page-design.md
@@ -14,7 +13,6 @@ export default function Solutions() {
     <div className="relative overflow-hidden">
       <HeroGallery />
       <ScenarioCatalog />
-      <IndustryGrid />
 
       {/* CTA + 回环 —— 把人送去 Home 真用，技术原理一句带过 */}
       <section className="relative mx-auto max-w-3xl px-5 pb-24 pt-6 text-center sm:px-8">

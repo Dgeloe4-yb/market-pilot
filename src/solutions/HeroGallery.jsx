@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import BlurText from '../components/BlurText.jsx'
 import ShinyText from '../components/ShinyText.jsx'
-import { GALLERY_IMAGES } from './data.js'
+import { GALLERY_IMAGES, INDUSTRIES } from './data.js'
 
 /* 招牌区 —— 编辑式开场 + Three.js 弯曲胶片廊。
    参考视频里的核心机制：图片切成 segments 生成弧面 BufferGeometry，再编组成一条旋转 spiral。
@@ -252,6 +252,36 @@ function FilmSpiral({ images }) {
   return <div ref={hostRef} className="sol-webgl-stage" aria-hidden="true" />
 }
 
+function IndustryTickerRail() {
+  const repeated = [...INDUSTRIES, ...INDUSTRIES]
+
+  return (
+    <div className="mx-auto mt-7 max-w-5xl overflow-hidden">
+      <div className="flex items-center justify-center gap-4 text-center">
+        <span className="h-px w-16 bg-white/10" />
+        <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">
+          14 industries
+        </div>
+        <span className="h-px w-16 bg-white/10" />
+      </div>
+
+      <div className="sol-industry-ticker mt-4">
+        <div className="sol-industry-track">
+          {repeated.map((industry, idx) => (
+            <button
+              key={`${industry.name}-${idx}`}
+              type="button"
+              className={`sol-industry-chip ${industry.tier1 ? 'is-priority' : ''}`}
+            >
+              <span>{industry.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function HeroGallery() {
   return (
     <section id="ch-hero" className="relative mx-auto max-w-6xl overflow-hidden px-5 pb-10 pt-20 text-center sm:px-8 sm:pt-24">
@@ -285,6 +315,8 @@ export default function HeroGallery() {
       <div className="mt-3 text-[12px] text-ink-400">
         3D 场景画廊 · 演示图示，可替换为你的正式行业照片
       </div>
+
+      <IndustryTickerRail />
     </section>
   )
 }
