@@ -285,7 +285,7 @@ function IndustryTickerRail() {
 
 export default function HeroGallery() {
   return (
-    <section id="ch-hero" className="relative mx-auto max-w-6xl overflow-hidden px-5 pb-10 pt-20 text-center sm:px-8 sm:pt-24">
+    <section id="ch-hero" className="relative mx-auto max-w-6xl overflow-hidden px-5 pb-2 pt-20 text-center sm:px-8 sm:pt-24">
       <div className="pointer-events-none absolute left-1/2 top-20 -z-0 h-[260px] w-[620px] max-w-[92vw] -translate-x-1/2 rounded-full bg-blue-500/15 blur-[130px]" />
 
       <ShinyText
