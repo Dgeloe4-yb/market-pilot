@@ -314,13 +314,32 @@ input:-webkit-autofill:focus {
   height: 100%;
   width: 100%;
 }
-.sol-film-scroll {
-  height: 520vh;
+.sol-film-viewport {
+  display: flex;
+  gap: 28px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 6px 68px 18px;
+  scroll-padding-inline: 68px;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(129 140 248 / 0.72) rgb(255 255 255 / 0.08);
+}
+.sol-film-viewport::-webkit-scrollbar {
+  height: 8px;
+}
+.sol-film-viewport::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.08);
+}
+.sol-film-viewport::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgb(129 140 248 / 0.72);
 }
 .sol-film-frame {
   position: relative;
-  height: 100%;
-  min-width: min(760px, 72vw);
+  min-height: 520px;
+  min-width: min(760px, calc(100vw - 280px));
   overflow: hidden;
   border: 1px solid rgb(255 255 255 / 0.1);
   border-radius: 32px;
@@ -329,7 +348,8 @@ input:-webkit-autofill:focus {
     rgb(17 18 21 / 0.94);
   padding: 28px;
   box-shadow: 0 30px 100px rgb(0 0 0 / 0.24);
-  transition: opacity 180ms ease, transform 180ms ease, border-color 180ms ease;
+  scroll-snap-align: center;
+  transition: opacity 180ms ease, border-color 180ms ease;
 }
 .sol-film-frame::before,
 .sol-film-frame::after {

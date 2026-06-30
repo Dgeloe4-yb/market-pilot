@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import Reveal from '../components/Reveal.jsx'
 import {
   IconSparkle, IconCoin, IconUsers, IconBolt, IconCompass, IconChart, IconDoc, IconArrowRight,
@@ -23,42 +23,17 @@ const FRAME_LABELS = [
   ['Audience brief', 'Assumption check', 'Pitch evidence'],
 ]
 
-function useScrollProgress(ref) {
-  const [progress, setProgress] = useState(0)
-
-  useEffect(() => {
-    const update = () => {
-      const el = ref.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
-      const max = Math.max(1, rect.height - window.innerHeight)
-      setProgress(Math.min(1, Math.max(0, -rect.top / max)))
-    }
-
-    update()
-    window.addEventListener('scroll', update, { passive: true })
-    window.addEventListener('resize', update)
-    return () => {
-      window.removeEventListener('scroll', update)
-      window.removeEventListener('resize', update)
-    }
-  }, [ref])
-
-  return progress
-}
-
-function BriefFrame({ cat, idx, progress }) {
+function BriefFrame({ cat, idx, activeIndex }) {
   const Icon = ICONS[cat.icon]
   const labels = FRAME_LABELS[idx] || []
-  const distance = Math.abs(progress * (SCENARIO_CATEGORIES.length - 1) - idx)
-  const active = distance < 0.52
+  const distance = Math.abs(activeIndex - idx)
+  const active = distance < 0.5
 
   return (
     <article
       className="sol-film-frame"
       style={{
-        opacity: Math.max(0.42, 1 - distance * 0.22),
-        transform: `scale(${active ? 1 : 0.955})`,
+        opacity: Math.max(0.5, 1 - distance * 0.18),
       }}
     >
       <div className="flex items-start justify-between gap-4">
@@ -126,10 +101,24 @@ function BriefFrame({ cat, idx, progress }) {
 }
 
 export default function ScenarioCatalog() {
-  const railRef = useRef(null)
-  const progress = useScrollProgress(railRef)
-  const activeIndex = Math.round(progress * (SCENARIO_CATEGORIES.length - 1))
-  const translate = progress * (SCENARIO_CATEGORIES.length - 1) * -76
+  const filmRef = useRef(null)
+  const [activeIndex, setActiveIndex] = useState(0)
+
+  function updateActiveIndex() {
+    const el = filmRef.current
+    if (!el) return
+    const maxScroll = Math.max(1, el.scrollWidth - el.clientWidth)
+    const progress = el.scrollLeft / maxScroll
+    setActiveIndex(Math.round(progress * (SCENARIO_CATEGORIES.length - 1)))
+  }
+
+  function scrollByFrame(direction) {
+    const el = filmRef.current
+    if (!el) return
+    const frame = el.querySelector('.sol-film-frame')
+    const amount = frame ? frame.getBoundingClientRect().width + 28 : el.clientWidth * 0.75
+    el.scrollBy({ left: direction * amount, behavior: 'smooth' })
+  }
 
   return (
     <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 py-20 sm:px-8">
@@ -143,54 +132,80 @@ export default function ScenarioCatalog() {
         </p>
       </Reveal>
 
-      <div ref={railRef} className="sol-film-scroll mt-14 hidden lg:block">
-        <div className="sticky top-20 h-[calc(100vh-96px)] min-h-[650px] overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-5">
-            <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400">
-              Research film strip
-            </div>
+      <div className="mt-14 hidden lg:block">
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-5">
+          <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400">
+            Research film strip
+          </div>
+          <div className="flex items-center gap-3">
             <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-blue-300">
               {String(activeIndex + 1).padStart(2, '0')} / 07
             </div>
-          </div>
-
-          <div className="relative mt-8 h-[520px]">
-            <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-24 bg-gradient-to-r from-canvas to-transparent" />
-            <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-24 bg-gradient-to-l from-canvas to-transparent" />
-            <div
-              className="flex h-full gap-7 will-change-transform"
-              style={{
-                transform: `translate3d(calc(${translate}vw + ${progress * 80}px), 0, 0)`,
-                transition: 'transform 120ms linear',
-              }}
-            >
-              {SCENARIO_CATEGORIES.map((cat, idx) => (
-                <BriefFrame key={cat.key} cat={cat} idx={idx} progress={progress} />
-              ))}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => scrollByFrame(-1)}
+                className="grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-white/[0.03] text-blue-300 transition-colors hover:border-blue-300/30 hover:bg-blue-500/10"
+                aria-label="Previous scenario"
+              >
+                <IconArrowRight className="rotate-180" />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollByFrame(1)}
+                className="grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-white/[0.03] text-blue-300 transition-colors hover:border-blue-300/30 hover:bg-blue-500/10"
+                aria-label="Next scenario"
+              >
+                <IconArrowRight />
+              </button>
             </div>
           </div>
+        </div>
 
-          <div className="mt-7 flex items-center gap-2">
+        <div className="relative mt-8">
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-20 bg-gradient-to-r from-canvas to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-20 bg-gradient-to-l from-canvas to-transparent" />
+          <div
+            ref={filmRef}
+            onScroll={updateActiveIndex}
+            className="sol-film-viewport"
+          >
             {SCENARIO_CATEGORIES.map((cat, idx) => (
-              <span
-                key={cat.key}
-                className="h-1.5 flex-1 rounded-full bg-white/[0.08]"
-                aria-label={cat.title}
-              >
-                <span
-                  className="block h-full rounded-full bg-blue-400 transition-opacity"
-                  style={{ opacity: idx <= activeIndex ? 0.8 : 0 }}
-                />
-              </span>
+              <BriefFrame key={cat.key} cat={cat} idx={idx} activeIndex={activeIndex} />
             ))}
           </div>
+        </div>
+
+        <div className="mt-7 flex items-center gap-2">
+          {SCENARIO_CATEGORIES.map((cat, idx) => (
+            <button
+              key={cat.key}
+              type="button"
+              onClick={() => {
+                const el = filmRef.current
+                if (!el) return
+                const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
+                el.scrollTo({
+                  left: (idx / Math.max(1, SCENARIO_CATEGORIES.length - 1)) * maxScroll,
+                  behavior: 'smooth',
+                })
+              }}
+              className="h-1.5 flex-1 rounded-full bg-white/[0.08]"
+              aria-label={cat.title}
+            >
+              <span
+                className="block h-full rounded-full bg-blue-400 transition-opacity"
+                style={{ opacity: idx <= activeIndex ? 0.8 : 0 }}
+              />
+            </button>
+          ))}
         </div>
       </div>
 
       <div className="mt-12 space-y-5 lg:hidden">
         {SCENARIO_CATEGORIES.map((cat, idx) => (
           <Reveal key={cat.key} delay={Math.min(idx * 0.035, 0.18)}>
-            <BriefFrame cat={cat} idx={idx} progress={idx / Math.max(1, SCENARIO_CATEGORIES.length - 1)} />
+            <BriefFrame cat={cat} idx={idx} activeIndex={idx} />
           </Reveal>
         ))}
       </div>
