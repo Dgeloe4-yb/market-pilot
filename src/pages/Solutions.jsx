@@ -17,7 +17,7 @@ export default function Solutions() {
       {/* CTA + 回环 —— 把人送去 Home 真用，技术原理一句带过 */}
       <section className="relative mx-auto max-w-3xl px-5 pb-24 pt-6 text-center sm:px-8">
         <h2 className="font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[32px]">
-          看不如试，开始你的第一份调研吧！
+          看不如试，开始你的第一次调研吧！
         </h2>
         <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
           <button
