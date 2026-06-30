@@ -126,10 +126,10 @@ function loadFaceMap(url, isMobile) {
       const centerX = (minX + maxX) / 2
       const centerY = (minY + maxY) / 2
       const height = Math.max(0.1, maxY - minY)
-      const scale = (isMobile ? 3.42 : 4.02) / height
+      const scale = (isMobile ? 2.95 : 3.5) / height
       const points = rawPoints.map(([x, y, brightness]) => {
         const px = (x - centerX) * scale
-        const py = (y - centerY) * scale - (isMobile ? 0.04 : 0.02)
+        const py = (y - centerY) * scale + (isMobile ? 0.18 : 0.24)
         const centerFalloff = Math.max(0, 1 - Math.hypot(px / 1.8, py / 2.1))
         return [px, py, 0.18 + centerFalloff * 0.56 + brightness * 0.18, brightness]
       })
@@ -521,14 +521,8 @@ export default function ParticleHead({ className = '' }) {
   }, [])
 
   return (
-    <div
-      className={`relative overflow-visible ${className}`}
-      style={{
-        WebkitMaskImage: 'radial-gradient(ellipse at center, #000 74%, rgba(0,0,0,0.9) 86%, transparent 98%)',
-        maskImage: 'radial-gradient(ellipse at center, #000 74%, rgba(0,0,0,0.9) 86%, transparent 98%)',
-      }}
-    >
-      <div ref={hostRef} className="relative h-[600px] w-full sm:h-[720px]" aria-label="Three.js particle vortex field" />
+    <div className={`relative overflow-visible ${className}`}>
+      <div ref={hostRef} className="relative h-[680px] w-full sm:h-[820px]" aria-label="Three.js particle vortex field" />
     </div>
   )
 }
