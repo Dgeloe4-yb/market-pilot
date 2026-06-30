@@ -314,6 +314,40 @@ input:-webkit-autofill:focus {
   height: 100%;
   width: 100%;
 }
+.sol-film-scroll {
+  height: 520vh;
+}
+.sol-film-frame {
+  position: relative;
+  height: 100%;
+  min-width: min(760px, 72vw);
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 32px;
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.018)),
+    rgb(17 18 21 / 0.94);
+  padding: 28px;
+  box-shadow: 0 30px 100px rgb(0 0 0 / 0.24);
+  transition: opacity 180ms ease, transform 180ms ease, border-color 180ms ease;
+}
+.sol-film-frame::before,
+.sol-film-frame::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  left: 26px;
+  right: 26px;
+  height: 7px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgb(255 255 255 / 0.16) 0 12px,
+    transparent 12px 24px
+  );
+  opacity: 0.22;
+}
+.sol-film-frame::before { top: 16px; }
+.sol-film-frame::after { bottom: 16px; }
 @media (max-width: 640px) {
   .sol-gallery-shell {
     height: 540px;
