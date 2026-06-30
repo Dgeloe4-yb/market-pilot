@@ -297,7 +297,7 @@ export default function HeroGallery() {
         <BlurText text="先问真实的人" stagger={0.09} startDelay={0.1} />
       </h1>
       <p className="mx-auto mt-6 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-        从美妆到汽车 —— <span className="text-ink-300">14+ 个行业、7+ 类研究目的</span>，
+        <span className="text-ink-300">14+ 个行业、7+ 类研究目的</span>，
         每一群真实人群，都能成为你的仿真受众。
       </p>
 
