@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import Logo from '../components/Logo.jsx'
 import Result from '../workbench/Result.jsx'
 import PersonaCluster from '../workbench/PersonaCluster.jsx'
-import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
+import { IconCheck, IconSparkle, IconChevronRight, IconChevronDown } from '../components/Icons.jsx'
 
 // 同源相对请求：调用 `${API}/api/run` → `/api/run`。
 // 本地经 Vite 代理转发到 :8001，线上经 nginx 转发到后端。不写死地址，两边都对。
@@ -191,6 +191,47 @@ function CompactReport({ rep }) {
   )
 }
 
+function RightPaneSwitcher({ value, onChange, hasPersonas, hasReport }) {
+  const [open, setOpen] = useState(false)
+  if (!hasPersonas && !hasReport) return null
+  const current = value === 'personas' ? '人设卡片集群' : '最终报告页'
+  const itemClass = 'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[12.5px] transition'
+  return (
+    <div className="relative z-20 mb-3 flex justify-start">
+      <button
+        type="button"
+        onClick={() => setOpen((next) => !next)}
+        className="inline-flex items-center gap-2 rounded-full border border-ink-200 bg-surface px-3 py-1.5 text-[12.5px] font-700 text-ink-700 shadow-[0_10px_24px_-18px_rgba(0,0,0,0.9)] hover:border-blue-200 hover:text-blue-600"
+      >
+        {current}
+        <IconChevronDown className={`text-[13px] transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-9 w-44 rounded-2xl border border-ink-200 bg-surface p-1.5 shadow-[0_18px_48px_-22px_rgba(0,0,0,0.95)]">
+          <button
+            type="button"
+            disabled={!hasPersonas}
+            onClick={() => { if (hasPersonas) { onChange('personas'); setOpen(false) } }}
+            className={`${itemClass} ${value === 'personas' ? 'bg-blue-50 text-blue-700' : 'text-ink-600 hover:bg-ink-50'} disabled:cursor-not-allowed disabled:opacity-40`}
+          >
+            人设卡片集群
+            {hasPersonas && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
+          </button>
+          <button
+            type="button"
+            disabled={!hasReport}
+            onClick={() => { if (hasReport) { onChange('report'); setOpen(false) } }}
+            className={`${itemClass} ${value === 'report' ? 'bg-blue-50 text-blue-700' : 'text-ink-600 hover:bg-ink-50'} disabled:cursor-not-allowed disabled:opacity-40`}
+          >
+            最终报告页
+            {hasReport && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function Research({ replay }) {
   // replay：传入已存的完整 result → 回放模式（1:1 还原跑完的样子，不重跑、不调接口）
   const navigate = useNavigate()
@@ -205,6 +246,7 @@ export default function Research({ replay }) {
   const [active, setActive] = useState(replay ? STEP_TITLES.length : 0)   // 回放：所有步骤已完成
   const [manual, setManual] = useState({})       // 完成后手动展开
   const [repOpen, setRepOpen] = useState(true)    // 最终报告汇总卡展开
+  const [rightView, setRightView] = useState('report')
   const pollRef = useRef(null)
 
   useEffect(() => {
@@ -246,6 +288,9 @@ export default function Research({ replay }) {
   const answeredCount = phase === 'done'
     ? (result?.all_voices?.length || result?.provenance?.answered || 0)
     : (progress?.done || 0)
+  const hasReport = phase === 'done' && !!result
+  const hasPersonas = personaCards.length > 0
+  const resolvedRightView = hasReport ? rightView : (hasPersonas ? 'personas' : 'empty')
 
   return (
     <div className="flex h-screen flex-col bg-canvas">
@@ -337,22 +382,30 @@ export default function Research({ replay }) {
           <div className="mt-auto pt-6 text-[11px] text-ink-400">数据来源：真实爬取的小红书特斯拉语料 · 个人信息已脱敏 · 以上由 AI 生成</div>
         </div>
 
-        <div className="hidden min-h-0 p-4 lg:block">
-          <AnimatePresence mode="wait">
-            {phase === 'done' && result ? (
-              <motion.div key="r" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full"><Result data={result} /></motion.div>
-            ) : personaCards.length ? (
-              <motion.div key="p" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full">
-                <PersonaCluster cards={personaCards} answeredCount={answeredCount} />
-              </motion.div>
-            ) : (
-              <div key="e" className="flex h-full flex-col items-center justify-center rounded-3xl border-2 border-dashed border-ink-200 text-center">
-                <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-400"><IconSparkle className="text-[26px]" /></div>
-                <p className="mt-4 text-[14px] font-600 text-ink-600">{phase === 'reject' ? '已超出真实数据范围' : phase === 'chat' ? '等你的研究问题' : '真实洞察正在生成'}</p>
-                <p className="mt-1 text-[12.5px] text-ink-400">{phase === 'reject' ? '可换一个特斯拉 × 小红书相关的问题' : phase === 'chat' ? '问我特斯拉在小红书的真实反响' : '真实数据治理流水线执行中…'}</p>
-              </div>
-            )}
-          </AnimatePresence>
+        <div className="hidden min-h-0 p-4 lg:flex lg:flex-col">
+          <RightPaneSwitcher
+            value={resolvedRightView === 'empty' ? rightView : resolvedRightView}
+            onChange={setRightView}
+            hasPersonas={hasPersonas}
+            hasReport={hasReport}
+          />
+          <div className="min-h-0 flex-1">
+            <AnimatePresence mode="wait">
+              {resolvedRightView === 'report' && result ? (
+                <motion.div key="r" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full"><Result data={result} /></motion.div>
+              ) : resolvedRightView === 'personas' ? (
+                <motion.div key="p" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full">
+                  <PersonaCluster cards={personaCards} answeredCount={answeredCount} />
+                </motion.div>
+              ) : (
+                <div key="e" className="flex h-full flex-col items-center justify-center rounded-3xl border-2 border-dashed border-ink-200 text-center">
+                  <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-400"><IconSparkle className="text-[26px]" /></div>
+                  <p className="mt-4 text-[14px] font-600 text-ink-600">{phase === 'reject' ? '已超出真实数据范围' : phase === 'chat' ? '等你的研究问题' : '真实洞察正在生成'}</p>
+                  <p className="mt-1 text-[12.5px] text-ink-400">{phase === 'reject' ? '可换一个特斯拉 × 小红书相关的问题' : phase === 'chat' ? '问我特斯拉在小红书的真实反响' : '真实数据治理流水线执行中…'}</p>
+                </div>
+              )}
+            </AnimatePresence>
+          </div>
         </div>
       </div>
     </div>
