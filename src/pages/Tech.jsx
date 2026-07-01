@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   IconUsers, IconLayers, IconTarget, IconArrowRight, IconMic, IconCompass,
@@ -10,6 +10,8 @@ import SpotlightCard from '../components/SpotlightCard.jsx'
 import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
 import ParticleHead from '../components/ParticleHead.jsx'
+
+const TECH_CENTER_DEBUG_BUILD = 'tech-center-debug-2026-07-01-01'
 
 /* ───────── 内容(半技术粒度:讲清工序与机制,不暴露技术栈) ───────── */
 
@@ -82,9 +84,96 @@ function Eyebrow({ children }) {
   return <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">{children}</div>
 }
 
-function EvidenceHero() {
+function isTechCenterDebugEnabled() {
+  if (typeof window === 'undefined') return false
+  const params = new URLSearchParams(window.location.search)
+  return params.has('debugCenter') || params.has('stage-check')
+}
+
+function rectMetrics(rect) {
+  if (!rect) return null
+  const viewportCenterX = window.innerWidth / 2
+  const viewportCenterY = window.innerHeight / 2
+  const cx = rect.left + rect.width / 2
+  const cy = rect.top + rect.height / 2
+  return {
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    w: Math.round(rect.width),
+    h: Math.round(rect.height),
+    cx: Math.round(cx),
+    cy: Math.round(cy),
+    dx: Math.round(cx - viewportCenterX),
+    dy: Math.round(cy - viewportCenterY),
+  }
+}
+
+function TechCenterDebugOverlay({ buildId }) {
+  const [metrics, setMetrics] = useState(null)
+
+  useEffect(() => {
+    let raf = 0
+    const measure = () => {
+      const stage = document.querySelector('[data-tech-particle-stage]')
+      const canvas = document.querySelector('#t-stance canvas')
+      const hero = document.querySelector('#t-stance')
+      const title = document.querySelector('#t-stance h1')
+      setMetrics({
+        viewport: {
+          w: window.innerWidth,
+          h: window.innerHeight,
+          cx: Math.round(window.innerWidth / 2),
+          cy: Math.round(window.innerHeight / 2),
+          scrollY: Math.round(window.scrollY),
+          dpr: window.devicePixelRatio,
+        },
+        hero: rectMetrics(hero?.getBoundingClientRect()),
+        stage: rectMetrics(stage?.getBoundingClientRect()),
+        canvas: rectMetrics(canvas?.getBoundingClientRect()),
+        title: rectMetrics(title?.getBoundingClientRect()),
+      })
+      raf = requestAnimationFrame(measure)
+    }
+    measure()
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
+  const rows = [
+    ['build', buildId],
+    ['viewport', metrics ? `${metrics.viewport.w}x${metrics.viewport.h} center ${metrics.viewport.cx},${metrics.viewport.cy}` : 'measuring'],
+    ['scrollY / dpr', metrics ? `${metrics.viewport.scrollY} / ${metrics.viewport.dpr}` : 'measuring'],
+    ['stage', metrics?.stage ? `${metrics.stage.cx},${metrics.stage.cy} dx ${metrics.stage.dx} dy ${metrics.stage.dy} · ${metrics.stage.w}x${metrics.stage.h}` : 'missing'],
+    ['canvas', metrics?.canvas ? `${metrics.canvas.cx},${metrics.canvas.cy} dx ${metrics.canvas.dx} dy ${metrics.canvas.dy} · ${metrics.canvas.w}x${metrics.canvas.h}` : 'missing'],
+    ['hero', metrics?.hero ? `${metrics.hero.x},${metrics.hero.y} · ${metrics.hero.w}x${metrics.hero.h}` : 'missing'],
+    ['title', metrics?.title ? `${metrics.title.cx},${metrics.title.cy} dx ${metrics.title.dx} dy ${metrics.title.dy}` : 'missing'],
+  ]
+
   return (
-    <section id="t-stance" className="relative mx-auto max-w-7xl overflow-visible px-5 pb-10 pt-0 sm:px-8">
+    <div className="pointer-events-none fixed inset-0 z-[9999] font-mono text-[11px] text-white">
+      <div className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-red-500/80" />
+      <div className="absolute left-0 top-1/2 h-px w-full -translate-y-1/2 bg-red-500/80" />
+      <div className="absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-red-300 bg-red-500/60" />
+      <div className="absolute right-4 top-24 w-[360px] rounded-xl border border-red-400/40 bg-black/75 p-3 text-left shadow-2xl backdrop-blur">
+        <div className="mb-2 text-[12px] font-700 uppercase tracking-[0.18em] text-red-300">center debug</div>
+        {rows.map(([label, value]) => (
+          <div key={label} className="grid grid-cols-[92px_1fr] gap-2 border-t border-white/10 py-1.5">
+            <span className="text-white/45">{label}</span>
+            <span className="text-white/85">{value}</span>
+          </div>
+        ))}
+        <div className="mt-2 text-[10px] leading-relaxed text-white/45">
+          red = viewport center, cyan = particle stage center.
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EvidenceHero() {
+  const showCenterDebug = isTechCenterDebugEnabled()
+  return (
+    <section id="t-stance" data-tech-center-build={TECH_CENTER_DEBUG_BUILD} className="relative mx-auto max-w-7xl overflow-visible px-5 pb-10 pt-0 sm:px-8">
+      {showCenterDebug ? <TechCenterDebugOverlay buildId={TECH_CENTER_DEBUG_BUILD} /> : null}
       <div className="relative mx-auto min-h-[760px] max-w-6xl sm:min-h-[calc(100vh-64px)]">
         <div className="relative z-20 mx-auto pt-3 text-center sm:pt-4">
           <Eyebrow>01 · Evidence ledger</Eyebrow>
@@ -94,9 +183,19 @@ function EvidenceHero() {
         </div>
 
         <div
-          className="pointer-events-none absolute z-10 grid place-items-center"
+          data-tech-particle-stage
+          className={`pointer-events-none absolute z-10 grid place-items-center ${showCenterDebug ? 'outline outline-1 outline-cyan-300/70' : ''}`}
           style={{ left: '50%', top: '-65px', width: '100vw', height: '100vh', transform: 'translateX(-50%)' }}
         >
+          {showCenterDebug ? (
+            <div className="absolute inset-0 z-20">
+              <div className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-cyan-300/80" />
+              <div className="absolute left-0 top-1/2 h-px w-full -translate-y-1/2 bg-cyan-300/80" />
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-2 rounded bg-cyan-300 px-1.5 py-0.5 font-mono text-[10px] text-black">
+                stage / webgl origin
+              </div>
+            </div>
+          ) : null}
           <ParticleHead className="w-screen max-w-none" />
         </div>
       </div>
