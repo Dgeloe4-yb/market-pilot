@@ -281,6 +281,12 @@ export default function Research({ replay }) {
     return () => clearTimeout(t)
   }, [active, phase])
 
+  useEffect(() => {
+    if (phase === 'done' && result) {
+      setRightView('report')
+    }
+  }, [phase, result])
+
   const isPass = phase === 'running' || phase === 'done'
   const isOpen = (i) => (phase === 'done' ? !!manual[i] : i === active)
   const toggle = (i) => setManual((m) => ({ ...m, [i]: !m[i] }))
