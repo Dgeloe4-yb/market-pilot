@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import Logo from '../components/Logo.jsx'
 import Result from '../workbench/Result.jsx'
+import PersonaCluster from '../workbench/PersonaCluster.jsx'
 import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
 
 // 同源相对请求：调用 `${API}/api/run` → `/api/run`。
@@ -241,6 +242,10 @@ export default function Research({ replay }) {
   const isPass = phase === 'running' || phase === 'done'
   const isOpen = (i) => (phase === 'done' ? !!manual[i] : i === active)
   const toggle = (i) => setManual((m) => ({ ...m, [i]: !m[i] }))
+  const personaCards = progress?.persona_cards || result?.persona_cards || []
+  const answeredCount = phase === 'done'
+    ? (result?.all_voices?.length || result?.provenance?.answered || 0)
+    : (progress?.done || 0)
 
   return (
     <div className="flex h-screen flex-col bg-canvas">
@@ -336,6 +341,10 @@ export default function Research({ replay }) {
           <AnimatePresence mode="wait">
             {phase === 'done' && result ? (
               <motion.div key="r" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full"><Result data={result} /></motion.div>
+            ) : personaCards.length ? (
+              <motion.div key="p" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full">
+                <PersonaCluster cards={personaCards} answeredCount={answeredCount} />
+              </motion.div>
             ) : (
               <div key="e" className="flex h-full flex-col items-center justify-center rounded-3xl border-2 border-dashed border-ink-200 text-center">
                 <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-400"><IconSparkle className="text-[26px]" /></div>

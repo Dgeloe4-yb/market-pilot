@@ -13,6 +13,7 @@ import gate, capability, answer, aggregate, mask, induce
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
 FINAL_RESPONDENT_COUNT = 200
+PERSONA_AVATAR_COUNT = 12
 
 
 def load_agents(db=DB):
@@ -81,10 +82,97 @@ def _pick_voices(answers, k=8, prac_cap=2):
     return picked
 
 
+def _persona_avatar(persona_id):
+    try:
+        n = int(str(persona_id).replace("P", ""))
+    except Exception:
+        n = 1
+    idx = ((max(n, 1) - 1) % PERSONA_AVATAR_COUNT) + 1
+    return f"/personas/persona-{idx:02d}.png"
+
+
+def assign_persona_ids(panel):
+    """Attach stable user-facing persona ids to the selected panel in order."""
+    for i, agent in enumerate(panel, 1):
+        agent["persona_id"] = f"P{i:03d}"
+    return panel
+
+
+def _cell_value(cell):
+    if not isinstance(cell, dict):
+        return None
+    v = cell.get("值")
+    if isinstance(v, list):
+        return [x for x in v if x and x != "NA"]
+    if v and v != "NA":
+        return v
+    return None
+
+
+def _persona_tags(agent, limit=6):
+    stance = agent.get("stance_signals") or {}
+    if isinstance(stance, str):
+        stance = json.loads(stance or "{}")
+    tags = []
+    for key in ("决策阶段", "核心关注点", "具体意图", "潜在需求", "职业", "人生阶段"):
+        value = _cell_value(stance.get(key))
+        values = value if isinstance(value, list) else ([value] if value else [])
+        for item in values:
+            item = str(item).strip()
+            if item and item not in tags:
+                tags.append(item)
+            if len(tags) >= limit:
+                return tags
+    for item in agent.get("focus_points") or []:
+        if item and item not in tags:
+            tags.append(item)
+        if len(tags) >= limit:
+            break
+    return tags
+
+
+def _persona_title(agent, tags):
+    stage = agent.get("decision_stage") or (tags[0] if tags else "")
+    focus = next((t for t in tags if t != stage), "")
+    if agent.get("is_practitioner"):
+        return f"{focus or '一线'}视角从业者"
+    if stage and focus:
+        return f"{focus}关注者"
+    if focus:
+        return f"{focus}关注者"
+    if stage:
+        return f"{stage}用户"
+    return "真实虚拟用户"
+
+
+def persona_cards(panel):
+    """Build compact cards for the right-side persona cluster."""
+    cards = []
+    for agent in panel:
+        m = mask.mask_agent(agent)
+        tags = _persona_tags(agent)
+        pid = agent.get("persona_id") or ""
+        cards.append({
+            "persona_id": pid,
+            "avatar": _persona_avatar(pid),
+            "title": _persona_title(agent, tags),
+            "masked_nick": m["masked_nick"],
+            "is_practitioner": m["is_practitioner"],
+            "tags": tags,
+            "stance": m["stance"],
+            "grounding": m["grounding"],
+            "match_level": agent.get("match_level", "direct"),
+            "answered": False,
+        })
+    return cards
+
+
 def _mask_one(a):
     """一条作答 → 脱敏声音卡。表态/证据再过一遍掩码（防 LLM 回显敏感串）。"""
     m = mask.mask_agent(a)
     return {
+        "persona_id": a.get("persona_id"),
+        "avatar": _persona_avatar(a.get("persona_id")),
         "label": m["label"], "masked_nick": m["masked_nick"],
         "is_practitioner": m["is_practitioner"],
         "focus_points": m["focus_points"], "decision_stage": m["decision_stage"],
@@ -179,16 +267,18 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
     agents = load_agents(db)
     cap = capability.capability_gate(query, agents)
     pool = build_panel(agents, cap["relevant"], sample)
+    assign_persona_ids(pool)
     det = _process_detail(query, pool, db)        # 早算明细，随进度流逐步揭示
+    panel_cards = persona_cards(pool)
     emit("corpus", notes=27, comments=271, samples=det["corpus"])
     emit("denoise", denoised=269, dropped=det["denoise"]["dropped"])
     emit("match", relevant=cap["n_relevant"], aspects=cap["aspects"],
-         answered_total=len(pool), matched=det["matched"])
+         answered_total=len(pool), matched=det["matched"], persona_cards=panel_cards)
 
     recent = []
     def on_done(r, done, total):
         recent.insert(0, {"label": mask.deident_label(r.get("ip"), r.get("decision_stage"), r.get("is_practitioner")), "att": r.get("态度")})
-        emit("answer", done=done, total=total, recent=recent[:6])
+        emit("answer", done=done, total=total, recent=recent[:6], persona_cards=panel_cards)
 
     answers = answer.answer_all(query, pool, call_fn=answer_call, on_done=on_done)
     emit("aggregate")
@@ -214,6 +304,7 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
         "aspects_uncovered": induced["uncovered"],   # ★ 诚实提示
         "voices": _voices(answers),
         "all_voices": av,
+        "persona_cards": panel_cards,
         "process": det,                             # 每步真实处理明细（脱敏·可溯源）
         "practitioner_note": _prac_note(pool),
         "honesty": agg["honesty"],

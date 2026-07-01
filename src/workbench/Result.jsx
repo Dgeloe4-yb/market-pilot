@@ -14,13 +14,19 @@ function Section({ id, title, children }) {
 function Voice({ v }) {
   return (
     <div className="rounded-2xl border border-ink-200 bg-surface p-3.5">
-      <div className="flex flex-wrap items-center gap-2">
-        {v.is_practitioner && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-700 text-blue-700">从业者</span>}
-        <span className="font-mono text-[11.5px] text-ink-400">{v.masked_nick}</span>
-        <span className="text-[11.5px] text-ink-400">· {v.置信}</span>
+      <div className="flex items-start gap-2.5">
+        {v.avatar && <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-ink-200 bg-ink-50"><img src={v.avatar} alt="" className="h-7 w-7 object-contain opacity-90 invert" /></div>}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {v.is_practitioner && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-700 text-blue-700">从业者</span>}
+            {v.persona_id && <span className="rounded-full bg-ink-100 px-2 py-0.5 text-[11px] font-700 text-ink-500">{v.persona_id}</span>}
+            <span className="font-mono text-[11.5px] text-ink-400">{v.masked_nick}</span>
+            <span className="text-[11.5px] text-ink-400">· {v.置信}</span>
+          </div>
+          {v.表态 && <p className="mt-2 text-[13.5px] leading-relaxed text-ink-700">{v.表态}</p>}
+          {v.证据 && <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">证据：{v.证据}</p>}
+        </div>
       </div>
-      {v.表态 && <p className="mt-2 text-[13.5px] leading-relaxed text-ink-700">{v.表态}</p>}
-      {v.证据 && <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">证据：{v.证据}</p>}
     </div>
   )
 }
