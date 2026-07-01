@@ -3,14 +3,14 @@ import { motion } from 'framer-motion'
 import { chunkRows } from './respondentLayout.js'
 
 function getCardStatus(card, index, answeredCount) {
-  if (card?.answered) return '已作答'
-  if (index < answeredCount) return '已作答'
-  return '画像就绪'
+  if (card?.answered) return 'Answered'
+  if (index < answeredCount) return 'Answered'
+  return 'Profile ready'
 }
 
 function PersonaCard({ card, index, answeredCount, active, onSelect }) {
   const status = getCardStatus(card, index, answeredCount)
-  const answered = status === '已作答'
+  const answered = status === 'Answered'
   return (
     <button
       type="button"
@@ -64,9 +64,9 @@ function Detail({ card, onClose }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-[13px] font-800 text-ink-800">{card.title}</div>
-          <div className="mt-0.5 text-[11.5px] text-ink-400">{card.persona_id} · {card.masked_nick || '匿名用户'}</div>
+          <div className="mt-0.5 text-[11.5px] text-ink-400">{card.persona_id} · {card.masked_nick || 'anonymous'}</div>
         </div>
-        <button onClick={onClose} className="rounded-full border border-ink-200 px-2 py-0.5 text-[11px] text-ink-500 hover:border-blue-200 hover:text-blue-600">收起</button>
+        <button onClick={onClose} className="rounded-full border border-ink-200 px-2 py-0.5 text-[11px] text-ink-500 hover:border-blue-200 hover:text-blue-600">Collapse</button>
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {Object.entries(stance).slice(0, 6).map(([key, cell]) => {
@@ -80,7 +80,7 @@ function Detail({ card, onClose }) {
           )
         })}
       </div>
-      {card.grounding && <div className="mt-3 rounded-xl bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-500">证据：{card.grounding}</div>}
+      {card.grounding && <div className="mt-3 rounded-xl bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-500">Evidence: {card.grounding}</div>}
     </motion.div>
   )
 }
@@ -122,8 +122,8 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
       <div className="shrink-0 border-b border-ink-200 px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="text-[13px] font-800 text-ink-800">{cards.length} 位虚拟用户画像已就绪</div>
-            <div className="mt-0.5 text-[12px] text-ink-400">第三步生成画像集群，第四步同步点亮作答状态</div>
+            <div className="text-[13px] font-800 text-ink-800">{cards.length} respondent profiles ready</div>
+            <div className="mt-0.5 text-[12px] text-ink-400">Profiles appear after step three; answer states light up during step four.</div>
           </div>
           <div className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-700 text-blue-700">{Math.min(answeredCount, cards.length)} / {cards.length}</div>
         </div>
