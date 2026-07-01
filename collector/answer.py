@@ -49,6 +49,8 @@ CONTEXTUAL_SYS_SUFFIX = """
 match_level=contextual
 This user is part of the 200-person panel, but did not directly match this exact query.
 Use low-confidence inference from the user's real profile, historical wording, focus points, and decision stage.
+Always answer the user's query directly with a plausible concrete opinion in the user's voice.
+For contextual panel-fill users, do not say "没怎么关注", "无相关经验", "不太了解", or similar no-interest escape lines.
 Do not invent new life facts. The evidence field should summarize the real profile/history basis used for the inference.
 Prefer a concrete stance when the profile gives enough signal; use low confidence when the signal is weak.
 """
