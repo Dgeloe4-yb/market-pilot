@@ -279,7 +279,7 @@ export default function Research({ replay }) {
   const answeredCount = phase === 'done'
     ? (result?.all_voices?.length || result?.provenance?.answered || 0)
     : (progress?.done || 0)
-  const hasReport = phase === 'done' && !!result
+  const hasReport = phase === 'done' && !!result?.report
   const hasPersonas = personaCards.length > 0
   const activeRightView = resolveRightPaneView({ requestedView: rightView, hasReport, hasPersonas })
 
@@ -381,21 +381,23 @@ export default function Research({ replay }) {
             hasReport={hasReport}
           />
           <div className="min-h-0 flex-1">
-            <AnimatePresence mode="wait">
-              {activeRightView === 'report' && result ? (
-                <motion.div key="r" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full"><Result data={result} /></motion.div>
-              ) : activeRightView === 'personas' ? (
-                <motion.div key="p" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full">
-                  <PersonaCluster cards={personaCards} answeredCount={answeredCount} />
-                </motion.div>
-              ) : (
+            {hasReport && (
+              <div className={`h-full ${activeRightView === 'report' ? 'block' : 'hidden'}`}>
+                <Result data={result} />
+              </div>
+            )}
+            {hasPersonas && (
+              <div className={`h-full ${activeRightView === 'personas' ? 'block' : 'hidden'}`}>
+                <PersonaCluster cards={personaCards} answeredCount={answeredCount} />
+              </div>
+            )}
+            {activeRightView === 'empty' && (
                 <div key="e" className="flex h-full flex-col items-center justify-center rounded-3xl border-2 border-dashed border-ink-200 text-center">
                   <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-400"><IconSparkle className="text-[26px]" /></div>
                   <p className="mt-4 text-[14px] font-600 text-ink-600">{phase === 'reject' ? '已超出真实数据范围' : phase === 'chat' ? '等你的研究问题' : '真实洞察正在生成'}</p>
                   <p className="mt-1 text-[12.5px] text-ink-400">{phase === 'reject' ? '可换一个特斯拉 × 小红书相关的问题' : phase === 'chat' ? '问我特斯拉在小红书的真实反响' : '真实数据治理流水线执行中…'}</p>
                 </div>
-              )}
-            </AnimatePresence>
+            )}
           </div>
         </div>
       </div>
