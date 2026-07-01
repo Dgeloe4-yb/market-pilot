@@ -2,14 +2,6 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { normalizeCounts } from './segmentCounts.js'
 
-const ATT = {
-  正面: { bar: 'bg-blue-500', chip: 'bg-blue-50 text-blue-700' },
-  中性: { bar: 'bg-ink-300', chip: 'bg-ink-100 text-ink-600' },
-  负面: { bar: 'bg-ink-600', chip: 'bg-ink-200 text-ink-800' },
-  无相关经验: { bar: 'bg-ink-100', chip: 'bg-ink-50 text-ink-400' },
-}
-
-
 function Section({ id, title, children }) {
   return (
     <div id={id} className="mt-4 scroll-mt-2 rounded-2xl border border-ink-200 bg-surface p-4">
@@ -20,11 +12,9 @@ function Section({ id, title, children }) {
 }
 
 function Voice({ v }) {
-  const att = ATT[v.态度] || ATT.无相关经验
   return (
     <div className="rounded-2xl border border-ink-200 bg-surface p-3.5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className={`rounded-full px-2 py-0.5 text-[11px] font-700 ${att.chip}`}>{v.态度}</span>
         {v.is_practitioner && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-700 text-blue-700">从业者</span>}
         <b className="text-[13.5px] text-ink-800">{v.label}</b>
         <span className="font-mono text-[11.5px] text-ink-400">{v.masked_nick}</span>
@@ -137,7 +127,6 @@ export default function Result({ data }) {
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {rep.金句墙.map((q, i) => (
               <div key={i} className="rounded-xl border border-ink-100 bg-ink-50/50 p-3">
-                <span className={`rounded-full px-1.5 text-[10.5px] font-700 ${(ATT[q.att] || ATT.中性).chip}`}>{q.att}</span>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-ink-700">“{q.quote}”</p>
                 <div className="mt-1 text-[11px] text-ink-400">— {q.label}</div>
               </div>

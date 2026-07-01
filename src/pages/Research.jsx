@@ -9,7 +9,6 @@ import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.js
 // 本地经 Vite 代理转发到 :8001，线上经 nginx 转发到后端。不写死地址，两边都对。
 const API = ''
 const RANK = { start: 0, corpus: 1, denoise: 2, match: 3, answer: 4, aggregate: 5, done: 6 }
-const ATT_DOT = { 正面: 'bg-blue-500', 中性: 'bg-ink-300', 负面: 'bg-ink-600', 无相关经验: 'bg-ink-200' }
 const STEP_TITLES = ['真实语料检索', '去噪清洗', '命中相关用户', '真实作答 + 聚合']
 const STEP_DESC = [
   (p, r) => `从 27 篇真实特斯拉帖文、271 条评论中检索`,
@@ -140,8 +139,7 @@ function StepBody({ i, p, r }) {
             {all.slice(0, 10).map((v, k) => (
               <div key={k} className="rounded-lg bg-ink-50 px-2.5 py-1.5 text-[12px]">
                 <div className="flex items-center gap-2">
-                  <span className={`h-1.5 w-1.5 rounded-full ${ATT_DOT[v.态度] || 'bg-ink-200'}`} />
-                  <span className="font-600 text-ink-700">{v.label}</span><span className="text-ink-400">· {v.态度} · {v.置信}</span>
+                  <span className="font-600 text-ink-700">{v.label}</span><span className="text-ink-400">· {v.置信}</span>
                 </div>
                 {v.表态 && <div className="mt-0.5 text-ink-600">{v.表态}</div>}
                 {v.证据 && <div className="mt-0.5 text-[11px] text-ink-400">证据：{v.证据}</div>}
@@ -152,8 +150,7 @@ function StepBody({ i, p, r }) {
         ) : recent.length ? (
           <div className="mt-1.5 space-y-1">{recent.map((v, k) => (
             <div key={k} className="flex items-center gap-2 text-[12px] text-ink-500">
-              <span className={`h-1.5 w-1.5 rounded-full ${ATT_DOT[v.att] || 'bg-ink-200'}`} />
-              <span className="text-ink-600">{v.label}</span><span className="text-ink-400">· {v.att}</span>
+              <span className="text-ink-600">{v.label}</span>
               <IconCheck className="text-[11px] text-blue-400" />
             </div>
           ))}</div>
