@@ -120,7 +120,7 @@ def _call_ds(messages):
 
 
 _IDENTITY = ("user_id", "nickname", "gender", "ip", "account", "occupation",
-             "is_practitioner", "focus_points", "decision_stage", "richness", "match_level")
+             "is_practitioner", "focus_points", "decision_stage", "richness", "match_level", "persona_id")
 
 
 def answer_one(agent, query, call_fn=None):
