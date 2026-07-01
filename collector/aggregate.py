@@ -7,6 +7,7 @@
 """
 import os, json, urllib.request
 import mask
+import display_i18n
 
 HERE = os.path.dirname(__file__)
 DS_URL = "https://api.deepseek.com/chat/completions"
@@ -135,15 +136,17 @@ def mask_report(rep):
     if not isinstance(rep, dict):
         return rep
     def m(s):
-        return mask.mask_text(s) if isinstance(s, str) else s
+        if not isinstance(s, str):
+            return s
+        return display_i18n.user_facing_english(mask.mask_text(s), "Source-backed report finding available.")
     ca = rep.get("共识与争议") or {}
     mr = rep.get("机会与风险") or {}
     out = {
         "执行摘要": m(rep.get("执行摘要", "")),
         "关键发现": [m(s) for s in (rep.get("关键发现") or [])],
-        "维度深挖": [{**d, "解读": m(d.get("解读", "")), "代表原话": [m(q) for q in (d.get("代表原话") or [])]}
+        "维度深挖": [{**d, "维度": m(d.get("维度", "")), "解读": m(d.get("解读", "")), "代表原话": [m(q) for q in (d.get("代表原话") or [])]}
                      for d in (rep.get("维度深挖") or [])],
-        "分群解读": [{**g, "解读": m(g.get("解读", ""))} for g in (rep.get("分群解读") or [])],
+        "分群解读": [{**g, "群体": m(g.get("群体", "")), "解读": m(g.get("解读", ""))} for g in (rep.get("分群解读") or [])],
         "共识与争议": {"共识": m(ca.get("共识", "")), "争议": m(ca.get("争议", ""))},
         "机会与风险": {"机会": [m(s) for s in (mr.get("机会") or [])], "风险": [m(s) for s in (mr.get("风险") or [])]},
         "建议": [m(s) for s in (rep.get("建议") or [])],

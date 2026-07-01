@@ -14,7 +14,7 @@ def check(name, got, want):
 
 # ===== mask_nickname：身份最敏感 → 保留首字、其余●（比掩一半更狠）=====
 check("昵称·多字保留首字其余●", mask.mask_nickname("Haha同学在特斯拉"), "H" + "●"*9)
-check("昵称·品牌昵称同样首字+●", mask.mask_nickname("特斯拉洋子（包全国）"), "特" + "●"*9)
+check("昵称·中文昵称不露首字", mask.mask_nickname("特斯拉洋子（包全国）"), "u" + "●"*9)
 check("昵称·单字整体打码", mask.mask_nickname("猫"), "●")
 check("昵称·空串原样", mask.mask_nickname(""), "")
 
@@ -45,9 +45,9 @@ check("原话·N多万→XXX", mask.mask_text("我最后花了30多万"), "我�
 check("原话·规格数字不误杀", mask.mask_text("5.9秒破百，续航593公里"), "5.9秒破百，续航593公里")
 
 # ===== deident_label：用真实特质拼去标识描述符（用户面主身份）=====
-check("描述符·齐全", mask.deident_label("四川", "已购", True), "四川·已购·从业者")
-check("描述符·仅IP", mask.deident_label("北京", "", False), "北京")
-check("描述符·全空→匿名", mask.deident_label("NA", "", False), "匿名用户")
+check("描述符·齐全但不露IP", mask.deident_label("四川", "已购", True), "Owner · Practitioner")
+check("描述符·仅IP不展示", mask.deident_label("北京", "", False), "Respondent")
+check("描述符·全空→匿名", mask.deident_label("NA", "", False), "Respondent")
 
 # ===== mask_agent：组装用户面脱敏卡（维度全展 + 证据/原话掩 + 昵称掩 + 描述符）=====
 _rec = {
@@ -57,7 +57,7 @@ _rec = {
     "grounding": "月供2691，加我微信",
 }
 _out = mask.mask_agent(_rec)
-check("agent·主身份=去标识描述符", _out["label"], "四川·已购·从业者")
+check("agent·主身份=英文去标识描述符", _out["label"], "Owner · Practitioner")
 check("agent·昵称已掩", _out["masked_nick"], "H" + "●"*9)
 check("agent·维度值英文展示", _out["stance"]["Occupation"]["value"], "Tesla sales")
 check("agent·原话用户面英文摘要", _out["grounding"], "Source-backed signals: Tesla sales.")

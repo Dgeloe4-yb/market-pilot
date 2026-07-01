@@ -104,21 +104,20 @@ def mask_agent(agent):
 
 
 def deident_label(ip, decision_stage, is_practitioner):
-    """用真实特质拼一个去标识描述符当用户面主身份，如 '四川·已购·从业者'。"""
+    """User-facing identity label: no region/IP, English only."""
     parts = []
-    if ip and ip != "NA":
-        parts.append(ip)
     if decision_stage and decision_stage != "NA":
-        parts.append(decision_stage)
+        parts.append(display_i18n.translate_value(decision_stage))
     if is_practitioner:
-        parts.append("从业者")
-    return "·".join(parts) if parts else "匿名用户"
+        parts.append("Practitioner")
+    return " · ".join([p for p in parts if p and p != "NA"]) or "Respondent"
 
 
 def mask_nickname(nick):
-    """身份是最敏感字段 → 保留首字、其余全部打码（比掩一半更狠）。"""
+    """身份是最敏感字段 → 英文首字可保留；中文/非 ASCII 首字不外露。"""
     if not nick:
         return ""
     if len(nick) == 1:
         return MASK_CHAR
-    return nick[0] + MASK_CHAR * (len(nick) - 1)
+    head = nick[0] if nick[0].isascii() and nick[0].isalnum() else "u"
+    return head + MASK_CHAR * (len(nick) - 1)

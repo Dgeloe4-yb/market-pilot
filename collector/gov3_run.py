@@ -179,6 +179,8 @@ def persona_cards(panel, title_call=None, use_llm_titles=False):
 def _mask_one(a):
     """一条作答 → 脱敏声音卡。表态/证据再过一遍掩码（防 LLM 回显敏感串）。"""
     m = mask.mask_agent(a)
+    statement = mask.mask_text(a.get("表态", ""), a.get("nickname"))
+    evidence = mask.mask_text(a.get("证据", ""), a.get("nickname"))
     return {
         "persona_id": a.get("persona_id"),
         "avatar": _persona_avatar(a.get("persona_id")),
@@ -186,8 +188,8 @@ def _mask_one(a):
         "is_practitioner": m["is_practitioner"],
         "focus_points": m["focus_points"], "decision_stage": m["decision_stage"],
         "态度": a.get("态度"), "置信": a.get("置信"),
-        "表态": mask.mask_text(a.get("表态", ""), a.get("nickname")),
-        "证据": mask.mask_text(a.get("证据", ""), a.get("nickname")),
+        "表态": display_i18n.user_facing_english(statement, "Source-backed respondent view available."),
+        "证据": display_i18n.user_facing_english(evidence, "Source-backed evidence available."),
     }
 
 
