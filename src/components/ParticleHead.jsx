@@ -695,6 +695,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' })
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
       renderer.setClearColor(0x000000, 0)
+      renderer.domElement.style.display = 'block'
+      renderer.domElement.style.width = '100%'
+      renderer.domElement.style.height = '100%'
       host.appendChild(renderer.domElement)
 
       const field = buildHourglass(count, isMobile)
@@ -806,6 +809,8 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       const resize = () => {
         const rect = host.getBoundingClientRect()
         renderer.setSize(rect.width, rect.height, false)
+        renderer.domElement.style.width = '100%'
+        renderer.domElement.style.height = '100%'
         camera.aspect = rect.width / Math.max(rect.height, 1)
         camera.updateProjectionMatrix()
       }
