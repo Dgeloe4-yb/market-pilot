@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
+import { useAuth } from '../auth/AuthContext.jsx'
+import { saveResearchPrompt } from '../auth/researchIntent.js'
 import {
   IconArrowRight, IconPaperclip, IconUsers, IconMic, IconCommand,
 } from '../components/Icons.jsx'
@@ -53,6 +55,7 @@ const TOOLS = [
 
 export default function Home() {
   const navigate = useNavigate()
+  const { user, loading } = useAuth()
   const [value, setValue] = useState('')
   const [active, setActive] = useState(null)
 
@@ -65,7 +68,10 @@ export default function Home() {
   const start = () => {
     const q = value.trim()
     if (!q) { setHint('请先输入你想研究的问题'); return }   // 空输入不再回退写死示例自动跑
-    navigate('/research', { state: { prompt: q } })
+    if (loading) { setHint('正在确认登录状态，请稍候'); return }
+    saveResearchPrompt(q)
+    if (user) navigate('/research', { state: { prompt: q } })
+    else navigate('/login', { state: { from: { pathname: '/research', state: { prompt: q } } } })
   }
 
   return (
