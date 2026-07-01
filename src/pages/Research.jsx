@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import Logo from '../components/Logo.jsx'
 import Result from '../workbench/Result.jsx'
 import PersonaCluster from '../workbench/PersonaCluster.jsx'
+import { resolveRightPaneView } from '../workbench/rightPaneView.js'
 import { IconCheck, IconSparkle, IconChevronRight, IconChevronDown } from '../components/Icons.jsx'
 
 // 同源相对请求：调用 `${API}/api/run` → `/api/run`。
@@ -296,7 +297,7 @@ export default function Research({ replay }) {
     : (progress?.done || 0)
   const hasReport = phase === 'done' && !!result
   const hasPersonas = personaCards.length > 0
-  const resolvedRightView = hasReport ? rightView : (hasPersonas ? 'personas' : 'empty')
+  const activeRightView = resolveRightPaneView({ requestedView: rightView, hasReport, hasPersonas })
 
   return (
     <div className="flex h-screen flex-col bg-canvas">
@@ -390,16 +391,16 @@ export default function Research({ replay }) {
 
         <div className="hidden min-h-0 p-4 lg:flex lg:flex-col">
           <RightPaneSwitcher
-            value={resolvedRightView === 'empty' ? rightView : resolvedRightView}
+            value={activeRightView}
             onChange={setRightView}
             hasPersonas={hasPersonas}
             hasReport={hasReport}
           />
           <div className="min-h-0 flex-1">
             <AnimatePresence mode="wait">
-              {resolvedRightView === 'report' && result ? (
+              {activeRightView === 'report' && result ? (
                 <motion.div key="r" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full"><Result data={result} /></motion.div>
-              ) : resolvedRightView === 'personas' ? (
+              ) : activeRightView === 'personas' ? (
                 <motion.div key="p" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="h-full">
                   <PersonaCluster cards={personaCards} answeredCount={answeredCount} />
                 </motion.div>
