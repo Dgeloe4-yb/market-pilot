@@ -8,6 +8,7 @@
 
 import re
 import json
+import display_i18n
 
 MASK_CHAR = "●"
 RED = "XXX"
@@ -82,20 +83,20 @@ def mask_agent(agent):
     masked_stance = {}                         # 维度值保留，逐条证据掩码
     for k, cell in stance.items():
         masked_stance[k] = {
-            "值": cell.get("值"),
+            "值": display_i18n.translate_value(cell.get("值")),
             "置信度": cell.get("置信度", ""),
-            "证据": mask_text(cell.get("证据", ""), nick),
+            "证据": display_i18n.evidence_label(cell.get("证据", "")),
         }
 
     return {
         "label": deident_label(ip, decision, prac),   # 用户面主身份
         "masked_nick": mask_nickname(nick),            # 质感点缀
-        "role": agent.get("role", ""),
+        "role": display_i18n.translate_value(agent.get("role", "")),
         "ip": ip,
         "is_practitioner": prac,
         "richness": agent.get("richness", 0),
-        "focus_points": focus,                         # 维度·全展
-        "decision_stage": decision,                    # 维度·全展
+        "focus_points": display_i18n.translate_values(focus),  # 维度·全展
+        "decision_stage": display_i18n.translate_value(decision),  # 维度·全展
         "stance": masked_stance,                       # 维度值全展，证据已掩
         "grounding": mask_text(agent.get("grounding", ""), nick),   # 原话·掩码
     }

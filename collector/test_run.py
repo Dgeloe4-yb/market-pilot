@@ -30,13 +30,13 @@ check("pass·voices已脱敏(描述符+●昵称)",
       len(r["voices"]) >= 1 and "●" in r["voices"][0]["masked_nick"] and r["voices"][0]["label"])
 
 # ===== _prac_note 单元：有从业者才披露 =====
-check("prac·有从业者→披露", "1 个" in (run._prac_note([{"is_practitioner": 1}, {"is_practitioner": 0}]) or ""))
+check("prac·有从业者→披露", "1 sales or industry practitioner" in (run._prac_note([{"is_practitioner": 1}, {"is_practitioner": 0}]) or ""))
 check("prac·无从业者→None", run._prac_note([{"is_practitioner": 0}]) is None)
 
 # ===== 全量(假LLM瞬时)：答全205 → 含16从业者，必披露 =====
 rf = run.run_query("大家对特斯拉这款车的真实看法", answer_call=fake_a, summary_call=fake_s)
 check("full·answered=205", rf["provenance"]["answered"] == 205)
-check("full·从业者披露(全量含16)", rf["practitioner_note"] and "从业者" in rf["practitioner_note"])
+check("full·从业者披露(全量含16)", rf["practitioner_note"] and "sales or industry practitioner" in rf["practitioner_note"])
 
 # ===== _pick_voices：镜像态度分布 + 限从业者(修正偏正偏销售) =====
 from collections import Counter
