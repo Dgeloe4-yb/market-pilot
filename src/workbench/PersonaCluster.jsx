@@ -1,0 +1,117 @@
+import { useMemo, useState } from 'react'
+import { motion } from 'framer-motion'
+
+function getCardStatus(card, index, answeredCount) {
+  if (card?.answered) return '已作答'
+  if (index < answeredCount) return '已作答'
+  return '画像就绪'
+}
+
+function PersonaCard({ card, index, answeredCount, active, onSelect }) {
+  const status = getCardStatus(card, index, answeredCount)
+  const answered = status === '已作答'
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(card)}
+      className={`group flex min-h-[104px] w-full items-start gap-3 rounded-2xl border p-3 text-left transition ${
+        active
+          ? 'border-blue-300 bg-blue-50/70 shadow-[0_0_0_3px_rgba(94,106,210,0.18)]'
+          : answered
+            ? 'border-blue-200 bg-blue-50/35 hover:border-blue-300'
+            : 'border-ink-200 bg-surface hover:border-ink-300'
+      }`}
+    >
+      <div className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border border-ink-200 bg-ink-50">
+        <img src={card.avatar} alt="" className="h-10 w-10 object-contain opacity-90 invert" />
+        <span className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${answered ? 'bg-blue-500' : 'bg-ink-400'}`} />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-700 text-ink-800">{card.title}</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-400">
+              <span>{card.persona_id}</span>
+              {card.masked_nick && <span className="truncate font-mono">{card.masked_nick}</span>}
+            </div>
+          </div>
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-700 ${answered ? 'bg-blue-100 text-blue-700' : 'bg-ink-100 text-ink-500'}`}>{status}</span>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {(card.tags || []).slice(0, 5).map((tag, i) => (
+            <span key={`${tag}-${i}`} className="max-w-full truncate rounded-full border border-ink-200 bg-ink-50 px-2 py-0.5 text-[11px] text-ink-600">
+              {tag}
+            </span>
+          ))}
+        </div>
+      </div>
+    </button>
+  )
+}
+
+function Detail({ card, onClose }) {
+  if (!card) return null
+  const stance = card.stance || {}
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="rounded-2xl border border-blue-200 bg-blue-50/35 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="text-[13px] font-800 text-ink-800">{card.title}</div>
+          <div className="mt-0.5 text-[11.5px] text-ink-400">{card.persona_id} · {card.masked_nick || '匿名用户'}</div>
+        </div>
+        <button onClick={onClose} className="rounded-full border border-ink-200 px-2 py-0.5 text-[11px] text-ink-500 hover:border-blue-200 hover:text-blue-600">收起</button>
+      </div>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        {Object.entries(stance).slice(0, 6).map(([key, cell]) => {
+          const value = Array.isArray(cell?.值) ? cell.值.join('、') : cell?.值
+          if (!value || value === 'NA') return null
+          return (
+            <div key={key} className="rounded-xl border border-ink-200 bg-surface px-3 py-2">
+              <div className="text-[11px] text-ink-400">{key}</div>
+              <div className="mt-0.5 text-[12.5px] font-700 text-ink-700">{value}</div>
+            </div>
+          )
+        })}
+      </div>
+      {card.grounding && <div className="mt-3 rounded-xl bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-500">证据：{card.grounding}</div>}
+    </motion.div>
+  )
+}
+
+export default function PersonaCluster({ cards = [], answeredCount = 0, compact = false }) {
+  const [selectedId, setSelectedId] = useState(null)
+  const visible = useMemo(() => cards.slice(0, compact ? 12 : 200), [cards, compact])
+  const selected = visible.find((c) => c.persona_id === selectedId) || null
+
+  if (!cards.length) return null
+
+  return (
+    <div className="flex h-full min-h-0 flex-col rounded-3xl border border-ink-200 bg-canvas/40">
+      <div className="shrink-0 border-b border-ink-200 px-4 py-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[13px] font-800 text-ink-800">{cards.length} 位虚拟用户画像已就绪</div>
+            <div className="mt-0.5 text-[12px] text-ink-400">第三步生成画像集群，第四步同步点亮作答状态</div>
+          </div>
+          <div className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-700 text-blue-700">{Math.min(answeredCount, cards.length)} / {cards.length}</div>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <Detail card={selected} onClose={() => setSelectedId(null)} />
+        <div className={`grid gap-3 ${selected ? 'mt-3' : ''} xl:grid-cols-2 2xl:grid-cols-3`}>
+          {visible.map((card, i) => (
+            <PersonaCard
+              key={card.persona_id || i}
+              card={card}
+              index={i}
+              answeredCount={answeredCount}
+              active={card.persona_id === selectedId}
+              onSelect={(next) => setSelectedId((old) => old === next.persona_id ? null : next.persona_id)}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
