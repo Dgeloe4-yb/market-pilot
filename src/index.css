@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 
-/* 自托管 webfont —— Inter(拉丁/数字) + Noto Sans SC(中文,子集化),全部 font-display: swap(不空等) */
+/* Self-hosted webfont. Inter is the English launch face; CJK fonts remain as source-data fallback. */
 @font-face {
   font-family: 'Inter';
   font-style: normal;
@@ -29,7 +29,7 @@
   font-display: swap;
   src: url('/fonts/NotoSansSC-Bold.subset.woff2') format('woff2');
 }
-/* 思源宋体(Noto Serif SC) —— 仅用于中文大标题(font-display),正文/拉丁仍走 Inter/黑体 */
+/* CJK serif fallback retained for the archived Chinese build and raw source previews. */
 @font-face {
   font-family: 'Noto Serif SC';
   font-style: normal;
@@ -74,8 +74,8 @@
   --color-canvas: #0b0c0e;
   --color-surface: #16171a;
 
-  /* Apple 风字体栈:Inter(拉丁/数字) → Noto Sans SC(中文,webfont) → 系统回落 */
-  --font-display: 'Inter', 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
+  /* SF-Pro-like stack for the English launch. Inter is licensed and self-hosted. */
+  --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
   --font-sans: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'SFMono-Regular', 'SF Mono', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
 
@@ -99,6 +99,8 @@ body {
   background: var(--color-canvas);
   color: var(--color-ink-800);
   font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
 }
 
 /* 深色主题:浏览器自动填充不再爆白 */
