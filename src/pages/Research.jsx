@@ -61,7 +61,6 @@ function MatchedCard({ u }) {
   return (
     <div className="rounded-xl border border-ink-200 bg-ink-50/60 p-2.5">
       <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
-        <span className="font-700 text-ink-800">{u.label}</span>
         {u.is_practitioner && <span className="rounded-full bg-blue-100 px-1.5 text-[10.5px] font-700 text-blue-700">从业者</span>}
         <span className="text-ink-400">· {u.role}</span>
         <span className="font-mono text-[11px] text-ink-400">{u.masked_nick}</span>
@@ -139,7 +138,7 @@ function StepBody({ i, p, r }) {
             {all.slice(0, 10).map((v, k) => (
               <div key={k} className="rounded-lg bg-ink-50 px-2.5 py-1.5 text-[12px]">
                 <div className="flex items-center gap-2">
-                  <span className="font-600 text-ink-700">{v.label}</span><span className="text-ink-400">· {v.置信}</span>
+                  <span className="text-ink-400">{v.置信}</span>
                 </div>
                 {v.表态 && <div className="mt-0.5 text-ink-600">{v.表态}</div>}
                 {v.证据 && <div className="mt-0.5 text-[11px] text-ink-400">证据：{v.证据}</div>}
@@ -150,7 +149,7 @@ function StepBody({ i, p, r }) {
         ) : recent.length ? (
           <div className="mt-1.5 space-y-1">{recent.map((v, k) => (
             <div key={k} className="flex items-center gap-2 text-[12px] text-ink-500">
-              <span className="text-ink-600">{v.label}</span>
+              <span className="text-ink-600">用户已作答</span>
               <IconCheck className="text-[11px] text-blue-400" />
             </div>
           ))}</div>

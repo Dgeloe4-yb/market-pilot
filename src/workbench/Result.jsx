@@ -16,7 +16,6 @@ function Voice({ v }) {
     <div className="rounded-2xl border border-ink-200 bg-surface p-3.5">
       <div className="flex flex-wrap items-center gap-2">
         {v.is_practitioner && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-700 text-blue-700">从业者</span>}
-        <b className="text-[13.5px] text-ink-800">{v.label}</b>
         <span className="font-mono text-[11.5px] text-ink-400">{v.masked_nick}</span>
         <span className="text-[11.5px] text-ink-400">· {v.置信}</span>
       </div>
@@ -128,7 +127,6 @@ export default function Result({ data }) {
             {rep.金句墙.map((q, i) => (
               <div key={i} className="rounded-xl border border-ink-100 bg-ink-50/50 p-3">
                 <p className="mt-1.5 text-[13px] leading-relaxed text-ink-700">“{q.quote}”</p>
-                <div className="mt-1 text-[11px] text-ink-400">— {q.label}</div>
               </div>
             ))}
           </div>
