@@ -84,14 +84,16 @@ function Eyebrow({ children }) {
 
 function EvidenceHero() {
   return (
-    <section id="t-stance" className="relative mx-auto max-w-7xl px-5 pb-16 pt-20 sm:px-8 sm:pt-24">
-      <div className="mx-auto flex min-h-[760px] max-w-5xl flex-col items-center text-center">
-        <Eyebrow>01 · Evidence ledger</Eyebrow>
-        <h1 className="mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
+    <section id="t-stance" className="relative mx-auto max-w-7xl overflow-visible px-5 pb-10 pt-0 sm:px-8">
+      <div className="relative mx-auto min-h-[760px] max-w-6xl sm:min-h-[calc(100vh-64px)]">
+        <div className="relative z-20 mx-auto pt-3 text-center sm:pt-4">
+          <Eyebrow>01 · Evidence ledger</Eyebrow>
+          <h1 className="mx-auto mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
           每一个Agent，都源自的人。
-        </h1>
+          </h1>
+        </div>
 
-        <div className="mt-[-10px] w-full max-w-[900px]">
+        <div className="absolute left-1/2 top-[54%] z-10 w-[min(112vw,760px)] -translate-x-1/2 -translate-y-1/2 sm:top-[calc(50vh-65px)] sm:w-[min(94vw,980px)]">
           <ParticleHead />
         </div>
       </div>
