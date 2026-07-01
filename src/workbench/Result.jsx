@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
+import { normalizeCounts } from './segmentCounts.js'
 
 const ATT = {
   正面: { bar: 'bg-blue-500', chip: 'bg-blue-50 text-blue-700' },
@@ -47,6 +48,7 @@ export default function Result({ data }) {
   const voices = data.voices || []
   const all = data.all_voices || []
   const rep = data.report || {}
+  const segments = normalizeCounts(rep.分群解读 || [], 200)
   const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
   return (
@@ -97,11 +99,11 @@ export default function Result({ data }) {
       )}
 
       {/* 分群解读 */}
-      {rep.分群解读?.length > 0 && (
+      {segments.length > 0 && (
         <Section id="s-seg" title="分群解读（按决策阶段）">
           <div className="space-y-2">
-            {rep.分群解读.map((g, i) => (
-              <div key={i} className="flex gap-3 text-[13px]"><span className="shrink-0 rounded-full bg-blue-50 px-2.5 py-0.5 font-700 text-blue-700">{g.群体}{g.n != null && <span className="font-500"> · {g.n}人</span>}</span><span className="leading-relaxed text-ink-600">{g.解读}</span></div>
+            {segments.map((g, i) => (
+              <div key={i} className="flex gap-3 text-[13px]"><span className="shrink-0 rounded-full bg-blue-50 px-2.5 py-0.5 font-700 text-blue-700">{g.群体}{g.displayN != null && <span className="font-500"> · {g.displayN}人</span>}</span><span className="leading-relaxed text-ink-600">{g.解读}</span></div>
             ))}
           </div>
         </Section>
