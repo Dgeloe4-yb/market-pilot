@@ -5,9 +5,6 @@ import {
 } from '../components/Icons.jsx'
 import { SCENARIO_CATEGORIES } from './data.js'
 
-/* 02 · Brief Film Strip —— 纵向滚动驱动横向胶片。
-   桌面端是一条研究 brief 胶片带，移动端退化为普通纵向列表，避免任何内容重叠。 */
-
 const ICONS = {
   sparkle: IconSparkle, coin: IconCoin, users: IconUsers, bolt: IconBolt,
   compass: IconCompass, chart: IconChart, doc: IconDoc,
@@ -146,9 +143,9 @@ export default function ScenarioCatalog() {
   return (
     <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 pb-20 pt-8 sm:px-8">
       <Reveal className="mx-auto max-w-2xl text-center">
-        <div className="font-mono text-[12px] font-600 tracking-[0.28em] text-blue-400">7+ 大场景类</div>
+        <div className="font-mono text-[12px] font-600 uppercase tracking-[0.28em] text-blue-400">7+ research motions</div>
         <h2 className="mt-3 font-display text-[30px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[38px]">
-          你可以调研什么
+          What can Market Pilot answer?
         </h2>
       </Reveal>
 

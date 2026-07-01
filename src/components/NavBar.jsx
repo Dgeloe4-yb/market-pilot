@@ -5,8 +5,8 @@ import { useAuth } from '../auth/AuthContext.jsx'
 import UserMenu from './UserMenu.jsx'
 
 const NAV = [
-  { to: '/tech', label: '技术原理' },
-  { to: '/solutions', label: '适用场景' },
+  { to: '/tech', label: 'How it works' },
+  { to: '/solutions', label: 'Use cases' },
 ]
 
 export default function NavBar() {
@@ -39,7 +39,7 @@ export default function NavBar() {
               to="/login"
               className="hidden items-center gap-1 rounded-full px-3.5 py-2 text-[14px] font-600 text-ink-700 transition-colors hover:text-ink-900 sm:inline-flex"
             >
-              <span aria-hidden>→]</span> 登录
+              <span aria-hidden>→]</span> Sign in
             </Link>
           )}
           {!loading && user && <UserMenu />}

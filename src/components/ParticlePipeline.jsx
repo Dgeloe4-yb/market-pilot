@@ -5,11 +5,11 @@ import { useEffect, useRef } from 'react'
    克制:靛蓝单色 + 少量琥珀(用 AI 的节点),深色底。 */
 
 const NODES = [
-  { fx: 0.06, label: '采集', ai: false },
-  { fx: 0.28, label: '去噪', ai: false },
-  { fx: 0.5, label: '真实的人', ai: true },
-  { fx: 0.72, label: '作答', ai: true },
-  { fx: 0.94, label: '成稿', ai: true },
+  { fx: 0.06, label: 'Collect', ai: false },
+  { fx: 0.28, label: 'Clean', ai: false },
+  { fx: 0.5, label: 'People', ai: true },
+  { fx: 0.72, label: 'Answer', ai: true },
+  { fx: 0.94, label: 'Report', ai: true },
 ]
 
 const INDIGO = '122,130,230'
