@@ -166,6 +166,20 @@ def has_cjk(text):
     return bool(re.search(r"[\u3400-\u9fff]", str(text or "")))
 
 
+def user_facing_english(text, fallback="Source-backed evidence available."):
+    """Return English-only display text for user-facing surfaces.
+
+    Prompts ask the LLM for English, but source evidence is Chinese. This is a
+    final guardrail so accidental source-language echoes never reach the UI.
+    """
+    if text is None:
+        return ""
+    value = str(text).strip()
+    if not value:
+        return ""
+    return fallback if has_cjk(value) else value
+
+
 def translate_value(value):
     if isinstance(value, list):
         return [translate_value(v) for v in value]

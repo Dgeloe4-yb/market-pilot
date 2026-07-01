@@ -55,5 +55,16 @@ check("voices·中性有代表(≥1)", cc["中性"] >= 1)
 check("voices·不含无相关经验", cc["无相关经验"] == 0)
 check("voices·正面占比最高(镜像分布)", cc["正面"] >= cc["负面"])
 
+# ===== 用户面英文兜底：LLM 若回显中文证据/昵称，最终展示层不能漏中文 =====
+masked = run._mask_one({
+    "persona_id": "P999", "nickname": "嗯嗯用户", "ip": "上海", "decision_stage": "已购",
+    "is_practitioner": 0, "focus_points": ["价格"], "richness": 1,
+    "stance_signals": {}, "态度": "中性", "置信": "low",
+    "表态": "I care most about running cost.",
+    "证据": "正文提到FSD需要额外付费且只能用残血版",
+})
+check("english·昵称不露中文首字", not run.display_i18n.has_cjk(masked["masked_nick"]))
+check("english·证据不露中文", masked["证据"] and not run.display_i18n.has_cjk(masked["证据"]))
+
 print(f"\n{sum(_res)}/{len(_res)} passed")
 sys.exit(0 if all(_res) else 1)
