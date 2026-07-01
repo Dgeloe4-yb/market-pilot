@@ -1,13 +1,15 @@
 import { useState } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate, Link, useLocation } from 'react-router-dom'
 import { IconArrowRight } from '../components/Icons.jsx'
 import { useAuth } from '../auth/AuthContext.jsx'
 import { authApi } from '../auth/api.js'
+import { redirectAfterAuth } from '../auth/researchIntent.js'
 import CodeInput from '../components/CodeInput.jsx'
 import AuthShell from '../components/AuthShell.jsx'
 
 export default function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { login, refresh } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -22,7 +24,7 @@ export default function Login() {
     try {
       const r = await login(email, password)
       if (r.needCode) { setStage('code'); return }   // 未激活:就地输码激活
-      navigate('/')
+      redirectAfterAuth(navigate, location.state)
     } catch (e2) {
       setErr(e2.message)
     } finally { setBusy(false) }
@@ -34,19 +36,19 @@ export default function Login() {
     try {
       await authApi.verifyCode(email, code)   // 激活并登录
       await refresh()
-      navigate('/')
+      redirectAfterAuth(navigate, location.state)
     } catch (e2) { setErr(e2.message) } finally { setBusy(false) }
   }
 
   return (
     <AuthShell
       title="登录"
-      footer={<>还没有账号? <Link to="/register" className="font-600 text-blue-600 hover:underline">注册</Link></>}
+      footer={<>还没有账号? <Link to="/register" state={location.state} className="font-600 text-blue-600 hover:underline">注册</Link></>}
     >
       {err && (
         <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-600">
           {/* "该邮箱未注册" 文案来自后端 auth.py login 的 detail */}
-          {err}{err === '该邮箱未注册' && <> · <Link to="/register" className="font-600 underline">去注册</Link></>}
+          {err}{err === '该邮箱未注册' && <> · <Link to="/register" state={location.state} className="font-600 underline">去注册</Link></>}
         </p>
       )}
 

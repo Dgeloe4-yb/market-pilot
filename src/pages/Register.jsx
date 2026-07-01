@@ -1,12 +1,14 @@
 import { useState } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate, Link, useLocation } from 'react-router-dom'
 import { authApi } from '../auth/api.js'
 import { useAuth } from '../auth/AuthContext.jsx'
+import { redirectAfterAuth } from '../auth/researchIntent.js'
 import CodeInput from '../components/CodeInput.jsx'
 import AuthShell from '../components/AuthShell.jsx'
 
 export default function Register() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { refresh } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -28,14 +30,14 @@ export default function Register() {
     try {
       await authApi.verifyCode(email, code)   // 激活并登录
       await refresh()
-      navigate('/')
+      redirectAfterAuth(navigate, location.state)
     } catch (e2) { setErr(e2.message) } finally { setBusy(false) }
   }
 
   return (
     <AuthShell
       title="注册"
-      footer={<>已有账号? <Link to="/login" className="font-600 text-blue-600 hover:underline">登录</Link></>}
+      footer={<>已有账号? <Link to="/login" state={location.state} className="font-600 text-blue-600 hover:underline">登录</Link></>}
     >
       {err && <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-600">{err}</p>}
 
