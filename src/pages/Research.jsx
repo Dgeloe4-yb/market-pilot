@@ -5,7 +5,7 @@ import Logo from '../components/Logo.jsx'
 import Result from '../workbench/Result.jsx'
 import PersonaCluster from '../workbench/PersonaCluster.jsx'
 import { resolveRightPaneView } from '../workbench/rightPaneView.js'
-import { IconCheck, IconSparkle, IconChevronRight, IconChevronDown } from '../components/Icons.jsx'
+import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
 
 // 同源相对请求：调用 `${API}/api/run` → `/api/run`。
 // 本地经 Vite 代理转发到 :8001，线上经 nginx 转发到后端。不写死地址，两边都对。
@@ -193,42 +193,26 @@ function CompactReport({ rep }) {
 }
 
 function RightPaneSwitcher({ value, onChange, hasPersonas, hasReport }) {
-  const [open, setOpen] = useState(false)
   if (!hasPersonas && !hasReport) return null
-  const current = value === 'personas' ? '受访者' : '最终报告页'
-  const itemClass = 'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[12.5px] transition'
+  const itemClass = 'rounded-full px-3 py-1.5 text-[12.5px] font-700 transition'
   return (
-    <div className="relative z-20 mb-3 flex justify-start">
+    <div className="z-20 mb-3 inline-flex w-fit rounded-full border border-ink-200 bg-surface p-1 shadow-[0_10px_24px_-18px_rgba(0,0,0,0.9)]">
       <button
         type="button"
-        onClick={() => setOpen((next) => !next)}
-        className="inline-flex items-center gap-2 rounded-full border border-ink-200 bg-surface px-3 py-1.5 text-[12.5px] font-700 text-ink-700 shadow-[0_10px_24px_-18px_rgba(0,0,0,0.9)] hover:border-blue-200 hover:text-blue-600"
+        disabled={!hasPersonas}
+        onClick={() => hasPersonas && onChange('personas')}
+        className={`${itemClass} ${value === 'personas' ? 'bg-blue-50 text-blue-700' : 'text-ink-500 hover:text-ink-800'} disabled:cursor-not-allowed disabled:opacity-40`}
       >
-        {current}
-        <IconChevronDown className={`text-[13px] transition-transform ${open ? 'rotate-180' : ''}`} />
+        受访者
       </button>
-      {open && (
-        <div className="absolute left-0 top-9 w-44 rounded-2xl border border-ink-200 bg-surface p-1.5 shadow-[0_18px_48px_-22px_rgba(0,0,0,0.95)]">
-          <button
-            type="button"
-            disabled={!hasPersonas}
-            onClick={() => { if (hasPersonas) { onChange('personas'); setOpen(false) } }}
-            className={`${itemClass} ${value === 'personas' ? 'bg-blue-50 text-blue-700' : 'text-ink-600 hover:bg-ink-50'} disabled:cursor-not-allowed disabled:opacity-40`}
-          >
-            受访者
-            {hasPersonas && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
-          </button>
-          <button
-            type="button"
-            disabled={!hasReport}
-            onClick={() => { if (hasReport) { onChange('report'); setOpen(false) } }}
-            className={`${itemClass} ${value === 'report' ? 'bg-blue-50 text-blue-700' : 'text-ink-600 hover:bg-ink-50'} disabled:cursor-not-allowed disabled:opacity-40`}
-          >
-            最终报告页
-            {hasReport && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
-          </button>
-        </div>
-      )}
+      <button
+        type="button"
+        disabled={!hasReport}
+        onClick={() => hasReport && onChange('report')}
+        className={`${itemClass} ${value === 'report' ? 'bg-blue-50 text-blue-700' : 'text-ink-500 hover:text-ink-800'} disabled:cursor-not-allowed disabled:opacity-40`}
+      >
+        最终报告页
+      </button>
     </div>
   )
 }
