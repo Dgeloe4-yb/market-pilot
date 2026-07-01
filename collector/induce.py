@@ -63,12 +63,52 @@ def _parse(content):
 
 _IDX_RE = re.compile(r"(?:如)?\s*[（(]?\s*[iI]\d+\s*[，,、:：]?")
 
+_FALLBACK_TOPICS = [
+    ("价格与补贴", ["价格", "补贴", "降价", "成本", "背刺", "落地", "便宜", "贵", "保值", "二手"]),
+    ("车型与配置", ["model 3", "model y", "车型", "配置", "版本", "芯片", "单踏板", "内饰", "选3", "选y"]),
+    ("FSD/智能驾驶", ["fsd", "智驾", "自动驾驶", "辅助驾驶", "操控"]),
+    ("空间与实用性", ["空间", "防晒", "充电", "续航", "实用", "家充", "超充", "网络"]),
+    ("外观与审美", ["外观", "颜值", "好看", "颜色", "内饰"]),
+    ("安全与品牌信任", ["安全", "事故", "品牌", "信任", "口碑"]),
+]
+
 
 def _clean_uncovered(text):
     """剥除 LLM 偶尔漏进'未覆盖'文字里的内部编号（如 i54），避免出现在用户面。"""
     if not text:
         return text or ""
     return re.sub(r"\s{2,}", " ", _IDX_RE.sub("", text)).strip()
+
+
+def _count_attitudes(items):
+    att = {"正": 0, "中": 0, "负": 0}
+    for a in items:
+        s = a.get("态度")
+        if s == "正面":
+            att["正"] += 1
+        elif s == "负面":
+            att["负"] += 1
+        elif s == "中性":
+            att["中"] += 1
+    return att
+
+
+def _fallback_aspects(query, voiced):
+    """LLM 归纳失败时，从真实表态文本中抽取稳定、保守的关注点。"""
+    buckets = []
+    for name, kws in _FALLBACK_TOPICS:
+        idx = set()
+        for i, answer in enumerate(voiced):
+            text = f'{query} {answer.get("表态", "")}'.lower()
+            if any(kw.lower() in text for kw in kws):
+                idx.add(i)
+        if idx:
+            items = [voiced[i] for i in idx]
+            buckets.append({"name": name, "n": len(items), **_count_attitudes(items)})
+    if not buckets:
+        buckets.append({"name": "综合关注", "n": len(voiced), **_count_attitudes(voiced)})
+    buckets.sort(key=lambda x: -x["n"])
+    return buckets[:8]
 
 
 def induce_aspects(query, answers, call_fn=None):
@@ -79,7 +119,7 @@ def induce_aspects(query, answers, call_fn=None):
         return {"aspects": [], "uncovered": "样本中几乎无人就该问题给出实质看法"}
     parsed = _parse((call_fn or _call_ds)(build_messages(query, voiced)))
     if not parsed:
-        return {"aspects": [], "uncovered": "未能归纳出明确的子主题"}
+        return {"aspects": _fallback_aspects(query, voiced), "uncovered": ""}
     labels = parsed.get("维度") or []
     buckets = [{"name": lb, "idx": set()} for lb in labels]
     for entry in (parsed.get("归类") or []):
@@ -94,12 +134,8 @@ def induce_aspects(query, answers, call_fn=None):
         items = [voiced[i] for i in b["idx"]]
         if not items:
             continue
-        att = {"正": 0, "中": 0, "负": 0}
-        for a in items:
-            s = a.get("态度")
-            if s == "正面": att["正"] += 1
-            elif s == "负面": att["负"] += 1
-            elif s == "中性": att["中"] += 1
-        aspects.append({"name": b["name"], "n": len(items), **att})
+        aspects.append({"name": b["name"], "n": len(items), **_count_attitudes(items)})
     aspects.sort(key=lambda x: -x["n"])
+    if not aspects:
+        aspects = _fallback_aspects(query, voiced)
     return {"aspects": aspects, "uncovered": _clean_uncovered(parsed.get("未覆盖") or "")}

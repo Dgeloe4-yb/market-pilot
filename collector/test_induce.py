@@ -48,10 +48,10 @@ check("稀疏退化·aspects空", deg["aspects"], [])
 check("稀疏退化·有uncovered", bool(deg["uncovered"]), True)
 check("稀疏退化·未调用LLM", called["n"], 0)
 
-# 边界2：坏 JSON → 兜底不崩、aspects 空
+# 边界2：坏 JSON → 兜底不崩、从表态文本抽取非空维度
 bad = induce.induce_aspects("颜色看法", ANS, call_fn=lambda m: "not a json")
-check("坏JSON·aspects空", bad["aspects"], [])
-check("坏JSON·有uncovered", bool(bad["uncovered"]), True)
+check("坏JSON·aspects非空", bool(bad["aspects"]), True)
+check("坏JSON·uncovered空", bad["uncovered"], "")
 
 # 去重：LLM 返回重复编号（同一条被归到同一维度两次）→ n 只算一次
 DUP = json.dumps({
