@@ -5,11 +5,11 @@ import { useEffect, useState } from 'react'
    纯滚动监听(无 framer / 无 pin),不动任何内容。lg 以下隐藏。 */
 
 const HOME_CHAPTERS = [
-  { id: 'ch-hero', name: '对话即洞察' },
-  { id: 'ch-sources', name: '数据来源' },
-  { id: 'ch-pipeline', name: '真实流水线' },
-  { id: 'ch-diff', name: '编 vs 找' },
-  { id: 'ch-stats', name: '量变到质变' },
+  { id: 'ch-hero', name: 'Conversational insight' },
+  { id: 'ch-sources', name: 'Data sources' },
+  { id: 'ch-pipeline', name: 'Real pipeline' },
+  { id: 'ch-diff', name: 'Invented vs found' },
+  { id: 'ch-stats', name: 'Pattern scale' },
 ]
 
 export default function ScrollRails({ chapters = HOME_CHAPTERS }) {

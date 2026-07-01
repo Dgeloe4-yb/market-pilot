@@ -3,10 +3,6 @@ import BlurText from '../components/BlurText.jsx'
 import ShinyText from '../components/ShinyText.jsx'
 import { GALLERY_IMAGES, INDUSTRIES } from './data.js'
 
-/* 招牌区 —— 编辑式开场 + Three.js 弯曲胶片廊。
-   参考视频里的核心机制：图片切成 segments 生成弧面 BufferGeometry，再编组成一条旋转 spiral。
-   图片素材只走 GALLERY_IMAGES，后续替换照片不需要动渲染逻辑。 */
-
 const CONFIG = {
   count: 34,
   imageWidth: 1.28,
@@ -289,16 +285,15 @@ export default function HeroGallery() {
       <div className="pointer-events-none absolute left-1/2 top-20 -z-0 h-[260px] w-[620px] max-w-[92vw] -translate-x-1/2 rounded-full bg-blue-500/15 blur-[130px]" />
 
       <ShinyText
-        text="USE CASES · 适用场景"
+        text="USE CASES"
         speed={7}
         className="font-mono text-[12px] font-600 tracking-[0.34em]"
       />
       <h1 className="mx-auto mt-5 font-display text-[44px] font-800 leading-[1.06] tracking-tight text-ink-900 sm:text-[64px]">
-        <BlurText text="先问真实的人" stagger={0.09} startDelay={0.1} />
+        <BlurText text="Ask real audiences first." stagger={0.09} startDelay={0.1} />
       </h1>
       <p className="mx-auto mt-6 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-        <span className="text-ink-300">14+ 个行业、7+ 类研究目的</span>，
-        每一群真实人群，都能成为你的仿真受众。
+        Turn public social voices into grounded respondent panels across <span className="text-ink-300">14+ industries and 7+ research motions</span>.
       </p>
 
       <div className="sol-gallery-shell mx-auto mt-10">
