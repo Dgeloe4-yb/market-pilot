@@ -194,7 +194,7 @@ function CompactReport({ rep }) {
 function RightPaneSwitcher({ value, onChange, hasPersonas, hasReport }) {
   const [open, setOpen] = useState(false)
   if (!hasPersonas && !hasReport) return null
-  const current = value === 'personas' ? '人设卡片集群' : '最终报告页'
+  const current = value === 'personas' ? '受访者' : '最终报告页'
   const itemClass = 'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[12.5px] transition'
   return (
     <div className="relative z-20 mb-3 flex justify-start">
@@ -214,7 +214,7 @@ function RightPaneSwitcher({ value, onChange, hasPersonas, hasReport }) {
             onClick={() => { if (hasPersonas) { onChange('personas'); setOpen(false) } }}
             className={`${itemClass} ${value === 'personas' ? 'bg-blue-50 text-blue-700' : 'text-ink-600 hover:bg-ink-50'} disabled:cursor-not-allowed disabled:opacity-40`}
           >
-            人设卡片集群
+            受访者
             {hasPersonas && <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />}
           </button>
           <button
