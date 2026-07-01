@@ -23,17 +23,17 @@ check("tally·无相关经验1", t["无相关经验"] == 1)
 
 # ===== honesty_note：诚实空结论（确定性）=====
 check("honesty·none→明说没人谈过",
-      agg.honesty_note("none", 0, 205, 0) == "样本中没有人谈到过这个具体问题")
+      agg.honesty_note("none", 0, 205, 0) == "No one in the sample discussed this specific question.")
 check("honesty·多数无经验→如实说",
-      "多数" in (agg.honesty_note("full", 100, 205, 80) or ""))
+      "Most respondents" in (agg.honesty_note("full", 100, 205, 80) or ""))
 check("honesty·覆盖好→无需提示", agg.honesty_note("full", 100, 205, 10) is None)
 
 # ===== build_summary_prompt：综述 prompt（确定性，约束只基于聚合）=====
 msgs = agg.build_summary_prompt("大家对特斯拉的看法", t, ANSWERS[:2], {"关注点": [("价格", 76)]})
 check("summary·含query", "特斯拉" in msgs[1]["content"])
-check("summary·把倾向数字喂进去", "正面" in msgs[1]["content"])
+check("summary·把倾向数字喂进去", "positive" in msgs[1]["content"])
 check("summary·约束只基于给定材料(不编)",
-      ("只" in msgs[0]["content"]) and ("不" in msgs[0]["content"]))
+      ("Only use" in msgs[0]["content"]) and ("Do not introduce" in msgs[0]["content"]))
 
 # ===== aggregate：注入假综述，验证装配 =====
 out = agg.aggregate("q", ANSWERS, {"关注点": [("价格", 76)]}, {"coverage": "full", "n_relevant": 100, "n_total": 205},
@@ -46,7 +46,7 @@ rmsgs = agg.build_report_prompt("大家对特斯拉的看法", t,
                                 {"关注点": [("价格", 76)], "决策阶段": [("已购", 53)]}, ANSWERS[:2])
 check("report·prompt含query", "特斯拉" in rmsgs[1]["content"])
 check("report·prompt约束(只基于+JSON+不编)",
-      ("只" in rmsgs[0]["content"]) and ("JSON" in rmsgs[0]["content"]) and ("不" in rmsgs[0]["content"]))
+      ("using only" in rmsgs[0]["content"]) and ("JSON" in rmsgs[0]["content"]) and ("Do not invent" in rmsgs[0]["content"]))
 _FR = ('{"执行摘要":"价格是核心","维度深挖":[{"维度":"价格","解读":"贵","正负":{"正":2,"负":1,"中":0},"代表原话":["太贵"]}],'
        '"分群解读":[{"群体":"已购","n":3,"解读":"满意"}],"共识与争议":{"共识":"省","争议":"贵"},"局限":"样本小","建议":["降价"]}')
 out = agg.generate_report("q", ANSWERS, {"关注点": [("价格", 76)], "决策阶段": []},

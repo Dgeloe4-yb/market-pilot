@@ -26,9 +26,9 @@ def tally_sentiment(answers):
 def honesty_note(coverage, n_relevant, n_total, n_no_exp):
     """诚实空结论。覆盖不足/多数无经验 → 返回提示语；否则 None。"""
     if coverage == "none":
-        return "样本中没有人谈到过这个具体问题"
+        return "No one in the sample discussed this specific question."
     if n_relevant and n_no_exp > n_relevant / 2:
-        return "样本中多数人对此无相关经验，以下结论基于少数有相关经验者"
+        return "Most respondents had no direct experience with this topic, so the conclusion is based on the smaller group with relevant evidence."
     return None
 
 
@@ -37,15 +37,15 @@ def build_summary_prompt(query, tally, sample_answers, dims):
     lines = []
     for a in voiced[:30]:
         if a.get("表态"):
-            lines.append(f'- [{a.get("态度","")}] {a["表态"]}（据：{a.get("证据","")}）')
-    dim_txt = "；".join(f"{k}：" + "、".join(f"{n}({c})" for n, c in v[:6]) for k, v in (dims or {}).items())
-    sys_p = ("你是严谨的市场研究分析师。【只能】基于下面提供的统计分布与真实表态做综述，"
-             "绝不引入材料里没有的事实或数字，绝不编造。多数人无经验时要如实指出。"
-             "输出一段 120 字以内、克制、不堆形容词的中文综述。")
-    user_p = (f"问题：{query}\n\n"
-              f"倾向分布：正面{tally['正面']} / 负面{tally['负面']} / 中性{tally['中性']} / 无相关经验{tally['无相关经验']}\n"
-              f"维度分布：{dim_txt}\n\n"
-              f"代表性真实表态（节选）：\n" + "\n".join(lines))
+            lines.append(f'- [{a.get("态度","")}] {a["表态"]} (evidence: {a.get("证据","")})')
+    dim_txt = "; ".join(f"{k}: " + ", ".join(f"{n}({c})" for n, c in v[:6]) for k, v in (dims or {}).items())
+    sys_p = ("You are a rigorous market research analyst. Only use the statistics and respondent statements provided below. "
+             "Do not introduce unsupported facts, numbers, or claims. If many respondents lack direct experience, say so. "
+             "Write one restrained English summary under 90 words.")
+    user_p = (f"Question: {query}\n\n"
+              f"Attitude distribution: positive {tally['正面']} / negative {tally['负面']} / neutral {tally['中性']} / no relevant experience {tally['无相关经验']}\n"
+              f"Dimension distribution: {dim_txt}\n\n"
+              f"Representative respondent statements:\n" + "\n".join(lines))
     return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
 
 
@@ -76,24 +76,23 @@ REPORT_THINK = False
 
 def build_report_prompt(query, tally, dims, sample_answers):
     voiced = [a for a in sample_answers if a.get("态度") != "无相关经验"]
-    lines = [f'- [{a.get("态度","")}] {a["表态"]}（据：{a.get("证据","")}）' for a in voiced[:24] if a.get("表态")]
-    dim_txt = "；".join(f"{k}：" + "、".join(f"{n}({c})" for n, c in v[:8]) for k, v in (dims or {}).items())
-    sys_p = ("你是严谨的市场研究分析师。【只能】基于下面提供的统计分布与真实表态，写一份结构化研究报告，"
-             "绝不引入材料里没有的事实或数字、绝不编造。多数人无经验或数据不足时要如实指出；"
-             "「建议」「争议」必须由数据支撑，不足就写「数据不足」。\n"
-             "报告要尽量充实：维度深挖尽量覆盖所有出现的关注点、解读写 2-3 句、每维度给最多 4 条代表原话。\n"
-             "严格输出 JSON（不要 markdown 代码块），schema：\n"
-             '{"执行摘要":"2-3 句核心结论",'
-             '"关键发现":["3-5 条最重要的发现，每条一句"],'
-             '"维度深挖":[{"维度":"","解读":"该维度大家怎么看(2-3句)","正负":{"正":0,"负":0,"中":0},"代表原话":["","","",""]}],'
-             '"分群解读":[{"群体":"已购/观望/准买纠结/劝退他人等","n":0,"解读":""}],'
-             '"共识与争议":{"共识":"","争议":""},'
-             '"机会与风险":{"机会":["商业机会"],"风险":["潜在风险或负面舆情点"]},'
-             '"建议":["可落地的营销或产品启示"],'
-             '"局限":"样本量/覆盖度/从业者偏差等诚实边界"}')
-    user_p = (f"问题：{query}\n\n"
-              f"倾向分布：正面{tally['正面']} / 负面{tally['负面']} / 中性{tally['中性']} / 无相关经验{tally['无相关经验']}\n"
-              f"维度分布：{dim_txt}\n\n代表性真实表态（节选）：\n" + "\n".join(lines))
+    lines = [f'- [{a.get("态度","")}] {a["表态"]} (evidence: {a.get("证据","")})' for a in voiced[:24] if a.get("表态")]
+    dim_txt = "; ".join(f"{k}: " + ", ".join(f"{n}({c})" for n, c in v[:8]) for k, v in (dims or {}).items())
+    sys_p = ("You are a rigorous market research analyst. Write a structured English research report using only the statistics and respondent statements provided below. "
+             "Do not invent unsupported facts, numbers, or claims. If evidence is thin, say so. Recommendations and tensions must be data-backed; otherwise write \"Insufficient evidence\".\n"
+             "Make the report useful but restrained: cover the main dimensions, write 2-3 concise sentences per dimension, and include up to 4 representative English source lines per dimension.\n"
+             "Return strict JSON only, no markdown. Keep the JSON keys exactly as shown, but write all values in English:\n"
+             '{"执行摘要":"2-3 sentence core conclusion in English",'
+             '"关键发现":["3-5 most important findings, one sentence each in English"],'
+             '"维度深挖":[{"维度":"English dimension name","解读":"2-3 sentence interpretation in English","正负":{"正":0,"负":0,"中":0},"代表原话":["English source line","","",""]}],'
+             '"分群解读":[{"群体":"English segment name such as Owners / Wait-and-see / Price-sensitive buyers","n":0,"解读":"English segment interpretation"}],'
+             '"共识与争议":{"共识":"English consensus","争议":"English tension"},'
+             '"机会与风险":{"机会":["English opportunities"],"风险":["English risks"]},'
+             '"建议":["actionable English marketing or product implications"],'
+             '"局限":"English honesty boundary about sample size, coverage, or practitioner bias"}')
+    user_p = (f"Question: {query}\n\n"
+              f"Attitude distribution: positive {tally['正面']} / negative {tally['负面']} / neutral {tally['中性']} / no relevant experience {tally['无相关经验']}\n"
+              f"Dimension distribution: {dim_txt}\n\nRepresentative respondent statements:\n" + "\n".join(lines))
     return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
 
 
@@ -161,8 +160,8 @@ def generate_report(query, answers, dims, coverage_info, model=REPORT_MODEL, thi
     content = (call_fn or (lambda m: _call_report(m, model, thinking)))(build_report_prompt(query, tally, dims, answers))
     report = parse_report(content)
     if not report:                       # 兜底：LLM 坏 JSON 时退回最小报告（不崩）
-        report = {"执行摘要": "（报告生成失败，以下为统计兜底）", "维度深挖": [], "分群解读": [],
-                  "共识与争议": {"共识": "", "争议": ""}, "局限": "报告生成异常", "建议": []}
+        report = {"执行摘要": "Report generation failed. Showing statistical fallback only.", "维度深挖": [], "分群解读": [],
+                  "共识与争议": {"共识": "", "争议": ""}, "局限": "Report generation failed.", "建议": []}
     return {"report": mask_report(report), "倾向": tally, "honesty": note}
 
 

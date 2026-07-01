@@ -41,7 +41,7 @@ def _prac_note(agents):
     n = sum(1 for a in agents if a.get("is_practitioner"))
     if not n:
         return None
-    return f"本样本含 {n} 个销售/从业者账号（约{round(n/len(agents)*100)}%），其观点可能偏正面，已标注。"
+    return f"This sample includes {n} sales or industry practitioner accounts, about {round(n/len(agents)*100)}%. Their views may skew positive and have been marked."
 
 
 def _pick_voices(answers, k=8, prac_cap=2):
@@ -135,14 +135,14 @@ def _persona_title(agent, tags):
     stage = agent.get("decision_stage") or (tags[0] if tags else "")
     focus = next((t for t in tags if t != stage), "")
     if agent.get("is_practitioner"):
-        return f"{focus or '一线'}视角从业者"
+        return "Practitioner Perspective"
     if stage and focus:
-        return f"{focus}关注者"
+        return "Focused Decision Maker"
     if focus:
-        return f"{focus}关注者"
+        return "Focused Observer"
     if stage:
-        return f"{stage}用户"
-    return "真实虚拟用户"
+        return "Decision-Stage Observer"
+    return "Grounded Respondent"
 
 
 def persona_cards(panel, title_call=None, use_llm_titles=False):
@@ -224,8 +224,8 @@ def _process_detail(query, pool, db=DB):
     # ② 去噪：规则 + 被剔除记录（文本 + 判定原因），如实
     dropped = [dict(r) for r in con.execute("SELECT text, drop_reason FROM gov_comments WHERE status='dropped'")]
     denoise = {"dropped": len(dropped), "kept": 269,
-               "rules": ["占位符 / 空内容", "纯标点 · 纯符号", "纯 @ · 纯表情", "零信息复读"],
-               "examples": [{"text": mask.mask_text(d["text"] or "（空白评论）"), "reason": d["drop_reason"] or "噪声"} for d in dropped[:4]]}
+               "rules": ["empty placeholder", "punctuation or symbol only", "mention or emoji only", "zero-signal repetition"],
+               "examples": [{"text": mask.mask_text(d["text"] or "(blank comment)"), "reason": d["drop_reason"] or "noise"} for d in dropped[:4]]}
     con.close()
     # ③ 命中：完整真实三元组画像（基础层 + 推断层 值/置信度/证据 + 真实原话），脱敏
     matched = [mask.mask_agent(a) for a in pool[:8]]
