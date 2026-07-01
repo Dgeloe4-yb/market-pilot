@@ -68,7 +68,7 @@ const OFFLINE_LOOP = [
   { t: '采集', d: '公开声音 + 作者/评论者资料', kind: 'code' },
   { t: '去噪', d: '纯本地规则,可回滚', kind: 'code' },
   { t: '抽画像', d: 'LLM 只做有证据推断', kind: 'llm' },
-  { t: '建底座', d: '剔除空画像,打包 agent', kind: 'code' },
+  { t: '数据侧', d: '剔除空画像,打包 agent', kind: 'code' },
 ]
 
 const REALTIME_LOOP = [
@@ -89,7 +89,7 @@ function EvidenceHero() {
         <div className="relative z-20 mx-auto pt-3 text-center sm:pt-4">
           <Eyebrow>01 · Evidence ledger</Eyebrow>
           <h1 className="mx-auto mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
-          每一个Agent，都源自的人。
+          每一个Agent，都源自真人。
           </h1>
         </div>
 
@@ -141,7 +141,7 @@ function TechLoopMap() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">offline</div>
-                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">建底座</h3>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">数据侧</h3>
               </div>
               <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">run once</span>
             </div>
@@ -157,7 +157,7 @@ function TechLoopMap() {
               <div className="mx-auto grid h-16 w-16 place-items-center rounded-3xl bg-blue-500 text-[26px] text-white shadow-[0_18px_50px_-24px_rgba(94,106,210,1)]">
                 <IconUsers />
               </div>
-              <div className="mt-4 font-display text-[34px] font-800 text-ink-900">205</div>
+              <div className="mt-4 font-display text-[34px] font-800 text-ink-900">200+</div>
               <div className="mt-1 text-[13px] text-ink-500">真人 agent 池</div>
               <p className="mx-auto mt-4 max-w-[210px] text-[12.5px] leading-relaxed text-ink-500">
                 每个 agent 都带真实原话、置信度和 NA 边界。
@@ -169,7 +169,7 @@ function TechLoopMap() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">realtime</div>
-                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">每次提问</h3>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">运行侧</h3>
               </div>
               <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">reuse pool</span>
             </div>
