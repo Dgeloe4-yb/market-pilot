@@ -53,7 +53,13 @@ function Detail({ card, onClose }) {
   if (!card) return null
   const stance = card.stance || {}
   return (
-    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="rounded-2xl border border-blue-200 bg-blue-50/35 p-4">
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: -4, height: 0 }}
+      animate={{ opacity: 1, y: 0, height: 'auto' }}
+      exit={{ opacity: 0, y: -4, height: 0 }}
+      className="overflow-hidden rounded-2xl border border-blue-200 bg-blue-50/35 p-4 xl:col-span-2 2xl:col-span-3"
+    >
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-[13px] font-800 text-ink-800">{card.title}</div>
@@ -81,7 +87,6 @@ function Detail({ card, onClose }) {
 export default function PersonaCluster({ cards = [], answeredCount = 0, compact = false }) {
   const [selectedId, setSelectedId] = useState(null)
   const visible = useMemo(() => cards.slice(0, compact ? 12 : 200), [cards, compact])
-  const selected = visible.find((c) => c.persona_id === selectedId) || null
 
   if (!cards.length) return null
 
@@ -98,19 +103,20 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <Detail card={selected} onClose={() => setSelectedId(null)} />
-        <div className={`grid gap-3 ${selected ? 'mt-3' : ''} xl:grid-cols-2 2xl:grid-cols-3`}>
+        <motion.div layout className="grid gap-3 xl:grid-cols-2 2xl:grid-cols-3">
           {visible.map((card, i) => (
-            <PersonaCard
-              key={card.persona_id || i}
-              card={card}
-              index={i}
-              answeredCount={answeredCount}
-              active={card.persona_id === selectedId}
-              onSelect={(next) => setSelectedId((old) => old === next.persona_id ? null : next.persona_id)}
-            />
+            <div key={card.persona_id || i} className="contents">
+              <PersonaCard
+                card={card}
+                index={i}
+                answeredCount={answeredCount}
+                active={card.persona_id === selectedId}
+                onSelect={(next) => setSelectedId((old) => old === next.persona_id ? null : next.persona_id)}
+              />
+              {card.persona_id === selectedId && <Detail card={card} onClose={() => setSelectedId(null)} />}
+            </div>
           ))}
-        </div>
+        </motion.div>
       </div>
     </div>
   )
