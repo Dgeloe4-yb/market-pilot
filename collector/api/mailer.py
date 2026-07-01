@@ -36,11 +36,11 @@ def set_sender(fn):
     _sender = fn
 
 def send_verify(to, code):
-    _sender(to, "你的 Market Pilot 验证码",
-            f'<p>你的验证码是 <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
-            f'<p>10 分钟内有效。若非本人操作请忽略。</p>')
+    _sender(to, "Your Market Pilot verification code",
+            f'<p>Your verification code is <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
+            f'<p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p>')
 
 def send_reset(to, code):
-    _sender(to, "你的 Market Pilot 重置验证码",
-            f'<p>你的重置验证码是 <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
-            f'<p>10 分钟内有效。若非本人操作请忽略。</p>')
+    _sender(to, "Your Market Pilot password reset code",
+            f'<p>Your password reset code is <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
+            f'<p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p>')
