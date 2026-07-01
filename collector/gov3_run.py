@@ -9,6 +9,7 @@
 import os, json, sqlite3
 from collections import Counter
 import gate, capability, answer, aggregate, mask, induce, persona_titles
+import dev_seed
 
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
@@ -17,6 +18,7 @@ PERSONA_AVATAR_COUNT = 12
 
 
 def load_agents(db=DB):
+    dev_seed.ensure_research_db(db)
     con = sqlite3.connect(db)
     con.row_factory = sqlite3.Row
     rows = [dict(r) for r in con.execute("SELECT * FROM gov_agents")]
@@ -214,6 +216,7 @@ def _all_voices(answers):
 
 def _process_detail(query, pool, db=DB):
     """每步的真实数据结构（脱敏）—— 把"我们的逻辑"按真实结构摊给用户溯源。"""
+    dev_seed.ensure_research_db(db)
     con = sqlite3.connect(db); con.row_factory = sqlite3.Row
     # ① 语料：真实评论记录（文本 + 赞数 + 命中规则），域内优先命中 query 维度
     aspects = capability.detect_aspects(query)

@@ -11,18 +11,19 @@
 
 # 维度词表：规范名 → 同义触发词（query 命中即视为涉及该维度）
 ASPECTS = {
-    "价格": ["价格", "多少钱", "贵", "便宜", "降价", "落地", "补贴", "优惠", "性价比", "划算"],
-    "续航": ["续航", "跑多远", "里程", "掉电", "电耗"],
-    "智驾FSD": ["fsd", "智驾", "自动驾驶", "辅助驾驶", "autopilot", "智能驾驶", "领航"],
-    "充电": ["充电", "快充", "超充", "补能", "家充"],
-    "做工": ["做工", "装配", "异响", "用料质量"],
-    "保值率": ["保值", "二手", "残值"],
-    "外观": ["外观", "颜值", "好看", "造型", "设计", "丑"],
-    "空间": ["空间", "座椅", "后备箱", "乘坐", "腿部"],
-    "安全": ["安全", "刹车", "事故", "碰撞", "刹不住"],
-    "服务": ["服务", "售后", "客服", "交付"],
-    "品牌": ["品牌", "口碑", "牌子"],
-    "内饰": ["内饰", "中控", "屏幕"],
+    "价格": ["价格", "多少钱", "贵", "便宜", "降价", "落地", "补贴", "优惠", "性价比", "划算",
+           "price", "pricing", "discount", "discounts", "incentive", "incentives", "subsidy", "rebate", "cost", "cheap", "expensive"],
+    "续航": ["续航", "跑多远", "里程", "掉电", "电耗", "range", "mileage", "battery drain", "energy use"],
+    "智驾FSD": ["fsd", "智驾", "自动驾驶", "辅助驾驶", "autopilot", "智能驾驶", "领航", "self driving", "driver assistance"],
+    "充电": ["充电", "快充", "超充", "补能", "家充", "charging", "supercharging", "charger", "home charging"],
+    "做工": ["做工", "装配", "异响", "用料质量", "build quality", "fit and finish", "rattle"],
+    "保值率": ["保值", "二手", "残值", "resale", "used", "second-hand", "depreciation"],
+    "外观": ["外观", "颜值", "好看", "造型", "设计", "丑", "exterior", "looks", "design", "aesthetic", "styling"],
+    "空间": ["空间", "座椅", "后备箱", "乘坐", "腿部", "space", "seats", "trunk", "legroom", "practicality"],
+    "安全": ["安全", "刹车", "事故", "碰撞", "刹不住", "safety", "braking", "crash", "accident", "trust"],
+    "服务": ["服务", "售后", "客服", "交付", "service", "after-sales", "delivery", "support"],
+    "品牌": ["品牌", "口碑", "牌子", "brand", "reputation", "word of mouth"],
+    "内饰": ["内饰", "中控", "屏幕", "interior", "screen", "cabin"],
 }
 
 FULL_MIN = 8        # 相关 agent ≥ 此数视为覆盖充分
