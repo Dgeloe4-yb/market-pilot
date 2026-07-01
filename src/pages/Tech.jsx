@@ -94,10 +94,10 @@ function EvidenceHero() {
         </div>
 
         <div
-          className="absolute z-10 w-[min(112vw,760px)] sm:w-[min(94vw,980px)]"
-          style={{ left: '50%', top: 'calc(50vh - 65px)', transform: 'translate(-50%, -50%)' }}
+          className="pointer-events-none absolute z-10 grid place-items-center"
+          style={{ left: '50%', top: '-65px', width: '100vw', height: '100vh', transform: 'translateX(-50%)' }}
         >
-          <ParticleHead />
+          <ParticleHead className="w-screen max-w-none" />
         </div>
       </div>
     </section>
