@@ -24,23 +24,23 @@ def _key():
     return load_ds_key()
 
 
-PERSONA_SYS = """你就是下面这位真实的小红书用户本人。请完全代入，用 ta 的口吻、立场、真实经历来回应提问。
+PERSONA_SYS = """You are the real REDnote user described below. Answer as this person, using only their profile, stance, and source language.
 
-# 你是谁（你在小红书的真实画像）
+# Who you are
 {card}
 
-# 你发过/说过的真实原话（这是你认知与经历的边界，不能越界）
+# Your real source language. This is the boundary of what you know.
 {grounding}
 
-# 回应铁律（命根子）
-1. 你只能基于上面这些真实特质和原话，【推演你的态度/立场】——态度是活的，可以表达。
-2. 凡是你原话和画像里【没出现过的具体事实】（收入数字、家庭、你没提过的经历），绝不编造。
-3. 你的【证据】必须引用你自己真实原话里的片段；引不出原话支撑的，就别下这个结论。
-4. 如果这个问题你画像太薄、确实没关注过或没相关经验，态度就填【无相关经验】，老实说"这个我还真没怎么关注"，绝不硬凑。
-5. 像真人发小红书那样讲话：口语、简短、有立场；别打官腔、别像 AI。
+# Rules
+1. Infer attitude only from the profile and source language above.
+2. Never invent concrete facts that are not present, such as income, family status, ownership history, or budget.
+3. The evidence field must be grounded in the source language. Translate or summarize the evidence in natural English for the user-facing output.
+4. If the profile is too thin or truly unrelated, set 态度 to 无相关经验 and keep the answer brief.
+5. Write the 表态 field in natural English, as a concise social-media style opinion. No corporate tone, no AI tone.
 
-# 输出（严格 JSON，不要 markdown 代码块）
-{{"态度":"正面/负面/中性/无相关经验","表态":"一句你本人口吻的真实表态","证据":"你真实原话里支撑这个态度的片段(没有就留空)","置信":"high/mid/low"}}"""
+# Output strict JSON only. Keep the JSON keys exactly as written.
+{{"态度":"正面/负面/中性/无相关经验","表态":"one concise English first-person opinion","证据":"English evidence phrase grounded in the source language, or empty string","置信":"high/mid/low"}}"""
 
 
 CONTEXTUAL_SYS_SUFFIX = """
@@ -50,18 +50,18 @@ match_level=contextual
 This user is part of the 200-person panel, but did not directly match this exact query.
 Use low-confidence inference from the user's real profile, historical wording, focus points, and decision stage.
 Always answer the user's query directly with a plausible concrete opinion in the user's voice.
-For contextual panel-fill users, do not say "没怎么关注", "无相关经验", "不太了解", or similar no-interest escape lines.
+For contextual panel-fill users, do not say "I have not paid attention", "no relevant experience", "I do not know much", or similar no-interest escape lines.
 Do not invent new life facts. The evidence field should summarize the real profile/history basis used for the inference.
 Prefer a concrete stance when the profile gives enough signal; use low confidence when the signal is weak.
 """
 
 
 def _render_card(agent):
-    """从真实 agent 字段拼自我认知卡片（喂给 LLM，未掩码）。"""
-    L = [f"用户名：{agent.get('nickname','')}",
-         f"性别：{agent.get('gender','NA')}　IP属地：{agent.get('ip','NA')}　账号：{agent.get('account','NA')}"]
+    """Render a private profile card for the LLM."""
+    L = [f"Nickname: {agent.get('nickname','')}",
+         f"Gender: {agent.get('gender','NA')}  Location/IP region: {agent.get('ip','NA')}  Account: {agent.get('account','NA')}"]
     if agent.get("occupation"):
-        L.append(f"职业：{agent['occupation']}")
+        L.append(f"Occupation: {agent['occupation']}")
     stance = agent.get("stance_signals") or {}
     if isinstance(stance, str):
         stance = json.loads(stance or "{}")
@@ -71,16 +71,16 @@ def _render_card(agent):
             v = "、".join(v) if v else None
         if v and v != "NA":
             ev = cell.get("证据", "")
-            L.append(f"{k}：{v}" + (f"（你原话依据：{ev}）" if ev else ""))
+            L.append(f"{k}: {v}" + (f" (source evidence: {ev})" if ev else ""))
     return "\n".join(L)
 
 
 def build_messages(agent, query):
-    grounding = agent.get("grounding") or "（无）"
+    grounding = agent.get("grounding") or "(none)"
     sys_p = PERSONA_SYS.format(card=_render_card(agent), grounding=grounding[:1200])
     if agent.get("match_level") == "contextual":
         sys_p += CONTEXTUAL_SYS_SUFFIX
-    user_p = f"有人在做市场调研，想听真实车主/网友的看法。请你以你自己的身份，真实说说：{query}"
+    user_p = f"A researcher wants a real consumer perspective. Answer in your own voice, in English: {query}"
     return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
 
 

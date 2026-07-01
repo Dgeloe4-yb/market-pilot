@@ -36,8 +36,8 @@ names = [a["name"] for a in out["aspects"]]
 
 check("bad json still yields fallback aspects", bool(out["aspects"]), True)
 check("fallback clears uncovered placeholder", out["uncovered"], "")
-check("fallback includes price topic", "价格与补贴" in names, True)
-check("fallback includes product topic", any(n in names for n in ["车型与配置", "FSD/智能驾驶", "空间与实用性"]), True)
+check("fallback includes price topic", "Price and incentives" in names, True)
+check("fallback includes product topic", any(n in names for n in ["Models and configuration", "FSD and driving assistance", "Space and practicality"]), True)
 
 print(f"\n{sum(_res)}/{len(_res)} passed")
 sys.exit(0 if all(_res) else 1)

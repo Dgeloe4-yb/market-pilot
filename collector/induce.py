@@ -12,13 +12,13 @@ DS_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-pro"
 MIN_VOICED = 3          # 有效表态少于此 → 退化为 uncovered，不调 LLM、不编维度
 
-SYS = """你是严谨的市场研究分析师。下面是若干真实用户对同一个问题的真实表态（已编号）。
-请完成两件事，且只能基于这些表态本身：
-1. 归纳出他们【实际谈到的】子主题，5-8 个，命名简洁。绝不套用预设清单、绝不新增没出现的主题。
-2. 为每条表态标注它归属哪些子主题（用子主题的下标，从 0 开始；一条可属多个；确实无法归类的留空）。
-若多数表态并未实质讨论某些方面，在"未覆盖"里如实说明，不要为凑数硬造维度。"未覆盖"是给人看的，只写自然语言结论，绝不引用任何编号/序号（如 i0、第3条）。
-严格输出 JSON（不要 markdown 代码块）：
-{"维度": ["子主题1", ...], "归类": [{"i": 0, "belong": [0,2]}, ...], "未覆盖": "一句话或空串"}"""
+SYS = """You are a rigorous market research analyst. You will receive numbered respondent statements about one question.
+Complete two tasks using only these statements:
+1. Infer 5-8 concise English subtopics that respondents actually discussed. Do not use a preset checklist. Do not add themes that are absent.
+2. Assign each statement to relevant subtopics by zero-based subtopic index. A statement may belong to several subtopics; leave it empty if it truly does not fit.
+If most statements do not substantially cover some important angles, explain that honestly in "未覆盖". This is user-facing English prose; never mention internal numbers such as i0 or item 3.
+Return strict JSON only, no markdown:
+{"维度": ["English subtopic", ...], "归类": [{"i": 0, "belong": [0,2]}, ...], "未覆盖": "one English sentence or empty string"}"""
 
 
 def _key():
@@ -29,7 +29,7 @@ def _key():
 def build_messages(query, voiced):
     lines = [f'{i}. [{a.get("态度","")}] {a.get("表态","")}' for i, a in enumerate(voiced)]
     return [{"role": "system", "content": SYS},
-            {"role": "user", "content": f"问题：{query}\n\n真实表态（编号）：\n" + "\n".join(lines)}]
+            {"role": "user", "content": f"Question: {query}\n\nNumbered respondent statements:\n" + "\n".join(lines)}]
 
 
 def _call_ds(messages):
@@ -64,12 +64,12 @@ def _parse(content):
 _IDX_RE = re.compile(r"(?:如)?\s*[（(]?\s*[iI]\d+\s*[，,、:：]?")
 
 _FALLBACK_TOPICS = [
-    ("价格与补贴", ["价格", "补贴", "降价", "成本", "背刺", "落地", "便宜", "贵", "保值", "二手"]),
-    ("车型与配置", ["model 3", "model y", "车型", "配置", "版本", "芯片", "单踏板", "内饰", "选3", "选y"]),
-    ("FSD/智能驾驶", ["fsd", "智驾", "自动驾驶", "辅助驾驶", "操控"]),
-    ("空间与实用性", ["空间", "防晒", "充电", "续航", "实用", "家充", "超充", "网络"]),
-    ("外观与审美", ["外观", "颜值", "好看", "颜色", "内饰"]),
-    ("安全与品牌信任", ["安全", "事故", "品牌", "信任", "口碑"]),
+    ("Price and incentives", ["价格", "补贴", "降价", "成本", "背刺", "落地", "便宜", "贵", "保值", "二手", "price", "discount"]),
+    ("Models and configuration", ["model 3", "model y", "车型", "配置", "版本", "芯片", "单踏板", "内饰", "选3", "选y", "configuration"]),
+    ("FSD and driving assistance", ["fsd", "智驾", "自动驾驶", "辅助驾驶", "操控", "autopilot"]),
+    ("Space and practicality", ["空间", "防晒", "充电", "续航", "实用", "家充", "超充", "网络", "range", "charging"]),
+    ("Exterior and aesthetics", ["外观", "颜值", "好看", "颜色", "内饰", "design", "looks"]),
+    ("Safety and brand trust", ["安全", "事故", "品牌", "信任", "口碑", "safety", "trust"]),
 ]
 
 
@@ -106,7 +106,7 @@ def _fallback_aspects(query, voiced):
             items = [voiced[i] for i in idx]
             buckets.append({"name": name, "n": len(items), **_count_attitudes(items)})
     if not buckets:
-        buckets.append({"name": "综合关注", "n": len(voiced), **_count_attitudes(voiced)})
+        buckets.append({"name": "Overall concern", "n": len(voiced), **_count_attitudes(voiced)})
     buckets.sort(key=lambda x: -x["n"])
     return buckets[:8]
 
@@ -116,7 +116,7 @@ def induce_aspects(query, answers, call_fn=None):
     aspects: [{"name","n","正","中","负"}] 按人数降序。"""
     voiced = [a for a in answers if a.get("态度") != "无相关经验" and a.get("表态")]
     if len(voiced) < MIN_VOICED:
-        return {"aspects": [], "uncovered": "样本中几乎无人就该问题给出实质看法"}
+        return {"aspects": [], "uncovered": "Very few respondents gave a substantive view on this question."}
     parsed = _parse((call_fn or _call_ds)(build_messages(query, voiced)))
     if not parsed:
         return {"aspects": _fallback_aspects(query, voiced), "uncovered": ""}
