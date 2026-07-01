@@ -93,7 +93,10 @@ function EvidenceHero() {
           </h1>
         </div>
 
-        <div className="absolute left-1/2 top-[54%] z-10 w-[min(112vw,760px)] -translate-x-1/2 -translate-y-1/2 sm:top-[calc(50vh-65px)] sm:w-[min(94vw,980px)]">
+        <div
+          className="absolute z-10 w-[min(112vw,760px)] sm:w-[min(94vw,980px)]"
+          style={{ left: '50%', top: 'calc(50vh - 65px)', transform: 'translate(-50%, -50%)' }}
+        >
           <ParticleHead />
         </div>
       </div>
