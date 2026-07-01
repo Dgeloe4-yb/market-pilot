@@ -11,7 +11,7 @@ import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
 import ParticleHead from '../components/ParticleHead.jsx'
 
-const TECH_CENTER_DEBUG_BUILD = 'tech-center-debug-2026-07-01-01'
+const TECH_CENTER_DEBUG_BUILD = 'tech-center-debug-2026-07-01-02'
 
 /* ───────── 内容(半技术粒度:讲清工序与机制,不暴露技术栈) ───────── */
 
