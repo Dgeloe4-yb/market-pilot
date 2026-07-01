@@ -123,7 +123,6 @@ function StepBody({ i, p, r }) {
     return (
       <div className="space-y-2">
         <Sub n={0}>载入 205 个虚拟用户底座（三元组画像：值 + 置信度 + 证据；已硬排除 88 个零信号空画像）</Sub>
-        <Sub n={1}>解析问题维度 → <b className="text-ink-700">{asp.length ? asp.join('、') : '总体反响（宽问题 · 全员可答）'}</b></Sub>
         <Sub n={2} extra={m.length ? (
           <div className="mt-1.5 space-y-1.5">{m.slice(0, 6).map((u, k) => <MatchedCard key={k} u={u} />)}</div>
         ) : <Dots />}>命中 <b className="text-ink-700">{p.relevant ?? r?.provenance?.relevant ?? '…'}</b> 人 —— 每个都带完整真实画像与原话证据</Sub>
