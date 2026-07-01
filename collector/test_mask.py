@@ -59,9 +59,9 @@ _rec = {
 _out = mask.mask_agent(_rec)
 check("agent·主身份=去标识描述符", _out["label"], "四川·已购·从业者")
 check("agent·昵称已掩", _out["masked_nick"], "H" + "●"*9)
-check("agent·维度值保留(不掩)", _out["stance"]["职业"]["值"], "特斯拉销售")
-check("agent·原话已掩(金额+联系)", _out["grounding"], "月供XXX，加我XXX")
-check("agent·关注点维度保留", _out["focus_points"], ["价格"])
+check("agent·维度值英文展示", _out["stance"]["Occupation"]["value"], "Tesla sales")
+check("agent·原话用户面英文摘要", _out["grounding"], "Source-backed signals: Tesla sales.")
+check("agent·关注点维度英文展示", _out["focus_points"], ["Price"])
 
 print(f"\n{sum(_res)}/{len(_res)} passed")
 sys.exit(0 if all(_res) else 1)

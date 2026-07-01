@@ -82,10 +82,11 @@ def mask_agent(agent):
 
     masked_stance = {}                         # 维度值保留，逐条证据掩码
     for k, cell in stance.items():
-        masked_stance[k] = {
-            "值": display_i18n.translate_value(cell.get("值")),
-            "置信度": cell.get("置信度", ""),
-            "证据": display_i18n.evidence_label(cell.get("证据", "")),
+        display_key = display_i18n.FIELD_LABELS.get(k, display_i18n.translate_value(k))
+        masked_stance[display_key] = {
+            "value": display_i18n.translate_value(cell.get("值")),
+            "confidence": cell.get("置信度", ""),
+            "evidence": display_i18n.evidence_label(cell.get("证据", "")),
         }
 
     return {
@@ -98,7 +99,7 @@ def mask_agent(agent):
         "focus_points": display_i18n.translate_values(focus),  # 维度·全展
         "decision_stage": display_i18n.translate_value(decision),  # 维度·全展
         "stance": masked_stance,                       # 维度值全展，证据已掩
-        "grounding": mask_text(agent.get("grounding", ""), nick),   # 原话·掩码
+        "grounding": display_i18n.source_basis_from_stance(stance),  # 用户面英文证据摘要
     }
 
 

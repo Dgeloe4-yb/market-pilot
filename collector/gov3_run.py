@@ -226,12 +226,12 @@ def _process_detail(query, pool, db=DB):
     kws = [kw for a in aspects for kw in capability.ASPECTS.get(a, [])]
     kept = [dict(r) for r in con.execute("SELECT text, likes, matched_rule FROM gov_comments WHERE status='kept' AND text!=''")]
     rel = [c for c in kept if any(k in c["text"].lower() for k in kws)] if kws else []
-    corpus = [{"text": mask.mask_text(c["text"]), "likes": c["likes"], "rule": display_i18n.translate_value(c["matched_rule"])} for c in (rel or kept)[:6]]
+    corpus = [{"text": display_i18n.source_comment_label(c["matched_rule"]), "likes": c["likes"], "rule": display_i18n.translate_value(c["matched_rule"])} for c in (rel or kept)[:6]]
     # ② 去噪：规则 + 被剔除记录（文本 + 判定原因），如实
     dropped = [dict(r) for r in con.execute("SELECT text, drop_reason FROM gov_comments WHERE status='dropped'")]
     denoise = {"dropped": len(dropped), "kept": 269,
                "rules": ["empty placeholder", "punctuation or symbol only", "mention or emoji only", "zero-signal repetition"],
-               "examples": [{"text": mask.mask_text(d["text"] or "(blank comment)"), "reason": d["drop_reason"] or "noise"} for d in dropped[:4]]}
+               "examples": [{"text": "Low-signal source record", "reason": display_i18n.translate_value(d["drop_reason"] or "noise")} for d in dropped[:4]]}
     con.close()
     # ③ 命中：完整真实三元组画像（基础层 + 推断层 值/置信度/证据 + 真实原话），脱敏
     matched = [mask.mask_agent(a) for a in pool[:8]]
