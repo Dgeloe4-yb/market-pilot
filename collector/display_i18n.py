@@ -79,6 +79,8 @@ VALUE_MAP = {
     "可靠性/耐久性": "Reliability and durability",
     "成本": "Cost",
     "转弯半径": "Turning radius",
+    "default_keep": "general relevance",
+    "noise": "noise",
 }
 
 
@@ -194,3 +196,30 @@ def translate_values(values):
 
 def evidence_label(text):
     return "Source evidence available" if text else ""
+
+
+def source_basis_from_stance(stance):
+    phrases = []
+    if not isinstance(stance, dict):
+        return ""
+    for key in ("决策阶段", "核心关注点", "具体意图", "潜在需求", "职业", "人生阶段"):
+        cell = stance.get(key)
+        if not isinstance(cell, dict):
+            continue
+        value = translate_value(cell.get("值"))
+        values = value if isinstance(value, list) else ([value] if value else [])
+        for item in values:
+            if item and item != "NA" and item not in phrases:
+                phrases.append(item)
+        if len(phrases) >= 4:
+            break
+    if not phrases:
+        return "Source-backed respondent evidence is available internally."
+    return "Source-backed signals: " + "; ".join(phrases[:4]) + "."
+
+
+def source_comment_label(rule=None):
+    rule_label = translate_value(rule)
+    if rule_label and rule_label != "NA" and not has_cjk(rule_label):
+        return f"Source comment available. Matched signal: {rule_label}."
+    return "Source comment available."

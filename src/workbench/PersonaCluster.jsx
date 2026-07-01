@@ -70,7 +70,8 @@ function Detail({ card, onClose }) {
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {Object.entries(stance).slice(0, 6).map(([key, cell]) => {
-          const value = Array.isArray(cell?.值) ? cell.值.join('、') : cell?.值
+          const rawValue = cell?.value ?? cell?.值
+          const value = Array.isArray(rawValue) ? rawValue.join(', ') : rawValue
           if (!value || value === 'NA') return null
           return (
             <div key={key} className="rounded-xl border border-ink-200 bg-surface px-3 py-2">

@@ -31,15 +31,15 @@ function Sub({ n, children, extra }) {
   )
 }
 
-const TRIPLE_ORDER = ['年龄', '人生阶段', '职业', '决策阶段', '核心关注点', '具体意图', '潜在需求']
+const TRIPLE_ORDER = ['Age', 'Life stage', 'Occupation', 'Decision stage', 'Core focus', 'Intent', 'Latent need']
 const TRIPLE_LABELS = {
-  年龄: 'Age',
-  人生阶段: 'Life stage',
-  职业: 'Occupation',
-  决策阶段: 'Decision stage',
-  核心关注点: 'Core focus',
-  具体意图: 'Intent',
-  潜在需求: 'Latent need',
+  Age: 'Age',
+  'Life stage': 'Life stage',
+  Occupation: 'Occupation',
+  'Decision stage': 'Decision stage',
+  'Core focus': 'Core focus',
+  Intent: 'Intent',
+  'Latent need': 'Latent need',
 }
 function ConfBadge({ c }) {
   const m = { high: 'bg-blue-500 text-white', mid: 'bg-ink-400 text-white', low: 'bg-ink-300 text-white' }
@@ -51,13 +51,15 @@ function Triples({ stance }) {
   return (
     <div className="mt-1.5 divide-y divide-ink-100 rounded-lg border border-ink-100 bg-surface">
       {keys.map((k) => {
-        const c = stance[k]; let v = c['值']; if (Array.isArray(v)) v = v.join('、')
+        const c = stance[k]; let v = c.value ?? c['值']; if (Array.isArray(v)) v = v.join(', ')
+        const confidence = c.confidence ?? c['置信度']
+        const evidence = c.evidence ?? c['证据']
         return (
           <div key={k} className="grid grid-cols-[60px_1fr] gap-2 px-2.5 py-1.5 text-[12px]">
             <div className="text-ink-400">{TRIPLE_LABELS[k] || k}</div>
             <div>
-              <span className="font-600 text-ink-800">{v}</span><ConfBadge c={c['置信度']} />
-              {c['证据'] && <div className="mt-0.5 text-[11px] leading-snug text-ink-400">Evidence: {c['证据']}</div>}
+              <span className="font-600 text-ink-800">{v}</span><ConfBadge c={confidence} />
+              {evidence && <div className="mt-0.5 text-[11px] leading-snug text-ink-400">Evidence: {evidence}</div>}
             </div>
           </div>
         )
@@ -76,7 +78,7 @@ function MatchedCard({ u }) {
       <Triples stance={u.stance} />
       {u.grounding && (
         <details className="mt-1.5">
-          <summary className="cursor-pointer text-[11.5px] text-blue-500">Source language</summary>
+          <summary className="cursor-pointer text-[11.5px] text-blue-500">Source basis</summary>
           <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-2 text-[11px] leading-relaxed text-ink-500">{u.grounding}</pre>
         </details>
       )}
@@ -163,7 +165,7 @@ function StepBody({ i, p, r }) {
           ))}</div>
         ) : <Dots />
       }>{p.done ?? r?.provenance?.answered ?? 0} / {p.total ?? p.answered_total ?? r?.provenance?.answered ?? '...'} respondents answered in parallel.</Sub>
-      <Sub n={1}>Evidence discipline: every stance must cite source language. Unsupported claims are left out.</Sub>
+      <Sub n={1}>Evidence discipline: every stance must cite source-backed signals. Unsupported claims are left out.</Sub>
       <Sub n={2}>Aggregate into attitude distribution and a concise research synthesis.</Sub>
     </div>
   )
