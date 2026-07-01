@@ -1,8 +1,13 @@
 import { useEffect, useRef } from 'react'
-import faceReferenceUrl from '../assets/particle-face-reference.png'
+import faceGuideUrl from '../assets/particle-face-target.png'
 
-const DESKTOP_COUNT = 70000
-const MOBILE_COUNT = 36000
+const DESKTOP_COUNT = 140000
+const MOBILE_COUNT = 62000
+const DESKTOP_FEATURE_COUNT = 5200
+const MOBILE_FEATURE_COUNT = 3000
+
+const FEATURE_GUIDE_STROKE = 'rgba(125, 143, 255, 0.95)'
+const FEATURE_GUIDE_FILL = 'rgba(125, 143, 255, 0.12)'
 
 function rand(seed) {
   let t = seed + 0x6d2b79f5
@@ -55,6 +60,25 @@ function buildHourglass(count, isMobile) {
     colors[k + 2] = blue ? 1 : Math.min(1, white + 0.08)
   }
 
+  let cx = 0
+  let cy = 0
+  let cz = 0
+  for (let i = 0; i < count; i++) {
+    const k = i * 3
+    cx += positions[k]
+    cy += positions[k + 1]
+    cz += positions[k + 2]
+  }
+  cx /= count
+  cy /= count
+  cz /= count
+  for (let i = 0; i < count; i++) {
+    const k = i * 3
+    positions[k] -= cx
+    positions[k + 1] -= cy
+    positions[k + 2] -= cz
+  }
+
   return { positions, colors, seeds }
 }
 
@@ -67,12 +91,17 @@ function loadFaceMap(url, isMobile) {
   return new Promise((resolve) => {
     const image = new Image()
     image.onload = () => {
-      const size = 220
+      const size = 520
       const canvas = document.createElement('canvas')
       const context = canvas.getContext('2d', { willReadFrequently: true })
       canvas.width = size
       canvas.height = size
-      context.drawImage(image, 0, 0, size, size)
+      context.fillStyle = '#000'
+      context.fillRect(0, 0, size, size)
+      const imageScale = Math.min(size / image.width, size / image.height)
+      const drawWidth = image.width * imageScale
+      const drawHeight = image.height * imageScale
+      context.drawImage(image, (size - drawWidth) / 2, (size - drawHeight) / 2, drawWidth, drawHeight)
       const { data } = context.getImageData(0, 0, size, size)
       const rawPoints = []
 
@@ -80,8 +109,8 @@ function loadFaceMap(url, isMobile) {
         for (let x = 5; x < size - 5; x += 1) {
           const index = (y * size + x) * 4
           const brightness = ((data[index] + data[index + 1] + data[index + 2]) / 765) * (data[index + 3] / 255)
-          if (brightness < 0.07) continue
-          const keep = brightness > 0.45 || ((x + y * 7) % 2 === 0 && brightness > 0.18) || ((x * 11 + y) % 5 === 0)
+          if (brightness < 0.032) continue
+          const keep = brightness > 0.075 || ((x * 5 + y * 11) % 4 === 0 && brightness > 0.045)
           if (!keep) continue
           rawPoints.push([x / size - 0.5, 0.5 - y / size, brightness])
         }
@@ -97,23 +126,40 @@ function loadFaceMap(url, isMobile) {
       let minY = Infinity
       let maxY = -Infinity
       rawPoints.forEach(([x, y, brightness]) => {
-        if (brightness < 0.14) return
+        if (brightness < 0.2) return
+        if (Math.hypot(x / 0.42, y / 0.47) > 1.28) return
         minX = Math.min(minX, x)
         maxX = Math.max(maxX, x)
         minY = Math.min(minY, y)
         maxY = Math.max(maxY, y)
       })
 
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+        rawPoints.forEach(([x, y]) => {
+          minX = Math.min(minX, x)
+          maxX = Math.max(maxX, x)
+          minY = Math.min(minY, y)
+          maxY = Math.max(maxY, y)
+        })
+      }
+
       const centerX = (minX + maxX) / 2
       const centerY = (minY + maxY) / 2
       const height = Math.max(0.1, maxY - minY)
-      const scale = (isMobile ? 3.15 : 3.55) / height
+      const scale = (isMobile ? 3.12 : 3.76) / height
+      const yShift = isMobile ? 0.1 : 0.14
       const points = rawPoints.map(([x, y, brightness]) => {
         const px = (x - centerX) * scale
-        const py = (y - centerY) * scale - (isMobile ? 0.04 : 0.02)
-        const centerFalloff = Math.max(0, 1 - Math.hypot(px / 1.8, py / 2.1))
-        return [px, py, 0.18 + centerFalloff * 0.56 + brightness * 0.18, brightness]
+        const py = (y - centerY) * scale + yShift
+        const centerFalloff = Math.max(0, 1 - Math.hypot(px / 1.75, py / 2.15))
+        const depth = 0.08 + centerFalloff * 0.5 + brightness * 0.22
+        return [px, py, depth, brightness]
       })
+      points.texturePlane = {
+        x: -centerX * scale,
+        y: -centerY * scale + yShift,
+        size: scale,
+      }
 
       resolve(points.length > 800 ? points : null)
     }
@@ -206,15 +252,15 @@ function buildPortraitTarget(count, isMobile, faceMap) {
     let point
     let glow = 0.72
 
-    if (faceMap && r < 0.96) {
+    if (faceMap) {
       const source = faceMap[Math.floor(rnd() * faceMap.length)]
-      const scatter = Math.pow(rnd(), 2.2) * (source[3] > 0.62 ? 0.018 : 0.035)
+      const scatter = Math.pow(rnd(), 2.35) * (source[3] > 0.62 ? 0.006 : 0.018)
       point = [
         source[0] + (rnd() - 0.5) * scatter,
         source[1] + (rnd() - 0.5) * scatter,
-        source[2] + (rnd() - 0.5) * 0.05,
+        source[2] + (rnd() - 0.5) * 0.035,
       ]
-      glow = 0.32 + source[3] * 0.72
+      glow = 0.08 + Math.pow(source[3], 0.72) * 0.95
     } else if (r < 0.2) {
       point = contourPoint(rnd, headRx, headRy, centerY)
       glow = 0.96
@@ -244,6 +290,18 @@ function buildPortraitTarget(count, isMobile, faceMap) {
       glow = 0.42 + rnd() * 0.2
     }
 
+    if (!faceMap) {
+      const eyeShadow = eyeSocketMask(point[0], point[1])
+      const pupilShadow = pupilMask(point[0], point[1])
+      const noseLight = noseHighlightMask(point[0], point[1])
+      const nostrilShadow = nostrilMask(point[0], point[1])
+      glow *= 1 - eyeShadow * 0.46
+      glow *= 1 - pupilShadow * 0.86
+      glow = Math.min(1, glow + noseLight * 0.18)
+      glow *= 1 - nostrilShadow * 0.9
+      point[2] += noseLight * 0.08
+    }
+
     targets[k] = point[0] + (rnd() - 0.5) * 0.018
     targets[k + 1] = point[1] + (rnd() - 0.5) * 0.018
     targets[k + 2] = point[2] + (rnd() - 0.5) * 0.055
@@ -264,19 +322,238 @@ function curvePoints(count, getPoint) {
   return points
 }
 
+function cubicPoint(t, p0, p1, p2, p3) {
+  const u = 1 - t
+  const tt = t * t
+  const uu = u * u
+  return [
+    uu * u * p0[0] + 3 * uu * t * p1[0] + 3 * u * tt * p2[0] + tt * t * p3[0],
+    uu * u * p0[1] + 3 * uu * t * p1[1] + 3 * u * tt * p2[1] + tt * t * p3[1],
+    uu * u * p0[2] + 3 * uu * t * p1[2] + 3 * u * tt * p2[2] + tt * t * p3[2],
+  ]
+}
+
+function eyeSocketMask(x, y) {
+  let mask = 0
+  ;[-1, 1].forEach((side) => {
+    const dx = (x - side * 0.64) / 0.5
+    const dy = (y - 0.43) / 0.25
+    mask = Math.max(mask, Math.max(0, 1 - dx * dx - dy * dy))
+  })
+  return Math.min(1, mask)
+}
+
+function pupilMask(x, y) {
+  let mask = 0
+  ;[-1, 1].forEach((side) => {
+    const dx = (x - side * 0.64) / 0.12
+    const dy = (y - 0.43) / 0.095
+    mask = Math.max(mask, Math.max(0, 1 - dx * dx - dy * dy))
+  })
+  return Math.min(1, mask)
+}
+
+function noseHighlightMask(x, y) {
+  const bridgeDx = x / 0.14
+  const bridgeDy = (y + 0.28) / 0.9
+  const tipDx = x / 0.32
+  const tipDy = (y + 0.9) / 0.2
+  const bridge = Math.max(0, 1 - bridgeDx * bridgeDx - bridgeDy * bridgeDy)
+  const tip = Math.max(0, 1 - tipDx * tipDx - tipDy * tipDy)
+  return Math.min(1, bridge * 0.85 + tip * 0.75)
+}
+
+function nostrilMask(x, y) {
+  let mask = 0
+  ;[-1, 1].forEach((side) => {
+    const dx = (x - side * 0.2) / 0.12
+    const dy = (y + 0.99) / 0.065
+    mask = Math.max(mask, Math.max(0, 1 - dx * dx - dy * dy))
+  })
+  return Math.min(1, mask)
+}
+
+function eyeLidPoint(side, t, upper) {
+  const x = side * 0.64 + (t - 0.5) * (upper ? 0.86 : 0.8)
+  const arch = Math.sin(t * Math.PI)
+  const cornerTaper = Math.abs(t - 0.5) * 2
+  const y = upper
+    ? 0.43 + arch * 0.155 - cornerTaper * 0.026
+    : 0.405 - arch * 0.078 + cornerTaper * 0.018
+  return [x, y, upper ? 0.88 + arch * 0.025 : 0.85]
+}
+
+function browStrokePoint(side, strokeIndex, t) {
+  const count = 10
+  const u = strokeIndex / Math.max(1, count - 1)
+  const anchorX = side * (0.28 + u * 0.78)
+  const anchorY = 0.69 + Math.sin(u * Math.PI) * 0.14 + u * 0.035
+  const length = 0.18 + (1 - Math.abs(u - 0.55)) * 0.12
+  const lift = 0.04 + Math.sin(u * Math.PI) * 0.035
+  const sweep = side * length
+  const p0 = [anchorX - sweep * 0.5, anchorY - lift * 0.26, 0.79]
+  const p1 = [anchorX - sweep * 0.18, anchorY + lift * 0.82, 0.82]
+  const p2 = [anchorX + sweep * 0.2, anchorY + lift * 0.92, 0.83]
+  const p3 = [anchorX + sweep * 0.5, anchorY + lift * 0.05, 0.8]
+  return cubicPoint(t, p0, p1, p2, p3)
+}
+
+function noseBridgePoint(t) {
+  return cubicPoint(t, [0, 0.24, 0.94], [-0.045, -0.08, 1.02], [-0.035, -0.55, 0.99], [0, -0.88, 0.94])
+}
+
+function featureCurveDefinitions() {
+  const curves = []
+
+  ;[-1, 1].forEach((side) => {
+    curves.push({
+      key: `eye-${side}-upper`,
+      weight: 1.9,
+      points: curvePoints(86, (t) => eyeLidPoint(side, t, true)),
+    })
+    curves.push({
+      key: `eye-${side}-crease`,
+      weight: 0.7,
+      points: curvePoints(58, (t) => {
+        const x = side * 0.64 + (t - 0.5) * 0.76
+        const arch = Math.sin(t * Math.PI)
+        const cornerFade = Math.abs(t - 0.5) * 2
+        return [x, 0.56 + arch * 0.085 - cornerFade * 0.018, 0.84]
+      }),
+    })
+    curves.push({
+      key: `eye-${side}-lower`,
+      weight: 1.15,
+      points: curvePoints(70, (t) => eyeLidPoint(side, t, false)),
+    })
+    curves.push({
+      key: `eye-${side}-iris`,
+      weight: 0.75,
+      points: curvePoints(64, (t) => {
+        const angle = t * Math.PI * 2
+        return [side * 0.64 + Math.cos(angle) * 0.118, 0.43 + Math.sin(angle) * 0.088, 0.91]
+      }),
+    })
+    curves.push({
+      key: `eye-${side}-inner-corner`,
+      weight: 0.35,
+      points: curvePoints(24, (t) => {
+        const angle = -Math.PI * 0.58 + t * Math.PI * 1.16
+        return [side * 0.24 + Math.cos(angle) * 0.055 * side, 0.425 + Math.sin(angle) * 0.045, 0.87]
+      }),
+    })
+    curves.push({
+      key: `eye-${side}-outer-corner`,
+      weight: 0.35,
+      points: curvePoints(24, (t) => {
+        const angle = Math.PI * 0.42 + t * Math.PI * 1.16
+        return [side * 1.04 + Math.cos(angle) * 0.06 * side, 0.43 + Math.sin(angle) * 0.04, 0.86]
+      }),
+    })
+    for (let i = 0; i < 10; i++) {
+      curves.push({
+        key: `brow-${side}-${i}`,
+        weight: 0.22,
+        points: curvePoints(18, (t) => browStrokePoint(side, i, t)),
+      })
+    }
+  })
+
+  curves.push({
+    key: 'nose-bridge',
+    weight: 1.05,
+    points: curvePoints(72, (t) => noseBridgePoint(t)),
+  })
+  curves.push({
+    key: 'nose-tip',
+    weight: 0.8,
+    points: curvePoints(44, (t) => {
+      const angle = t * Math.PI * 2
+      return [Math.cos(angle) * 0.16, -0.9 + Math.sin(angle) * 0.095, 0.97]
+    }),
+  })
+  ;[-1, 1].forEach((side) => {
+    curves.push({
+      key: `nose-wing-${side}`,
+      weight: 0.55,
+      points: curvePoints(36, (t) => cubicPoint(t, [side * 0.36, -0.78, 0.84], [side * 0.3, -0.92, 0.91], [side * 0.18, -1.03, 0.93], [side * 0.04, -0.99, 0.92])),
+    })
+    curves.push({
+      key: `nostril-rim-${side}`,
+      weight: 0.38,
+      points: curvePoints(32, (t) => {
+        const angle = Math.PI * 0.12 + t * Math.PI * 1.76
+        return [side * 0.2 + Math.cos(angle) * 0.1, -0.99 + Math.sin(angle) * 0.047, 0.93]
+      }),
+    })
+  })
+
+  return curves
+}
+
+function buildFeatureLayers(isMobile) {
+  const rnd = rand(5489)
+  const curves = featureCurveDefinitions()
+  const count = isMobile ? MOBILE_FEATURE_COUNT : DESKTOP_FEATURE_COUNT
+  const targets = new Float32Array(count * 3)
+  const colors = new Float32Array(count * 3)
+  const weights = curves.map((curve) => curve.weight)
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0)
+
+  for (let i = 0; i < count; i++) {
+    let pick = rnd() * totalWeight
+    let curve = curves[0]
+    for (let j = 0; j < curves.length; j++) {
+      pick -= weights[j]
+      if (pick <= 0) {
+        curve = curves[j]
+        break
+      }
+    }
+
+    const point = curve.points[Math.floor(rnd() * curve.points.length)]
+    const jitter = curve.key.includes('brow') ? 0.034 : curve.key.includes('mouth') ? 0.022 : 0.018
+    const k = i * 3
+    const glow = curve.key.includes('eye') ? 0.98 : curve.key.includes('nose') ? 0.9 : 0.84
+    targets[k] = point[0] + (rnd() - 0.5) * jitter
+    targets[k + 1] = point[1] + (rnd() - 0.5) * jitter
+    targets[k + 2] = point[2] + (rnd() - 0.5) * 0.04
+    colors[k] = glow
+    colors[k + 1] = glow
+    colors[k + 2] = Math.min(1, glow + 0.06)
+  }
+
+  const segments = []
+  curves.forEach((curve) => {
+    for (let i = 1; i < curve.points.length; i += 2) {
+      segments.push(curve.points[i - 1], curve.points[i])
+    }
+  })
+
+  const lines = new Float32Array(segments.length * 3)
+  segments.forEach((point, index) => {
+    const k = index * 3
+    lines[k] = point[0]
+    lines[k + 1] = point[1]
+    lines[k + 2] = point[2]
+  })
+
+  return { count, targets, colors, lines }
+}
+
 function buildPortraitLines(isMobile, faceMap) {
   const rnd = rand(2659)
   if (faceMap) {
     const segments = []
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 1800; i++) {
       const point = faceMap[Math.floor(rnd() * faceMap.length)]
       if (point[3] < 0.34 && rnd() < 0.65) continue
       let nearest = null
       let best = 999
-      for (let tries = 0; tries < 18; tries++) {
+      for (let tries = 0; tries < 24; tries++) {
         const other = faceMap[Math.floor(rnd() * faceMap.length)]
         const distance = Math.hypot(point[0] - other[0], point[1] - other[1])
-        if (distance > 0.035 && distance < best && distance < 0.22) {
+        if (distance > 0.02 && distance < best && distance < 0.16) {
           nearest = other
           best = distance
         }
@@ -349,7 +626,54 @@ function buildPortraitLines(isMobile, faceMap) {
   return positions
 }
 
-export default function ParticleHead({ className = '' }) {
+function FeatureGuides() {
+  const lineClass = 'fill-none stroke-[0.018] drop-shadow-[0_0_8px_rgba(125,143,255,0.55)]'
+  const fineLineClass = 'fill-none stroke-[0.012] opacity-90'
+  const pointClass = 'stroke-[0.012]'
+
+  return (
+    <svg
+      className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+      viewBox="-3.7 -3.9 7.4 7.8"
+      preserveAspectRatio="xMidYMid meet"
+      aria-hidden="true"
+    >
+      <g
+        style={{
+          stroke: FEATURE_GUIDE_STROKE,
+          fill: FEATURE_GUIDE_FILL,
+        }}
+      >
+        <ellipse className={lineClass} cx="-0.64" cy="-0.42" rx="0.42" ry="0.145" />
+        <ellipse className={lineClass} cx="0.64" cy="-0.42" rx="0.42" ry="0.145" />
+        <circle className={pointClass} cx="-0.64" cy="-0.42" r="0.045" />
+        <circle className={pointClass} cx="0.64" cy="-0.42" r="0.045" />
+
+        <path className={lineClass} d="M -1.1 -0.74 C -0.88 -0.9, -0.52 -0.95, -0.2 -0.76" />
+        <path className={lineClass} d="M 0.2 -0.76 C 0.52 -0.95, 0.88 -0.9, 1.1 -0.74" />
+
+        <path className={lineClass} d="M 0 -0.18 C -0.035 0.22, -0.035 0.54, 0 0.83" />
+        <circle className={pointClass} cx="0" cy="0.88" r="0.065" />
+        <ellipse className={pointClass} cx="-0.2" cy="0.98" rx="0.085" ry="0.04" />
+        <ellipse className={pointClass} cx="0.2" cy="0.98" rx="0.085" ry="0.04" />
+        <path className={fineLineClass} d="M -0.36 0.8 C -0.28 0.92, -0.18 0.99, -0.04 0.99" />
+        <path className={fineLineClass} d="M 0.36 0.8 C 0.28 0.92, 0.18 0.99, 0.04 0.99" />
+
+        <path className={lineClass} d="M -0.5 1.48 C -0.28 1.36, -0.12 1.32, 0 1.36 C 0.12 1.32, 0.28 1.36, 0.5 1.48" />
+        <path className={lineClass} d="M -0.44 1.66 C -0.16 1.82, 0.16 1.82, 0.44 1.66" />
+        <path className={fineLineClass} d="M -0.54 1.55 C -0.24 1.57, 0.24 1.57, 0.54 1.55" />
+      </g>
+      <g className="font-mono text-[0.1px] uppercase tracking-[0.04em]" fill="rgba(125,143,255,0.85)">
+        <text x="-1.34" y="-0.48">eye.L</text>
+        <text x="0.9" y="-0.48">eye.R</text>
+        <text x="0.14" y="0.42">nose</text>
+        <text x="0.62" y="1.58">mouth</text>
+      </g>
+    </svg>
+  )
+}
+
+export default function ParticleHead({ className = '', debugFeatureGuides = false }) {
   const hostRef = useRef(null)
 
   useEffect(() => {
@@ -362,7 +686,7 @@ export default function ParticleHead({ className = '' }) {
       const host = hostRef.current
       const isMobile = window.matchMedia('(max-width: 640px)').matches
       const count = isMobile ? MOBILE_COUNT : DESKTOP_COUNT
-      const faceMap = await loadFaceMap(faceReferenceUrl, isMobile)
+      const faceMap = await loadFaceMap(faceGuideUrl, isMobile)
       if (!mounted || !hostRef.current) return
       const scene = new THREE.Scene()
       const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 100)
@@ -371,35 +695,83 @@ export default function ParticleHead({ className = '' }) {
       const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' })
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
       renderer.setClearColor(0x000000, 0)
+      renderer.domElement.style.display = 'block'
+      renderer.domElement.style.width = '100%'
+      renderer.domElement.style.height = '100%'
       host.appendChild(renderer.domElement)
 
       const field = buildHourglass(count, isMobile)
       const portrait = buildPortraitTarget(count, isMobile, faceMap)
+      const features = buildFeatureLayers(isMobile)
+      const featureField = buildHourglass(features.count, isMobile)
       const current = new Float32Array(field.positions.length)
       const currentColors = new Float32Array(field.colors.length)
+      const featureCurrent = new Float32Array(featureField.positions.length)
+      const featureCurrentColors = new Float32Array(featureField.colors.length)
       current.set(field.positions)
       currentColors.set(field.colors)
+      featureCurrent.set(featureField.positions)
+      featureCurrentColors.set(featureField.colors)
 
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(current, 3))
       geometry.setAttribute('color', new THREE.BufferAttribute(currentColors, 3))
 
       const material = new THREE.PointsMaterial({
-        size: isMobile ? 0.024 : 0.018,
+        size: isMobile ? 0.018 : 0.011,
         sizeAttenuation: true,
         vertexColors: true,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.72,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
 
       const group = new THREE.Group()
+      let targetPlaneGeometry = null
+      let targetPlaneMaterial = null
+      let targetPlaneTexture = null
+      if (faceMap?.texturePlane) {
+        targetPlaneTexture = new THREE.TextureLoader().load(faceGuideUrl)
+        targetPlaneTexture.colorSpace = THREE.SRGBColorSpace
+        targetPlaneGeometry = new THREE.PlaneGeometry(faceMap.texturePlane.size, faceMap.texturePlane.size)
+        targetPlaneMaterial = new THREE.MeshBasicMaterial({
+          map: targetPlaneTexture,
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        })
+        const targetPlane = new THREE.Mesh(targetPlaneGeometry, targetPlaneMaterial)
+        targetPlane.position.set(faceMap.texturePlane.x, faceMap.texturePlane.y, 0.02)
+        targetPlane.renderOrder = 0
+        group.add(targetPlane)
+      }
+
       const points = new THREE.Points(geometry, material)
+      points.renderOrder = 2
       group.add(points)
 
+      const featureGeometry = new THREE.BufferGeometry()
+      featureGeometry.setAttribute('position', new THREE.BufferAttribute(featureCurrent, 3))
+      featureGeometry.setAttribute('color', new THREE.BufferAttribute(featureCurrentColors, 3))
+      const featureMaterial = new THREE.PointsMaterial({
+        size: isMobile ? 0.012 : 0.008,
+        sizeAttenuation: true,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+      const featurePoints = new THREE.Points(featureGeometry, featureMaterial)
+      featurePoints.renderOrder = 3
+      group.add(featurePoints)
+
       const lineGeometry = new THREE.BufferGeometry()
-      lineGeometry.setAttribute('position', new THREE.BufferAttribute(buildPortraitLines(isMobile, faceMap), 3))
+      lineGeometry.setAttribute('position', new THREE.BufferAttribute(portrait.lines || buildPortraitLines(isMobile, faceMap), 3))
       const lineMaterial = new THREE.LineBasicMaterial({
         color: 0xdfe7ff,
         transparent: true,
@@ -408,8 +780,23 @@ export default function ParticleHead({ className = '' }) {
         depthWrite: false,
       })
       const lines = new THREE.LineSegments(lineGeometry, lineMaterial)
+      lines.renderOrder = 4
       group.add(lines)
-      group.rotation.z = -0.09
+
+      const featureLineGeometry = new THREE.BufferGeometry()
+      featureLineGeometry.setAttribute('position', new THREE.BufferAttribute(features.lines, 3))
+      const featureLineMaterial = new THREE.LineBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+      const featureLines = new THREE.LineSegments(featureLineGeometry, featureLineMaterial)
+      featureLines.renderOrder = 5
+      group.add(featureLines)
+
+      group.rotation.z = 0
       scene.add(group)
 
       const pointer = { x: 0, y: 0 }
@@ -422,6 +809,8 @@ export default function ParticleHead({ className = '' }) {
       const resize = () => {
         const rect = host.getBoundingClientRect()
         renderer.setSize(rect.width, rect.height, false)
+        renderer.domElement.style.width = '100%'
+        renderer.domElement.style.height = '100%'
         camera.aspect = rect.width / Math.max(rect.height, 1)
         camera.updateProjectionMatrix()
       }
@@ -466,12 +855,48 @@ export default function ParticleHead({ className = '' }) {
 
         geometry.attributes.position.needsUpdate = true
         geometry.attributes.color.needsUpdate = true
-        const targetY = pointer.x * (1 - morph * 0.45) + Math.sin(t * 0.12) * (0.12 - morph * 0.09)
-        const targetX = -pointer.y + Math.sin(t * 0.16) * (0.05 - morph * 0.025)
+
+        for (let i = 0; i < features.count; i++) {
+          const k = i * 3
+          const s = i * 4
+          const baseY = featureField.seeds[s]
+          const radius = featureField.seeds[s + 1]
+          const baseAngle = featureField.seeds[s + 2]
+          const phase = featureField.seeds[s + 3]
+          const twist = t * (0.14 + phase * 0.07) + baseY * 0.36
+          const angle = baseAngle + twist
+          const shell = 0.64 + phase * 0.4
+          const flight = Math.sin(morph * Math.PI) * (0.24 + phase * 0.18)
+          const faceBreath = Math.sin(t * 0.82 + phase * 7.6) * 0.01
+          const hx = Math.cos(angle) * radius * shell
+          const hy = baseY * 0.46 + Math.sin(t * 0.42 + phase * 8.7) * 0.026
+          const hz = Math.sin(angle) * radius * shell + Math.cos(t * 0.24 + phase * 8.1) * 0.12
+          const px = features.targets[k] + Math.sin(t * 0.76 + phase * 10.2) * faceBreath
+          const py = features.targets[k + 1] + Math.cos(t * 0.72 + phase * 9.4) * faceBreath
+          const pz = features.targets[k + 2] + Math.sin(t * 0.7 + phase * 6.8) * faceBreath
+
+          featureCurrent[k] = hx * (1 - morph) + px * morph + Math.cos(angle + t * 0.28) * flight
+          featureCurrent[k + 1] = hy * (1 - morph) + py * morph
+          featureCurrent[k + 2] = hz * (1 - morph) + pz * morph + Math.sin(angle + t * 0.28) * flight
+          featureCurrentColors[k] = featureField.colors[k] * (1 - morph) + features.colors[k] * morph
+          featureCurrentColors[k + 1] = featureField.colors[k + 1] * (1 - morph) + features.colors[k + 1] * morph
+          featureCurrentColors[k + 2] = featureField.colors[k + 2] * (1 - morph) + features.colors[k + 2] * morph
+        }
+
+        featureGeometry.attributes.position.needsUpdate = true
+        featureGeometry.attributes.color.needsUpdate = true
+        const interaction = 1 - smoothstep(0.45, 0.88, morph)
+        const targetY = pointer.x * interaction + Math.sin(t * 0.12) * (0.12 - morph * 0.11)
+        const targetX = -pointer.y * interaction + Math.sin(t * 0.16) * (0.05 - morph * 0.04)
         group.rotation.y += (targetY - group.rotation.y) * 0.035
         group.rotation.x += (targetX - group.rotation.x) * 0.03
-        group.rotation.z = -0.09 * (1 - morph) + Math.sin(t * 0.1) * 0.016
-        lineMaterial.opacity = smoothstep(0.72, 1, morph) * (isMobile ? 0.13 : 0.18)
+        group.rotation.z = Math.sin(t * 0.1) * 0.006
+        lineMaterial.opacity = smoothstep(0.72, 1, morph) * (isMobile ? 0.08 : 0.12)
+        featureMaterial.opacity = smoothstep(0.78, 1, morph) * 0.08
+        featureLineMaterial.opacity = smoothstep(0.86, 1, morph) * (isMobile ? 0.02 : 0.025)
+        if (targetPlaneMaterial) {
+          targetPlaneMaterial.opacity = smoothstep(0.82, 1, morph) * 0.52
+        }
         renderer.render(scene, camera)
         raf = requestAnimationFrame(animate)
       }
@@ -487,8 +912,15 @@ export default function ParticleHead({ className = '' }) {
         window.removeEventListener('resize', resize)
         geometry.dispose()
         material.dispose()
+        featureGeometry.dispose()
+        featureMaterial.dispose()
         lineGeometry.dispose()
         lineMaterial.dispose()
+        featureLineGeometry.dispose()
+        featureLineMaterial.dispose()
+        targetPlaneGeometry?.dispose()
+        targetPlaneMaterial?.dispose()
+        targetPlaneTexture?.dispose()
         renderer.dispose()
         renderer.domElement.remove()
       }
@@ -501,28 +933,9 @@ export default function ParticleHead({ className = '' }) {
   }, [])
 
   return (
-    <div
-      className={`relative overflow-visible ${className}`}
-      style={{
-        WebkitMaskImage: 'radial-gradient(ellipse at center, #000 58%, rgba(0,0,0,0.86) 68%, transparent 86%)',
-        maskImage: 'radial-gradient(ellipse at center, #000 58%, rgba(0,0,0,0.86) 68%, transparent 86%)',
-      }}
-    >
-      <style>
-        {`
-          @keyframes particle-face-reference-fade {
-            0%, 62% { opacity: 0; transform: translate(-50%, -52%) scale(0.92); }
-            100% { opacity: 0.34; transform: translate(-50%, -52%) scale(1); }
-          }
-        `}
-      </style>
-      <img
-        src={faceReferenceUrl}
-        alt=""
-        className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-[360px] w-[360px] object-contain mix-blend-screen sm:h-[440px] sm:w-[440px]"
-        style={{ animation: 'particle-face-reference-fade 11.5s ease forwards' }}
-      />
-      <div ref={hostRef} className="relative h-[520px] w-full sm:h-[640px]" aria-label="Three.js particle vortex field" />
+    <div className={`relative overflow-visible ${className}`}>
+      <div ref={hostRef} className="relative z-10 h-[680px] w-full sm:h-[820px]" aria-label="Three.js particle vortex field" />
+      {debugFeatureGuides ? <FeatureGuides /> : null}
     </div>
   )
 }
