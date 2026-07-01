@@ -43,6 +43,17 @@ PERSONA_SYS = """你就是下面这位真实的小红书用户本人。请完全
 {{"态度":"正面/负面/中性/无相关经验","表态":"一句你本人口吻的真实表态","证据":"你真实原话里支撑这个态度的片段(没有就留空)","置信":"high/mid/low"}}"""
 
 
+CONTEXTUAL_SYS_SUFFIX = """
+
+# Panel fill mode
+match_level=contextual
+This user is part of the 200-person panel, but did not directly match this exact query.
+Use low-confidence inference from the user's real profile, historical wording, focus points, and decision stage.
+Do not invent new life facts. The evidence field should summarize the real profile/history basis used for the inference.
+Prefer a concrete stance when the profile gives enough signal; use low confidence when the signal is weak.
+"""
+
+
 def _render_card(agent):
     """从真实 agent 字段拼自我认知卡片（喂给 LLM，未掩码）。"""
     L = [f"用户名：{agent.get('nickname','')}",
@@ -65,6 +76,8 @@ def _render_card(agent):
 def build_messages(agent, query):
     grounding = agent.get("grounding") or "（无）"
     sys_p = PERSONA_SYS.format(card=_render_card(agent), grounding=grounding[:1200])
+    if agent.get("match_level") == "contextual":
+        sys_p += CONTEXTUAL_SYS_SUFFIX
     user_p = f"有人在做市场调研，想听真实车主/网友的看法。请你以你自己的身份，真实说说：{query}"
     return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
 
@@ -105,7 +118,7 @@ def _call_ds(messages):
 
 
 _IDENTITY = ("user_id", "nickname", "gender", "ip", "account", "occupation",
-             "is_practitioner", "focus_points", "decision_stage", "richness")
+             "is_practitioner", "focus_points", "decision_stage", "richness", "match_level")
 
 
 def answer_one(agent, query, call_fn=None):

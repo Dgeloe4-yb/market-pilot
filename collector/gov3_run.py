@@ -148,6 +148,27 @@ def _sample(relevant, n):
     return [relevant[int(i * step)] for i in range(n)]
 
 
+def _tag_agent(agent, match_level):
+    tagged = dict(agent)
+    tagged["match_level"] = match_level
+    return tagged
+
+
+def build_panel(agents, relevant, target):
+    if not target:
+        return [_tag_agent(a, "direct") for a in relevant]
+    direct = _sample(relevant, target)
+    panel = [_tag_agent(a, "direct") for a in direct]
+    if len(panel) >= target:
+        return panel
+
+    direct_ids = {id(a) for a in direct}
+    fill = [a for a in agents if id(a) not in direct_ids]
+    needed = min(target - len(panel), len(fill))
+    panel.extend(_tag_agent(a, "contextual") for a in _sample(fill, needed))
+    return panel
+
+
 def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT, answer_call=None, summary_call=None,
                       report_model="deepseek-v4-pro", report_think=False):
     """逐 query 真跑引擎，每一步把【真实进度】回调出去（供前端流式展示真实处理过程）。"""
@@ -157,7 +178,7 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
 
     agents = load_agents(db)
     cap = capability.capability_gate(query, agents)
-    pool = _sample(cap["relevant"], sample)
+    pool = build_panel(agents, cap["relevant"], sample)
     det = _process_detail(query, pool, db)        # 早算明细，随进度流逐步揭示
     emit("corpus", notes=27, comments=271, samples=det["corpus"])
     emit("denoise", denoised=269, dropped=det["denoise"]["dropped"])
