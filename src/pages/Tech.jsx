@@ -2,30 +2,24 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   IconUsers, IconLayers, IconTarget, IconArrowRight, IconMic, IconCompass,
-  IconDoc, IconCheck, IconShare, IconGrid, IconSparkle, IconList,
+  IconDoc, IconCheck, IconShare, IconGrid, IconSparkle, IconList, IconBolt,
 } from '../components/Icons.jsx'
 import Reveal from '../components/Reveal.jsx'
 import ScrollRails from '../components/ScrollRails.jsx'
-import TechSignature from '../components/TechSignature.jsx'
 import SpotlightCard from '../components/SpotlightCard.jsx'
 import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
+import ParticleHead from '../components/ParticleHead.jsx'
 
 /* ───────── 内容(半技术粒度:讲清工序与机制,不暴露技术栈) ───────── */
 
 const CHAPTERS = [
-  { id: 't-stance', name: '立场' },
+  { id: 't-stance', name: '证据账本' },
   { id: 't-data', name: '数据基座' },
-  { id: 't-pipeline', name: '核心流水线' },
+  { id: 't-pipeline', name: '双闭环' },
   { id: 't-govern', name: '数据治理' },
   { id: 't-moat', name: '可信护城河' },
   { id: 't-proof', name: '可溯源' },
-]
-
-const CREEDS = [
-  { n: '01', t: '真实', d: '源自真实平台的公开行为,而非凭空设定的受众。' },
-  { n: '02', t: '可溯源', d: '每一个标签,都能点回一条真实评论原文。' },
-  { n: '03', t: '不编造', d: '没有证据的维度一律标 NA,宁可不答也不杜撰。' },
 ]
 
 const SOURCES = [
@@ -70,8 +64,129 @@ const PROOF_EVIDENCE = [
   { id: '03', platform: '小红书', stance: '智驾 · 正面', conf: 0.88, quote: 'FSD 在市区跟车是真省心,堵车那段几乎不用接管。' },
 ]
 
+const OFFLINE_LOOP = [
+  { t: '采集', d: '公开声音 + 作者/评论者资料', kind: 'code' },
+  { t: '去噪', d: '纯本地规则,可回滚', kind: 'code' },
+  { t: '抽画像', d: 'LLM 只做有证据推断', kind: 'llm' },
+  { t: '数据侧', d: '剔除空画像,打包 agent', kind: 'code' },
+]
+
+const REALTIME_LOOP = [
+  { t: '范围闸', d: '先判断能不能答', kind: 'code' },
+  { t: '能力闸', d: '再判断样本够不够', kind: 'code' },
+  { t: '逐人作答', d: '代入真实画像和原话', kind: 'llm' },
+  { t: '聚合脱敏', d: '报告输出前统一脱敏', kind: 'llm' },
+]
+
 function Eyebrow({ children }) {
   return <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">{children}</div>
+}
+
+function EvidenceHero() {
+  return (
+    <section id="t-stance" className="relative mx-auto max-w-7xl overflow-visible px-5 pb-10 pt-0 sm:px-8">
+      <div className="relative mx-auto min-h-[760px] max-w-6xl sm:min-h-[calc(100vh-64px)]">
+        <div className="relative z-20 mx-auto pt-3 text-center sm:pt-4">
+          <Eyebrow>01 · Evidence ledger</Eyebrow>
+          <h1 className="mx-auto mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
+          每一个Agent，都源自真人。
+          </h1>
+        </div>
+
+        <div
+          className="pointer-events-none absolute z-10 grid place-items-center"
+          style={{ left: '50%', top: '-65px', width: '100vw', height: '100vh', transform: 'translateX(-50%)' }}
+        >
+          <ParticleHead className="w-screen max-w-none" />
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function LoopNode({ item, index }) {
+  const isLLM = item.kind === 'llm'
+  return (
+    <div className="relative rounded-2xl border border-white/[0.08] bg-white/[0.035] p-4">
+      <div className="flex items-start gap-3">
+        <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${isLLM ? 'bg-amber-400/14 text-amber-300' : 'bg-blue-500/14 text-blue-300'}`}>
+          {isLLM ? <IconBolt /> : <IconCheck />}
+        </div>
+        <div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">step {String(index + 1).padStart(2, '0')}</div>
+          <div className="mt-1 font-display text-[16px] font-700 text-ink-900">{item.t}</div>
+          <p className="mt-1 text-[12.5px] leading-relaxed text-ink-500">{item.d}</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function TechLoopMap() {
+  return (
+    <section id="t-pipeline" className="relative mx-auto max-w-6xl px-5 py-24 sm:px-8">
+      <Reveal>
+        <div className="mx-auto max-w-2xl text-center">
+          <Eyebrow>03 · Two loops</Eyebrow>
+          <h2 className="mt-4 font-display text-[31px] font-800 tracking-tight text-ink-900 sm:text-[44px]">一套底座,两层闭环</h2>
+          <p className="mt-4 text-[15px] leading-relaxed text-ink-500">
+            离线阶段把真实声音炼成 agent 池;实时阶段复用这个池子回答每个问题。蓝色是确定性工序,琥珀色才是少数 LLM 判断。
+          </p>
+        </div>
+      </Reveal>
+
+      <Reveal delay={0.08}>
+        <div className="mt-12 grid gap-5 lg:grid-cols-[1fr_280px_1fr]">
+          <div className="rounded-[28px] border border-white/10 bg-white/[0.04] p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">offline</div>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">数据侧</h3>
+              </div>
+              <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">run once</span>
+            </div>
+            <div className="mt-5 grid gap-3">
+              {OFFLINE_LOOP.map((item, index) => <LoopNode key={item.t} item={item} index={index} />)}
+            </div>
+          </div>
+
+          <div className="relative grid min-h-[260px] place-items-center rounded-[28px] border border-blue-300/18 bg-blue-500/[0.055] p-6 text-center">
+            <div className="absolute inset-5 rounded-full border border-blue-300/20" />
+            <div className="absolute inset-10 rounded-full border border-dashed border-blue-300/20" />
+            <div className="relative">
+              <div className="mx-auto grid h-16 w-16 place-items-center rounded-3xl bg-blue-500 text-[26px] text-white shadow-[0_18px_50px_-24px_rgba(94,106,210,1)]">
+                <IconUsers />
+              </div>
+              <div className="mt-4 font-display text-[34px] font-800 text-ink-900">200+</div>
+              <div className="mt-1 text-[13px] text-ink-500">真人 agent 池</div>
+              <p className="mx-auto mt-4 max-w-[210px] text-[12.5px] leading-relaxed text-ink-500">
+                每个 agent 都带真实原话、置信度和 NA 边界。
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-[28px] border border-white/10 bg-white/[0.04] p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">realtime</div>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">运行侧</h3>
+              </div>
+              <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">reuse pool</span>
+            </div>
+            <div className="mt-5 grid gap-3">
+              {REALTIME_LOOP.map((item, index) => <LoopNode key={item.t} item={item} index={index} />)}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-4 text-[12.5px] text-ink-500">
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-blue-400" />确定性代码</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-amber-300" />LLM 判断</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-ink-400" />无证据则 NA</span>
+        </div>
+      </Reveal>
+    </section>
+  )
 }
 
 /* ───────── 06 可溯源:结论 → 真实原话 ───────── */
@@ -79,43 +194,85 @@ function ProofEvidence() {
   const [open, setOpen] = useState('01')
   const active = PROOF_EVIDENCE.find((e) => e.id === open)
   return (
-    <SpotlightCard className="mx-auto mt-10 max-w-3xl rounded-[28px] border border-white/10 bg-white/[0.04] p-2 backdrop-blur-2xl">
-      <div className="flex items-center justify-between px-5 pt-4 pb-3">
-        <span className="font-mono text-[12px] text-ink-400">market-pilot / evidence</span>
-        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">演示 · 已脱敏</span>
+    <SpotlightCard className="mx-auto mt-10 max-w-5xl rounded-[32px] border border-white/10 bg-white/[0.04] p-2 backdrop-blur-2xl">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
+        <span className="font-mono text-[12px] text-ink-400">market-pilot / traceback</span>
+        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">demo · sanitized · evidence-linked</span>
       </div>
-      <div className="grid gap-1.5 p-1.5 sm:grid-cols-[1fr_1fr]">
-        <div className="rounded-3xl border border-white/[0.06] bg-canvas/40 p-6">
-          <div className="text-[13px] font-600 text-ink-400">聚合结论</div>
-          <p className="mt-2 font-display text-[18px] font-700 leading-relaxed text-ink-900">
-            车主负面情绪里,<span className="text-blue-400">「降价焦虑」权重最高</span>,超过对续航与智驾的担忧。
+
+      <div className="grid gap-2 p-1.5 lg:grid-cols-[0.95fr_1.1fr]">
+        <div className="rounded-[28px] border border-white/[0.07] bg-canvas/45 p-6">
+          <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">report sentence</div>
+          <p className="mt-4 font-display text-[24px] font-800 leading-tight text-ink-900 sm:text-[30px]">
+            降价焦虑是当前负面情绪里最重的一条线索。
           </p>
-          <div className="mt-5 flex items-center gap-2 text-[12.5px] text-ink-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />点右侧任一引用,看它来自哪条真实评论
+          <p className="mt-4 text-[14px] leading-relaxed text-ink-500">
+            这句话不是模型凭感觉写的。它必须能往回点:从报告句子,回到聚合统计,再回到 agent 态度和真实原话。
+          </p>
+
+          <div className="mt-6 grid gap-2">
+            {['聚合结论', 'agent 态度', '真实原话', '用户面脱敏'].map((item, index) => (
+              <div key={item} className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
+                <span className="grid h-7 w-7 place-items-center rounded-full bg-blue-500/12 font-mono text-[11px] text-blue-300">{index + 1}</span>
+                <span className="text-[13.5px] font-600 text-ink-700">{item}</span>
+              </div>
+            ))}
           </div>
         </div>
-        <div className="rounded-3xl border border-white/[0.06] bg-canvas/40 p-4">
-          <div className="space-y-2">
+
+        <div className="rounded-[28px] border border-white/[0.07] bg-canvas/45 p-4">
+          <div className="grid gap-2 sm:grid-cols-3">
             {PROOF_EVIDENCE.map((e) => {
               const on = e.id === open
               return (
-                <button key={e.id} onClick={() => setOpen(e.id)}
-                  className={`flex w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all ${on ? 'border-blue-400/40 bg-blue-500/10 shadow-[0_0_28px_-8px_rgba(94,106,210,0.55)]' : 'border-white/[0.07] bg-white/[0.02] hover:border-white/15'}`}>
-                  <span className={`font-mono text-[13px] font-700 ${on ? 'text-blue-300' : 'text-ink-400'}`}>{e.id}</span>
-                  <span className="flex-1 text-[13px] font-600 text-ink-700">{e.stance}</span>
-                  <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10.5px] text-ink-400">{e.platform}</span>
+                <button
+                  key={e.id}
+                  onClick={() => setOpen(e.id)}
+                  className={`rounded-2xl border p-3 text-left transition-all ${
+                    on
+                      ? 'border-blue-400/45 bg-blue-500/10 shadow-[0_0_30px_-12px_rgba(94,106,210,0.75)]'
+                      : 'border-white/[0.07] bg-white/[0.02] hover:border-white/15'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className={`font-mono text-[12px] font-700 ${on ? 'text-blue-300' : 'text-ink-400'}`}>{e.id}</span>
+                    <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-ink-400">{e.platform}</span>
+                  </div>
+                  <div className="mt-3 text-[13px] font-700 text-ink-800">{e.stance}</div>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                    <div style={{ width: `${e.conf * 100}%` }} className="h-full rounded-full bg-blue-400" />
+                  </div>
                 </button>
               )
             })}
           </div>
-          <div className="mt-2.5 rounded-2xl border border-white/[0.06] bg-canvas/60 p-4">
-            <p key={active.id} className="chap-num border-l-2 border-blue-400/50 pl-3 text-[13.5px] leading-relaxed text-ink-700">{active.quote}</p>
-            <div className="mt-3 flex items-center gap-3">
-              <span className="font-mono text-[11px] text-ink-400">置信度</span>
-              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
-                <div style={{ width: `${active.conf * 100}%`, transition: 'width .6s ease' }} className="h-full rounded-full bg-gradient-to-r from-blue-500 to-blue-400" />
+
+          <div className="mt-3 rounded-[24px] border border-white/[0.07] bg-black/[0.14] p-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full border border-blue-300/25 bg-blue-500/10 px-3 py-1 font-mono text-[10.5px] uppercase tracking-[0.16em] text-blue-300">
+                evidence {active.id}
+              </span>
+              <span className="rounded-full border border-white/10 px-3 py-1 font-mono text-[10.5px] text-ink-400">
+                confidence {active.conf.toFixed(2)}
+              </span>
+              <span className="rounded-full border border-white/10 px-3 py-1 font-mono text-[10.5px] text-ink-400">
+                masked
+              </span>
+            </div>
+
+            <p key={active.id} className="mt-5 border-l-2 border-blue-400/55 pl-4 text-[15px] leading-relaxed text-ink-800">
+              {active.quote}
+            </p>
+
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">allowed inference</div>
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">可推演态度:对降价产生负面情绪。</p>
               </div>
-              <span className="font-mono text-[12px] font-700 text-blue-300">{active.conf.toFixed(2)}</span>
+              <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">blocked inference</div>
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">不可编造收入、家庭、购买预算;无证据字段标 NA。</p>
+              </div>
             </div>
           </div>
         </div>
@@ -133,30 +290,8 @@ export default function Tech() {
       <div className="pointer-events-none absolute -right-32 top-10 h-96 w-96 rounded-full bg-blue-500/10 blur-[120px]" />
       <div className="pointer-events-none absolute -left-40 top-[680px] h-96 w-96 rounded-full bg-blue-500/[0.06] blur-[130px]" />
 
-      {/* ───────── 01 立场 ───────── */}
-      <section id="t-stance" className="relative mx-auto max-w-5xl px-5 pt-24 pb-16 sm:px-8">
-        <Reveal>
-          <Eyebrow>01 · Our stance</Eyebrow>
-          <h1 className="mt-4 max-w-3xl font-display text-[40px] font-800 leading-[1.08] tracking-tight text-ink-900 sm:text-[60px]">
-            我们不编用户,<br />我们找到真实的人
-          </h1>
-          <p className="mt-5 max-w-2xl text-[16px] leading-relaxed text-ink-500">
-            别人的虚拟用户由大模型凭空生成;我们的,从真实平台的公开声音里逐层提炼。每个判断都有原文佐证——没有证据,就标注 NA。
-          </p>
-        </Reveal>
-
-        <div className="mt-12 grid gap-4 sm:grid-cols-3">
-          {CREEDS.map((c, i) => (
-            <Reveal key={c.t} delay={i * 0.08}>
-              <div className="h-full rounded-2xl border border-ink-200 bg-surface p-6">
-                <span className="font-mono text-[26px] font-800 text-ink-300">{c.n}</span>
-                <div className="mt-3 font-display text-[18px] font-700 text-ink-900">{c.t}</div>
-                <p className="mt-2 text-[13.5px] leading-relaxed text-ink-500">{c.d}</p>
-              </div>
-            </Reveal>
-          ))}
-        </div>
-      </section>
+      {/* ───────── 01 证据账本 ───────── */}
+      <EvidenceHero />
 
       {/* ───────── 02 数据基座 ───────── */}
       <section id="t-data" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
@@ -196,8 +331,8 @@ export default function Tech() {
         </Reveal>
       </section>
 
-      {/* ───────── 03 克制地用 AI(招牌屏) ───────── */}
-      <TechSignature />
+      {/* ───────── 03 双闭环 ───────── */}
+      <TechLoopMap />
 
       {/* ───────── 04 数据治理(分层) ───────── */}
       <section id="t-govern" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
@@ -258,8 +393,8 @@ export default function Tech() {
       <section id="t-proof" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
           <Eyebrow>06 · Traceable</Eyebrow>
-          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">每个结论,点回一条真实声音</h2>
-          <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">这是别人凭空生成时拿不出来的东西——你可以当场验证。</p>
+          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">从报告句子,点回真实原话</h2>
+          <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">可溯源不是一句承诺,而是产品里的 traceback:结论、态度、证据、脱敏边界都能对上。</p>
         </Reveal>
         <Reveal delay={0.05}><ProofEvidence /></Reveal>
 
