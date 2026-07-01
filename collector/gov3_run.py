@@ -8,7 +8,7 @@
 """
 import os, json, sqlite3
 from collections import Counter
-import gate, capability, answer, aggregate, mask, induce
+import gate, capability, answer, aggregate, mask, induce, persona_titles
 
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
@@ -145,26 +145,30 @@ def _persona_title(agent, tags):
     return "真实虚拟用户"
 
 
-def persona_cards(panel):
+def persona_cards(panel, title_call=None, use_llm_titles=False):
     """Build compact cards for the right-side persona cluster."""
     cards = []
     for agent in panel:
         m = mask.mask_agent(agent)
         tags = _persona_tags(agent)
         pid = agent.get("persona_id") or ""
+        title_raw = _persona_title(agent, tags)
         cards.append({
             "persona_id": pid,
             "avatar": _persona_avatar(pid),
-            "title": _persona_title(agent, tags),
+            "title": title_raw,
+            "title_raw": title_raw,
             "masked_nick": m["masked_nick"],
             "is_practitioner": m["is_practitioner"],
             "tags": tags,
+            "decision_stage": agent.get("decision_stage") or "",
+            "occupation": agent.get("occupation") or "",
             "stance": m["stance"],
             "grounding": m["grounding"],
             "match_level": agent.get("match_level", "direct"),
             "answered": False,
         })
-    return cards
+    return persona_titles.normalize_titles(cards, call_fn=title_call if use_llm_titles else (lambda _messages: ""))
 
 
 def _mask_one(a):
@@ -258,6 +262,7 @@ def build_panel(agents, relevant, target):
 
 
 def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT, answer_call=None, summary_call=None,
+                      title_call=None,
                       report_model="deepseek-v4-pro", report_think=False):
     """逐 query 真跑引擎，每一步把【真实进度】回调出去（供前端流式展示真实处理过程）。"""
     def emit(stage, **kw):
@@ -269,7 +274,7 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
     pool = build_panel(agents, cap["relevant"], sample)
     assign_persona_ids(pool)
     det = _process_detail(query, pool, db)        # 早算明细，随进度流逐步揭示
-    panel_cards = persona_cards(pool)
+    panel_cards = persona_cards(pool, title_call=title_call, use_llm_titles=True)
     emit("corpus", notes=27, comments=271, samples=det["corpus"])
     emit("denoise", denoised=269, dropped=det["denoise"]["dropped"])
     emit("match", relevant=cap["n_relevant"], aspects=cap["aspects"],
