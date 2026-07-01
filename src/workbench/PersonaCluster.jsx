@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
+import { chunkRows } from './respondentLayout.js'
 
 function getCardStatus(card, index, answeredCount) {
   if (card?.answered) return '已作答'
@@ -58,7 +59,7 @@ function Detail({ card, onClose }) {
       initial={{ opacity: 0, y: -4, height: 0 }}
       animate={{ opacity: 1, y: 0, height: 'auto' }}
       exit={{ opacity: 0, y: -4, height: 0 }}
-      className="overflow-hidden rounded-2xl border border-blue-200 bg-blue-50/35 p-4 xl:col-span-2 2xl:col-span-3"
+      className="overflow-hidden rounded-2xl border border-blue-200 bg-blue-50/35 p-4"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -84,9 +85,35 @@ function Detail({ card, onClose }) {
   )
 }
 
+function useResponsiveColumns() {
+  const ref = useRef(null)
+  const [columns, setColumns] = useState(1)
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    const update = () => {
+      const width = node.clientWidth
+      setColumns(width >= 920 ? 3 : width >= 620 ? 2 : 1)
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(node)
+    window.addEventListener('resize', update)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [])
+
+  return [ref, columns]
+}
+
 export default function PersonaCluster({ cards = [], answeredCount = 0, compact = false }) {
   const [selectedId, setSelectedId] = useState(null)
+  const [gridRef, columns] = useResponsiveColumns()
   const visible = useMemo(() => cards.slice(0, compact ? 12 : 200), [cards, compact])
+  const rows = useMemo(() => chunkRows(visible, columns), [visible, columns])
 
   if (!cards.length) return null
 
@@ -102,18 +129,28 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <motion.div layout className="grid gap-3 xl:grid-cols-2 2xl:grid-cols-3">
-          {visible.map((card, i) => (
-            <div key={card.persona_id || i} className="contents">
-              <PersonaCard
-                card={card}
-                index={i}
-                answeredCount={answeredCount}
-                active={card.persona_id === selectedId}
-                onSelect={(next) => setSelectedId((old) => old === next.persona_id ? null : next.persona_id)}
-              />
-              {card.persona_id === selectedId && <Detail card={card} onClose={() => setSelectedId(null)} />}
+      <div ref={gridRef} className="min-h-0 flex-1 overflow-y-auto p-4">
+        <motion.div layout className="space-y-3">
+          {rows.map((row, rowIndex) => (
+            <div key={row.map((card) => card.persona_id).join('-')} className="space-y-3">
+              <motion.div layout className="grid gap-3" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+                {row.map((card, colIndex) => {
+                  const index = rowIndex * columns + colIndex
+                  return (
+                    <PersonaCard
+                      key={card.persona_id || index}
+                      card={card}
+                      index={index}
+                      answeredCount={answeredCount}
+                      active={card.persona_id === selectedId}
+                      onSelect={(next) => setSelectedId((old) => old === next.persona_id ? null : next.persona_id)}
+                    />
+                  )
+                })}
+              </motion.div>
+              {row.some((card) => card.persona_id === selectedId) && (
+                <Detail card={row.find((card) => card.persona_id === selectedId)} onClose={() => setSelectedId(null)} />
+              )}
             </div>
           ))}
         </motion.div>
