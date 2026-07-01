@@ -22,12 +22,6 @@ const CHAPTERS = [
   { id: 't-proof', name: '可溯源' },
 ]
 
-const CREEDS = [
-  { n: '01', t: '真实', d: '源自真实平台的公开行为,而非凭空设定的受众。' },
-  { n: '02', t: '可溯源', d: '每一个标签,都能点回一条真实评论原文。' },
-  { n: '03', t: '不编造', d: '没有证据的维度一律标 NA,宁可不答也不杜撰。' },
-]
-
 const SOURCES = [
   { I: IconUsers, t: '公开社媒', d: '从主流社交平台的公开讨论中蒸馏可对话的真实人设,覆盖广泛人群画像。' },
   { I: IconMic, t: '深度访谈', d: '基于真实深度访谈构建,表达更细腻、动机更立体。' },
@@ -90,29 +84,14 @@ function Eyebrow({ children }) {
 
 function EvidenceHero() {
   return (
-    <section id="t-stance" className="relative mx-auto max-w-6xl px-5 pt-24 pb-16 sm:px-8">
-      <div className="grid items-center gap-10 lg:grid-cols-[0.9fr_1.1fr]">
-        <div>
-          <Eyebrow>01 · Evidence ledger</Eyebrow>
-          <h1 className="mt-4 max-w-3xl break-all font-display text-[29px] font-800 leading-[1.12] tracking-tight text-ink-900 sm:text-[58px] sm:leading-[1.08] sm:break-words">
-            我们不是让 AI 猜用户,<br />而是把真实声音<br className="sm:hidden" />炼成可作答的人
-          </h1>
-          <p className="mt-5 max-w-2xl break-all text-[15px] leading-relaxed text-ink-500 sm:break-words sm:text-[16px]">
-            Market Pilot 的核心不是“生成一个用户画像”,而是把真实公开表达逐层变成可审计的 agent 池。每一步都留下证据,没有证据就标 NA。
-          </p>
+    <section id="t-stance" className="relative mx-auto max-w-7xl px-5 pb-16 pt-20 sm:px-8 sm:pt-24">
+      <div className="mx-auto flex min-h-[760px] max-w-5xl flex-col items-center text-center">
+        <Eyebrow>01 · Evidence ledger</Eyebrow>
+        <h1 className="mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
+          每一个Agent，都源自的人。
+        </h1>
 
-          <div className="mt-8 grid gap-3 sm:grid-cols-3">
-            {CREEDS.map((c) => (
-              <div key={c.t} className="rounded-2xl border border-white/10 bg-white/[0.035] p-4">
-                <div className="font-mono text-[11px] text-blue-300">{c.n}</div>
-                <div className="mt-2 font-display text-[17px] font-700 text-ink-900">{c.t}</div>
-                <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-500">{c.d}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="min-w-0">
+        <div className="mt-[-10px] w-full max-w-[900px]">
           <ParticleHead />
         </div>
       </div>
