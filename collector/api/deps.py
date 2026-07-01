@@ -8,14 +8,14 @@ COOKIE_NAME = "mp_session"
 def current_user(request: Request):
     token = request.cookies.get(COOKIE_NAME)
     if not token:
-        raise HTTPException(status_code=401, detail="未登录")
+        raise HTTPException(status_code=401, detail="Not signed in")
     sess = db.get_session(token)
     if not sess:
-        raise HTTPException(status_code=401, detail="会话无效")
+        raise HTTPException(status_code=401, detail="Invalid session")
     if security.is_expired(sess["expires_at"]):
         db.delete_session(token)
-        raise HTTPException(status_code=401, detail="会话已过期")
+        raise HTTPException(status_code=401, detail="Session expired")
     user = db.get_user_by_id(sess["user_id"])
     if not user:
-        raise HTTPException(status_code=401, detail="用户不存在")
+        raise HTTPException(status_code=401, detail="User not found")
     return user

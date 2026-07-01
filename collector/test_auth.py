@@ -115,7 +115,7 @@ client.post("/api/auth/register", json={"email": "lock@test.com", "password": "p
 for _ in range(5):
     client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": "000000"})
 r = client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": "000000"})
-check("连错5次后该码作废", (r.status_code, r.json()["detail"]), (400, "验证码错误次数过多，请重新获取"))
+check("连错5次后该码作废", (r.status_code, r.json()["detail"]), (400, "Too many incorrect attempts. Please request a new code."))
 # 即便此后用真码也无效（已作废），需重发
 real = _codes["lock@test.com"]
 r = client.post("/api/auth/verify-code", json={"email": "lock@test.com", "code": real})
@@ -128,9 +128,9 @@ check("已激活邮箱再注册 409", r.status_code, 409)
 # 登录:未注册 / 密码错 / 正常
 ratelimit.reset()
 r = client.post("/api/auth/login", json={"email": "nobody@test.com", "password": "pw12345678"})
-check("未注册登录提示", (r.status_code, r.json()["detail"]), (401, "该邮箱未注册"))
+check("未注册登录提示", (r.status_code, r.json()["detail"]), (401, "This email is not registered"))
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "wrongpass1"})
-check("密码错提示", (r.status_code, r.json()["detail"]), (401, "密码错误"))
+check("密码错提示", (r.status_code, r.json()["detail"]), (401, "Incorrect password"))
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
 check("已激活登录成功", r.status_code, 200)
 check("登录设了 session cookie", "mp_session" in r.cookies, True)

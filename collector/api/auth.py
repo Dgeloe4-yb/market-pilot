@@ -14,7 +14,7 @@ VERIFYCODE_MAX, VERIFYCODE_WINDOW = 10, 5 * 60  # 验码:每 IP/每邮箱 5 分�
 CODE_COOLDOWN = 60        # 同邮箱+用途 60 秒重发冷却
 CODE_TTL_MIN = 10         # 验证码有效期(分钟)
 CODE_MAX_ATTEMPTS = 5     # 单码最多错 5 次
-RATE_LIMIT_MSG = "尝试过于频繁，请稍后再试"
+RATE_LIMIT_MSG = "Too many attempts. Please try again later."
 
 SESSION_DAYS = 30
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
@@ -31,7 +31,7 @@ def _check_send_limits(email: str, ip: str, purpose: str):
             and ratelimit.check(f"send:email:{email}", SENDCODE_MAX, SENDCODE_WINDOW)):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     if not ratelimit.check(f"cd:{email}:{purpose}", 1, CODE_COOLDOWN):
-        raise HTTPException(status_code=429, detail="验证码刚发送过，请稍后再试")
+        raise HTTPException(status_code=429, detail="A code was just sent. Please wait before requesting another one.")
 
 def _issue_code(email: str, user_id: int, purpose: str):
     """生成码 → 作废旧码存新码 → 发邮件。调用前应已过 _check_send_limits。"""
@@ -43,13 +43,13 @@ def _check_code(user_id: int, code: str, purpose: str):
     """返回 (ok, errmsg)。"""
     row = db.get_active_code(user_id, purpose)
     if not row or sec.is_expired(row["expires_at"]):
-        return False, "验证码无效或已过期"
+        return False, "The code is invalid or has expired"
     if row["attempts"] >= CODE_MAX_ATTEMPTS:
         db.use_code(row["id"], sec.now_iso())
-        return False, "验证码错误次数过多，请重新获取"
+        return False, "Too many incorrect attempts. Please request a new code."
     if row["token"] != code:
         db.incr_code_attempt(row["id"])
-        return False, "验证码错误"
+        return False, "Incorrect code"
     db.use_code(row["id"], sec.now_iso())
     return True, ""
 
@@ -59,7 +59,7 @@ def register(body: models.RegisterIn, request: Request):
     email = sec.normalize_email(body.email)
     u = db.get_user_by_email(email)
     if u and u["is_verified"]:
-        raise HTTPException(status_code=409, detail="该邮箱已注册")
+        raise HTTPException(status_code=409, detail="This email is already registered")
     _check_send_limits(email, ip, "verify")  # 限流前置，防止僵尸账号
     if u:
         uid = u["id"]
@@ -67,22 +67,22 @@ def register(body: models.RegisterIn, request: Request):
     else:
         uid = db.create_user(email, sec.hash_password(body.password), sec.now_iso())
     _issue_code(email, uid, "verify")
-    return {"ok": True, "needCode": True, "message": "验证码已发送，请查收"}
+    return {"ok": True, "needCode": True, "message": "Code sent. Please check your email."}
 
 @router.post("/send-code")
 def send_code(body: models.SendCodeIn, request: Request):
     ip = ratelimit.client_ip(request)
     email = sec.normalize_email(body.email)
     if body.purpose not in ("verify", "reset"):
-        raise HTTPException(status_code=400, detail="无效用途")
+        raise HTTPException(status_code=400, detail="Invalid code purpose")
     u = db.get_user_by_email(email)
     if not u:
-        raise HTTPException(status_code=404, detail="该邮箱未注册")
+        raise HTTPException(status_code=404, detail="This email is not registered")
     if body.purpose == "verify" and u["is_verified"]:
-        raise HTTPException(status_code=409, detail="该邮箱已激活，请直接登录")
+        raise HTTPException(status_code=409, detail="This email is already verified. Please sign in.")
     _check_send_limits(email, ip, body.purpose)
     _issue_code(email, u["id"], body.purpose)
-    return {"ok": True, "message": "验证码已发送"}
+    return {"ok": True, "message": "Code sent"}
 
 @router.post("/verify-code")
 def verify_code(body: models.VerifyCodeIn, resp: Response, request: Request):
@@ -93,7 +93,7 @@ def verify_code(body: models.VerifyCodeIn, resp: Response, request: Request):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     u = db.get_user_by_email(email)
     if not u:
-        raise HTTPException(status_code=404, detail="该邮箱未注册")
+        raise HTTPException(status_code=404, detail="This email is not registered")
     ok, err = _check_code(u["id"], body.code, "verify")
     if not ok:
         raise HTTPException(status_code=400, detail=err)
@@ -110,16 +110,16 @@ def login(body: models.LoginIn, resp: Response, request: Request):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     user = db.get_user_by_email(email)
     if not user:
-        raise HTTPException(status_code=401, detail="该邮箱未注册")
+        raise HTTPException(status_code=401, detail="This email is not registered")
     if not sec.verify_password(body.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="密码错误")
+        raise HTTPException(status_code=401, detail="Incorrect password")
     if not user["is_verified"]:
         try:
             _check_send_limits(email, ip, "verify")
             _issue_code(email, user["id"], "verify")
         except HTTPException:
             pass  # 近期已发码/限流：仍引导用户去输码（旧码可能仍有效）
-        return {"ok": True, "needCode": True, "message": "账号未激活，请输入验证码激活"}
+        return {"ok": True, "needCode": True, "message": "Account not activated. Enter the code to activate it."}
     _set_session_cookie(resp, user["id"])
     return {"ok": True, "email": email}
 
@@ -132,13 +132,13 @@ def reset(body: models.ResetIn, request: Request):
         raise HTTPException(status_code=429, detail=RATE_LIMIT_MSG)
     u = db.get_user_by_email(email)
     if not u:
-        raise HTTPException(status_code=404, detail="该邮箱未注册")
+        raise HTTPException(status_code=404, detail="This email is not registered")
     ok, err = _check_code(u["id"], body.code, "reset")
     if not ok:
         raise HTTPException(status_code=400, detail=err)
     db.update_password(u["id"], sec.hash_password(body.password))
     db.delete_user_sessions(u["id"])
-    return {"ok": True, "message": "密码已重置，请用新密码登录"}
+    return {"ok": True, "message": "Password reset. Please sign in with your new password."}
 
 @router.post("/logout")
 def logout(request: Request, resp: Response):
@@ -155,7 +155,7 @@ def me(user=Depends(current_user)):
 @router.post("/change-password")
 def change_password(body: models.ChangePasswordIn, user=Depends(current_user)):
     if not sec.verify_password(body.current_password, user["password_hash"]):
-        raise HTTPException(status_code=400, detail="当前密码错误")
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
     db.update_password(user["id"], sec.hash_password(body.new_password))
     db.delete_user_sessions(user["id"])
-    return {"ok": True, "message": "密码已修改，请重新登录"}
+    return {"ok": True, "message": "Password updated. Please sign in again."}
