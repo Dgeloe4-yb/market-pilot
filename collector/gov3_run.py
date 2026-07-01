@@ -10,6 +10,7 @@ import os, json, sqlite3
 from collections import Counter
 import gate, capability, answer, aggregate, mask, induce, persona_titles
 import dev_seed
+import display_i18n
 
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
@@ -33,9 +34,9 @@ def _dims(agents):
     fc, dc = Counter(), Counter()
     for a in agents:
         for x in (a.get("focus_points") or []):
-            fc[x] += 1
+            fc[display_i18n.translate_value(x)] += 1
         if a.get("decision_stage"):
-            dc[a["decision_stage"]] += 1
+            dc[display_i18n.translate_value(a["decision_stage"])] += 1
     return {"关注点": fc.most_common(8), "决策阶段": dc.most_common(6)}
 
 
@@ -121,12 +122,14 @@ def _persona_tags(agent, limit=6):
         values = value if isinstance(value, list) else ([value] if value else [])
         for item in values:
             item = str(item).strip()
-            if item and item not in tags:
+            item = display_i18n.translate_value(item)
+            if item and item != "NA" and item not in tags:
                 tags.append(item)
             if len(tags) >= limit:
                 return tags
     for item in agent.get("focus_points") or []:
-        if item and item not in tags:
+        item = display_i18n.translate_value(item)
+        if item and item != "NA" and item not in tags:
             tags.append(item)
         if len(tags) >= limit:
             break
@@ -163,8 +166,8 @@ def persona_cards(panel, title_call=None, use_llm_titles=False):
             "masked_nick": m["masked_nick"],
             "is_practitioner": m["is_practitioner"],
             "tags": tags,
-            "decision_stage": agent.get("decision_stage") or "",
-            "occupation": agent.get("occupation") or "",
+            "decision_stage": display_i18n.translate_value(agent.get("decision_stage") or ""),
+            "occupation": display_i18n.translate_value(agent.get("occupation") or ""),
             "stance": m["stance"],
             "grounding": m["grounding"],
             "match_level": agent.get("match_level", "direct"),
@@ -223,7 +226,7 @@ def _process_detail(query, pool, db=DB):
     kws = [kw for a in aspects for kw in capability.ASPECTS.get(a, [])]
     kept = [dict(r) for r in con.execute("SELECT text, likes, matched_rule FROM gov_comments WHERE status='kept' AND text!=''")]
     rel = [c for c in kept if any(k in c["text"].lower() for k in kws)] if kws else []
-    corpus = [{"text": mask.mask_text(c["text"]), "likes": c["likes"], "rule": c["matched_rule"]} for c in (rel or kept)[:6]]
+    corpus = [{"text": mask.mask_text(c["text"]), "likes": c["likes"], "rule": display_i18n.translate_value(c["matched_rule"])} for c in (rel or kept)[:6]]
     # ② 去噪：规则 + 被剔除记录（文本 + 判定原因），如实
     dropped = [dict(r) for r in con.execute("SELECT text, drop_reason FROM gov_comments WHERE status='dropped'")]
     denoise = {"dropped": len(dropped), "kept": 269,
