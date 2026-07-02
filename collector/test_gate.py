@@ -12,7 +12,7 @@ def check(name, got, want):
         print(f"      want: {want!r}")
     _res.append(ok)
 
-REJECT = "想要尝试更多，更多定制化内容，可以根据网页的联系方式找到我们！"
+REJECT = "This request is outside the current Tesla research dataset. For custom research or additional data coverage, contact us at contact@renlab.ai."
 
 # ===== tier1 正则快判：pass / reject / gray =====
 check("tier1·小红书+特斯拉→pass",
@@ -46,7 +46,8 @@ check("route·在吗→chat", gate.route("在吗")["kind"], "chat")
 check("route·域内研究→pass", gate.route("大家对特斯拉的真实反响")["kind"], "pass")
 check("route·域外研究→reject(商业话术)", gate.route("抖音上大家对奔驰的看法")["kind"], "reject")
 check("route·问好但带特斯拉→pass(不当闲聊)", gate.route("你好，特斯拉怎么样")["kind"], "pass")
-check("route·chat话术友好且引导特斯拉", "特斯拉" in gate.route("你好")["message"], True)
+check("route·chat话术友好且引导Tesla", "Tesla" in gate.route("你好")["message"], True)
+check("route·chat话术为英文", "小红书" in gate.route("你好")["message"], False)
 check("route·reject仍是固定商业话术", gate.route("抖音上大家对奔驰的看法")["message"], REJECT)
 
 print(f"\n{sum(_res)}/{len(_res)} passed")
