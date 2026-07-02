@@ -28,6 +28,11 @@ export function consumeResearchPrompt() {
   return q
 }
 
+export function clearResearchPrompt() {
+  const store = getStore()
+  store?.removeItem(KEY)
+}
+
 export function redirectAfterAuth(navigate, locationState) {
   const from = locationState?.from
   const prompt = from?.state?.prompt || consumeResearchPrompt()
@@ -40,4 +45,9 @@ export function redirectAfterAuth(navigate, locationState) {
     return
   }
   navigate(from?.pathname || '/', { replace: true, state: from?.state })
+}
+
+export function redirectAfterSignup(navigate) {
+  clearResearchPrompt()
+  navigate('/', { replace: true })
 }
