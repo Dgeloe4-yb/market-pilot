@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate, Link, useLocation } from 'react-router-dom'
 import { authApi } from '../auth/api.js'
 import { useAuth } from '../auth/AuthContext.jsx'
-import { redirectAfterAuth } from '../auth/researchIntent.js'
+import { redirectAfterSignup } from '../auth/researchIntent.js'
 import CodeInput from '../components/CodeInput.jsx'
 import AuthShell from '../components/AuthShell.jsx'
 
@@ -30,7 +30,7 @@ export default function Register() {
     try {
       await authApi.verifyCode(email, code)
       await refresh()
-      redirectAfterAuth(navigate, location.state)
+      redirectAfterSignup(navigate)
     } catch (e2) { setErr(e2.message) } finally { setBusy(false) }
   }
 
