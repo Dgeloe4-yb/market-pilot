@@ -216,7 +216,7 @@ export default function ProductShowcase() {
           See how the answer was built.
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
-          Not a persona invented from thin air. Every claim is backed by a respondent and a traceable source line.
+          Not a persona invented from thin air. Every claim is tied to a respondent and a reviewable signal.
         </p>
       </div>
 
@@ -229,8 +229,8 @@ export default function ProductShowcase() {
         <div>
           <SpotlightCard className="rounded-[24px] border border-white/10 bg-white/[0.035] p-3 backdrop-blur-2xl">
             <div className="mb-2.5 flex items-center justify-between px-1">
-              <span className="font-mono text-[11.5px] font-700 uppercase tracking-[0.18em] text-ink-500">01 · Pipeline</span>
-              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-ink-400">demo · sanitized</span>
+              <span className="font-mono text-[11.5px] font-700 uppercase tracking-[0.18em] text-ink-500">01 · Workflow</span>
+              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-ink-400">demo · privacy-safe</span>
             </div>
             <CardFrame label="market-pilot / pipeline" icon={IconCompass} bodyClassName="p-2">
               <div className="ps-scroll max-h-[440px] space-y-2 overflow-y-auto p-1.5">
@@ -289,7 +289,7 @@ export default function ProductShowcase() {
 
               <div className="mt-3">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-700 text-ink-500">
-                  <IconSparkle className="text-[12px] text-blue-400" />Quote wall · sanitized source lines
+                  <IconSparkle className="text-[12px] text-blue-400" />Selected respondent quotes
                 </div>
                 <div className="grid gap-1.5 sm:grid-cols-2">
                   {QUOTES.map((q) => (
@@ -306,7 +306,7 @@ export default function ProductShowcase() {
       </div>
 
       <p className="mt-5 text-center text-[12px] text-ink-400">
-        Demo sample only · data and respondents are sanitized · every production claim can be traced back sentence by sentence.
+        Demo sample only · personal details are masked · every production claim keeps its evidence trail.
       </p>
     </section>
   )

@@ -12,7 +12,7 @@ def check(name, cond):
 # ===== 域外 → 固定话术（走真实 tier1，无 LLM）=====
 r2 = run.run_query("我想看看在抖音上，大家对奔驰汽车的反响")
 check("reject·in_scope False", r2["in_scope"] is False)
-check("reject·固定话术", "找到我们" in r2["message"])
+check("reject·固定话术", "custom research" in r2["message"])
 
 # ===== 放行 → 装配契约（注入假作答/综述，limit=3 仅跑3个）=====
 fake_a = lambda m: '{"态度":"正面","表态":"还不错","证据":"太贵了但值","置信":"high"}'

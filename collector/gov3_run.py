@@ -188,8 +188,8 @@ def _mask_one(a):
         "is_practitioner": m["is_practitioner"],
         "focus_points": m["focus_points"], "decision_stage": m["decision_stage"],
         "态度": a.get("态度"), "置信": a.get("置信"),
-        "表态": display_i18n.user_facing_english(statement, "Source-backed respondent view available."),
-        "证据": display_i18n.user_facing_english(evidence, "Source-backed evidence available."),
+        "表态": display_i18n.user_facing_english(statement, "Respondent view reviewed."),
+        "证据": display_i18n.user_facing_english(evidence, "Evidence reviewed."),
     }
 
 

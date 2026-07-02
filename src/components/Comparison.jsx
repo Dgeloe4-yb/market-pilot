@@ -2,7 +2,7 @@ import SpotlightCard from './SpotlightCard.jsx'
 import { IconUsers, IconCheck } from './Icons.jsx'
 
 const FAKE_FLOW = ['one query', 'LLM invents', 'a persona']
-const REAL_FLOW = ['query + platform', 'real voices', 'data pipeline', 'traceable respondents']
+const REAL_FLOW = ['query + platform', 'real voices', 'analysis workflow', 'traceable respondents']
 
 function Flow({ steps, tone }) {
   const color = tone === 'real' ? 'text-blue-300' : 'text-ink-400'
@@ -30,7 +30,7 @@ export default function Comparison() {
           Others invent personas.<br />We find respondents.
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
-          A respondent should not be a writing style. It should be grounded in someone real.
+          A respondent should not be a writing style. It should start from someone real.
         </p>
       </div>
 

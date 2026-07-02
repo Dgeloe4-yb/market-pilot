@@ -78,7 +78,7 @@ function BriefFrame({ cat, idx, activeIndex }) {
 
       <div className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
         <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
-          demo · sanitized · evidence-linked
+          demo · privacy-safe · evidence-linked
         </div>
         <div className="flex gap-1.5">
           {cat.items.map((_, itemIdx) => (

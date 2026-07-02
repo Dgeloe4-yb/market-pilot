@@ -21,7 +21,7 @@ const CHAPTERS = [
 ]
 
 const SOURCES = [
-  { I: IconUsers, t: 'Public social data', d: 'Turn public conversations from major platforms into grounded, respondent-like profiles.' },
+  { I: IconUsers, t: 'Public social data', d: 'Turn public conversations from major platforms into evidence-rich respondent profiles.' },
   { I: IconMic, t: 'Depth interviews', d: 'Use interview material when motivation, language, and nuance matter more than volume.' },
   { I: IconGrid, t: 'Private panels', d: 'Bring first-party data to build a reusable respondent base for your own category.' },
 ]
@@ -35,8 +35,8 @@ const GOVERN = [
 const MOAT = [
   { I: IconTarget, t: 'Two gates', d: 'A scope gate checks whether the question is answerable; a capability gate checks whether there is enough evidence.' },
   { I: IconCheck, t: 'NA discipline', d: 'Missing evidence is marked as NA. A thinner answer is better than a confident hallucination.' },
-  { I: IconUsers, t: 'Respondent rules', d: 'Agents infer attitudes only from grounded profile context, and every answer must cite its own source language.' },
-  { I: IconShare, t: 'Targeted masking', d: 'Internally traceable, externally sanitized. Phone numbers, handles, and sensitive details are masked with intent.' },
+  { I: IconUsers, t: 'Respondent rules', d: 'Agents infer attitudes only from profile context, and every answer must stay tied to evidence.' },
+  { I: IconShare, t: 'Targeted masking', d: 'Traceable inside the system, privacy-safe in the product. Phone numbers, handles, and sensitive details are masked with intent.' },
 ]
 
 const TECH_LOGOS = [
@@ -82,8 +82,8 @@ const OFFLINE_LOOP = [
 const REALTIME_LOOP = [
   { t: 'Scope gate', d: 'Check whether the question can be answered', kind: 'code' },
   { t: 'Evidence gate', d: 'Check whether the sample is strong enough', kind: 'code' },
-  { t: 'Respond one by one', d: 'Ground each answer in profile and source language', kind: 'llm' },
-  { t: 'Aggregate and mask', d: 'Sanitize sensitive details before delivery', kind: 'llm' },
+  { t: 'Respond one by one', d: 'Tie each answer to profile evidence', kind: 'llm' },
+  { t: 'Aggregate and mask', d: 'Mask sensitive details before delivery', kind: 'llm' },
 ]
 
 function Eyebrow({ children }) {
@@ -170,7 +170,7 @@ function TechLoopMap() {
               <div className="mt-4 font-display text-[34px] font-800 text-ink-900">200+</div>
               <div className="mt-1 text-[13px] text-ink-500">respondent agents</div>
               <p className="mx-auto mt-4 max-w-[210px] text-[12.5px] leading-relaxed text-ink-500">
-                Each agent keeps source language, confidence, and NA boundaries.
+                Each agent keeps source evidence, confidence, and NA boundaries.
               </p>
             </div>
           </div>
@@ -206,7 +206,7 @@ function ProofEvidence() {
     <SpotlightCard className="mx-auto mt-10 max-w-5xl rounded-[32px] border border-white/10 bg-white/[0.04] p-2 backdrop-blur-2xl">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
         <span className="font-mono text-[12px] text-ink-400">market-pilot / traceback</span>
-        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">demo · sanitized · evidence-linked</span>
+        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">demo · privacy-safe · evidence-linked</span>
       </div>
 
       <div className="grid gap-2 p-1.5 lg:grid-cols-[0.95fr_1.1fr]">
@@ -220,7 +220,7 @@ function ProofEvidence() {
           </p>
 
           <div className="mt-6 grid gap-2">
-            {['Aggregated claim', 'Respondent stance', 'Source language', 'User-facing masking'].map((item, index) => (
+            {['Aggregated claim', 'Respondent stance', 'Source evidence', 'User-facing masking'].map((item, index) => (
               <div key={item} className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
                 <span className="grid h-7 w-7 place-items-center rounded-full bg-blue-500/12 font-mono text-[11px] text-blue-300">{index + 1}</span>
                 <span className="text-[13.5px] font-600 text-ink-700">{item}</span>
@@ -405,7 +405,7 @@ export default function Tech() {
         <Reveal>
           <Eyebrow>06 · Traceback</Eyebrow>
           <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
-            Click from a report sentence back to source language.
+            Click from a report sentence back to the evidence.
           </h2>
           <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
             Traceability is built into the workflow: final claims, respondent attitudes, evidence lines, and masking rules have to line up.

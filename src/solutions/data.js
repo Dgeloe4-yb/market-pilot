@@ -19,7 +19,7 @@ export const SCENARIO_CATEGORIES = [
     key: 'audience', icon: 'users', title: 'Audience and positioning', kicker: 'Who it is really for',
     items: [
       { q: 'Who actually cares about this product, and how do they cluster?', deliver: 'Audience segments, each with its core buying trigger.' },
-      { q: 'Is anti-aging or barrier repair the stronger positioning angle?', deliver: 'Positioning acceptance comparison with source-backed rationale.' },
+      { q: 'Is anti-aging or barrier repair the stronger positioning angle?', deliver: 'Positioning acceptance comparison with evidence-backed rationale.' },
       { q: 'Why are they not buying? What are the top five objections?', deliver: 'A purchase-barrier map, grounded in respondent quotes.' },
     ],
   },
