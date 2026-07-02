@@ -9,11 +9,11 @@ import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.js
 
 const API = ''
 const RANK = { start: 0, corpus: 1, denoise: 2, match: 3, answer: 4, aggregate: 5, done: 6 }
-const STEP_TITLES = ['Corpus retrieval', 'Noise cleanup', 'Matched respondents', 'Responses and synthesis']
+const STEP_TITLES = ['Collect sources', 'Clean signal', 'Match respondents', 'Analyze responses']
 const STEP_DESC = [
-  () => 'Searching across 27 Tesla posts and 271 comments',
-  () => 'Removing low-signal noise and keeping 269 usable records',
-  (p, r) => `205 grounded respondents loaded, ${p.relevant ?? r?.provenance?.relevant ?? '...'} profiles have relevant signals`,
+  () => 'Reviewing 27 Tesla posts and 271 comments',
+  () => 'Filtering low-signal records and keeping 269 usable comments',
+  (p, r) => `205 respondent profiles loaded, ${p.relevant ?? r?.provenance?.relevant ?? '...'} show relevant signals`,
   (p, r) => `${p.done ?? r?.provenance?.answered ?? 0} / ${p.total ?? p.answered_total ?? r?.provenance?.answered ?? '...'} respondents have answered`,
 ]
 
@@ -78,7 +78,7 @@ function MatchedCard({ u }) {
       <Triples stance={u.stance} />
       {u.grounding && (
         <details className="mt-1.5">
-          <summary className="cursor-pointer text-[11.5px] text-blue-500">Source basis</summary>
+          <summary className="cursor-pointer text-[11.5px] text-blue-500">Why this matched</summary>
           <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-2 text-[11px] leading-relaxed text-ink-500">{u.grounding}</pre>
         </details>
       )}
@@ -91,15 +91,15 @@ function StepBody({ i, p, r }) {
     const s = p.samples || r?.process?.corpus || []
     return (
       <div className="space-y-2">
-        <Sub n={0}>Loaded 27 Tesla source posts after tier-1 and tier-2 topic gates.</Sub>
-        <Sub n={1}>Collected top-engagement commenters from each post, yielding 271 comments.</Sub>
+        <Sub n={0}>Loaded 27 Tesla posts that match the research scope.</Sub>
+        <Sub n={1}>Collected high-engagement comments from those posts, yielding 271 records.</Sub>
         <Sub n={2} extra={s.length ? (
           <div className="mt-1.5 space-y-1">{s.slice(0, 5).map((c, k) => (
             <div key={k} className="rounded-lg bg-ink-50 px-2.5 py-1.5 text-[12px] text-ink-600">
               "{c.text}"<span className="ml-1 text-[11px] text-ink-400">· {c.likes ?? 0} likes{c.rule ? ` · matched: ${c.rule}` : ''}</span>
             </div>
           ))}</div>
-        ) : <Dots />}>Retrieved relevant comments for this question, including engagement and match rules.</Sub>
+        ) : <Dots />}>Selected comments with enough signal for this question.</Sub>
       </div>
     )
   }
@@ -110,8 +110,8 @@ function StepBody({ i, p, r }) {
       <div className="space-y-2">
         <Sub n={0} extra={
           <div className="mt-1 flex flex-wrap gap-1">{['empty placeholder', 'punctuation only', 'mention or emoji only', 'zero-signal repetition'].map((x, k) => <span key={k} className="rounded border border-ink-200 bg-surface px-1.5 text-[11px] text-ink-500">{x}</span>)}</div>
-        }>Deterministic cleanup rules</Sub>
-        <Sub n={1}>Scanned 271 records, removed <b className="text-ink-700">{d}</b> noisy records, and kept <b className="text-ink-700">269</b> usable records with lineage preserved.</Sub>
+        }>Cleanup rules</Sub>
+        <Sub n={1}>Scanned 271 records, removed <b className="text-ink-700">{d}</b> low-signal records, and kept <b className="text-ink-700">269</b> usable comments.</Sub>
         {ex.length > 0 && (
           <Sub n={2} extra={
             <div className="mt-1.5 space-y-1">{ex.map((e, k) => (
@@ -120,7 +120,7 @@ function StepBody({ i, p, r }) {
                 <span className="ml-auto shrink-0 rounded-full bg-ink-200 px-1.5 text-[10.5px] text-ink-500">{e.reason}</span>
               </div>
             ))}</div>
-          }>Removed records with reason codes</Sub>
+          }>Removed records with clear reasons</Sub>
         )}
       </div>
     )
@@ -130,10 +130,10 @@ function StepBody({ i, p, r }) {
     const asp = (p.aspects || r?.aspects || [])
     return (
       <div className="space-y-2">
-        <Sub n={0}>Loaded 205 grounded respondent profiles, each structured as value, confidence, and evidence.</Sub>
+        <Sub n={0}>Loaded 205 respondent profiles, each with signals, confidence, and review notes.</Sub>
         <Sub n={2} extra={m.length ? (
           <div className="mt-1.5 space-y-1.5">{m.slice(0, 6).map((u, k) => <MatchedCard key={k} u={u} />)}</div>
-        ) : <Dots />}>Matched <b className="text-ink-700">{p.relevant ?? r?.provenance?.relevant ?? '...'}</b> respondents with relevant signals and source evidence.</Sub>
+        ) : <Dots />}>Matched <b className="text-ink-700">{p.relevant ?? r?.provenance?.relevant ?? '...'}</b> respondents with relevant buying signals.</Sub>
       </div>
     )
   }
@@ -165,8 +165,8 @@ function StepBody({ i, p, r }) {
           ))}</div>
         ) : <Dots />
       }>{p.done ?? r?.provenance?.answered ?? 0} / {p.total ?? p.answered_total ?? r?.provenance?.answered ?? '...'} respondents answered in parallel.</Sub>
-      <Sub n={1}>Evidence discipline: every stance must cite source-backed signals. Unsupported claims are left out.</Sub>
-      <Sub n={2}>Aggregate into attitude distribution and a concise research synthesis.</Sub>
+      <Sub n={1}>Each response is checked against the respondent profile.</Sub>
+      <Sub n={2}>Summarize response patterns into the final report.</Sub>
     </div>
   )
 }
@@ -293,7 +293,7 @@ export default function Research({ replay }) {
     <div className="flex h-screen flex-col bg-canvas">
       <header className="flex h-14 items-center justify-between border-b border-ink-200 bg-surface/80 px-4 backdrop-blur-xl sm:px-6">
         <Logo />
-        <button onClick={() => navigate('/')} className="rounded-full border border-ink-200 px-3 py-1.5 text-[13px] font-600 text-ink-700 hover:border-blue-200 hover:text-blue-600">New research</button>
+        <button onClick={() => navigate('/')} className="rounded-full border border-ink-200 px-3 py-1.5 text-[13px] font-600 text-ink-700 hover:border-blue-200 hover:text-blue-600">Back to Home</button>
       </header>
 
       <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
@@ -304,7 +304,7 @@ export default function Research({ replay }) {
           <div className="mt-4 flex gap-3">
             <img src="/favicon.svg" alt="Market Pilot" className="h-8 w-8 shrink-0 rounded-xl ring-1 ring-ink-200" />
             <div className="rounded-2xl rounded-tl-md bg-surface px-4 py-3 text-[14px] leading-relaxed text-ink-700 ring-1 ring-ink-200">
-              {phase === 'chat' ? 'Hi.' : phase === 'reject' ? 'This question is outside the current grounded data scope.' : 'Got it. I will run the real data pipeline step by step, show the internal processing, then open the source trail when the run is complete.'}
+              {phase === 'chat' ? 'Hi.' : phase === 'reject' ? 'This question is outside the current research scope.' : 'Got it. I’ll build the respondent panel, run the analysis, and open the evidence trail when it’s ready.'}
             </div>
           </div>
 
@@ -375,7 +375,7 @@ export default function Research({ replay }) {
           )}
 
           {phase === 'error' && <div className="mt-4 text-[13px] text-ink-500">Error: {error}. Make sure the collector service is running on :8001.</div>}
-          <div className="mt-auto pt-6 text-[11px] text-ink-400">Source: real REDnote Tesla data · personal information is masked · AI-generated synthesis</div>
+          <div className="mt-auto pt-6 text-[11px] text-ink-400">Source: REDnote Tesla conversations · personal information masked · AI-assisted research output</div>
         </div>
 
         <div className="hidden min-h-0 p-4 lg:flex lg:flex-col">
@@ -399,8 +399,8 @@ export default function Research({ replay }) {
             {activeRightView === 'empty' && (
                 <div key="e" className="flex h-full flex-col items-center justify-center rounded-3xl border-2 border-dashed border-ink-200 text-center">
                   <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-50 text-blue-400"><IconSparkle className="text-[26px]" /></div>
-                  <p className="mt-4 text-[14px] font-600 text-ink-600">{phase === 'reject' ? 'Outside the grounded data scope' : phase === 'chat' ? 'Waiting for your research question' : 'Generating grounded insight'}</p>
-                  <p className="mt-1 text-[12.5px] text-ink-400">{phase === 'reject' ? 'Try a Tesla x REDnote question.' : phase === 'chat' ? 'Ask what REDnote users really think about Tesla.' : 'The data pipeline is running...'}</p>
+                  <p className="mt-4 text-[14px] font-600 text-ink-600">{phase === 'reject' ? 'Outside the current research scope' : phase === 'chat' ? 'Waiting for your research question' : 'Preparing your analysis'}</p>
+                  <p className="mt-1 text-[12.5px] text-ink-400">{phase === 'reject' ? 'Try a Tesla and REDnote question.' : phase === 'chat' ? 'Ask what REDnote users really think about Tesla.' : 'The respondent panel is being prepared.'}</p>
                 </div>
             )}
           </div>

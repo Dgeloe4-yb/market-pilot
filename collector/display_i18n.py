@@ -166,7 +166,7 @@ def has_cjk(text):
     return bool(re.search(r"[\u3400-\u9fff]", str(text or "")))
 
 
-def user_facing_english(text, fallback="Source-backed evidence available."):
+def user_facing_english(text, fallback="Evidence reviewed."):
     """Return English-only display text for user-facing surfaces.
 
     Prompts ask the LLM for English, but source evidence is Chinese. This is a
@@ -196,7 +196,7 @@ def translate_value(value):
     for needles, label in PHRASE_RULES:
         if all(n in text for n in needles):
             return label
-    return "Source-backed signal" if has_cjk(text) else text
+    return "Relevant signal" if has_cjk(text) else text
 
 
 def translate_values(values):
@@ -209,7 +209,7 @@ def translate_values(values):
 
 
 def evidence_label(text):
-    return "Source evidence available" if text else ""
+    return "Evidence reviewed" if text else ""
 
 
 def source_basis_from_stance(stance):
@@ -228,12 +228,12 @@ def source_basis_from_stance(stance):
         if len(phrases) >= 4:
             break
     if not phrases:
-        return "Source-backed respondent evidence is available internally."
-    return "Source-backed signals: " + "; ".join(phrases[:4]) + "."
+        return "Relevant evidence is available."
+    return "Relevant signals: " + "; ".join(phrases[:4]) + "."
 
 
 def source_comment_label(rule=None):
     rule_label = translate_value(rule)
     if rule_label and rule_label != "NA" and not has_cjk(rule_label):
-        return f"Source comment available. Matched signal: {rule_label}."
-    return "Source comment available."
+        return f"Relevant comment found. Signal: {rule_label}."
+    return "Relevant comment found."

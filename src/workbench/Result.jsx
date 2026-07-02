@@ -24,7 +24,7 @@ function Voice({ v }) {
             <span className="text-[11.5px] text-ink-400">· {v.置信}</span>
           </div>
           {v.表态 && <p className="mt-2 text-[13.5px] leading-relaxed text-ink-700">{v.表态}</p>}
-          {v.证据 && <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">Evidence: {v.证据}</p>}
+          {v.证据 && <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">Basis: {v.证据}</p>}
         </div>
       </div>
     </div>
@@ -33,7 +33,7 @@ function Voice({ v }) {
 
 const TOC = [
   ['s-sum', 'Executive summary'], ['s-find', 'Key findings'], ['s-sent', 'Core concerns'], ['s-dim', 'Dimension deep dive'],
-  ['s-seg', 'Segments'], ['s-cons', 'Consensus / tension'], ['s-or', 'Opportunities / risks'], ['s-quote', 'Quote wall'],
+  ['s-seg', 'Segments'], ['s-cons', 'Consensus / tension'], ['s-or', 'Opportunities / risks'], ['s-quote', 'Selected quotes'],
   ['s-voice', 'Representative voices'], ['s-adv', 'Actions'], ['s-lim', 'Limits'],
 ]
 
@@ -128,7 +128,7 @@ export default function Result({ data }) {
 
       {/* 金句墙 */}
       {rep.金句墙?.length > 0 && (
-        <Section id="s-quote" title="Quote wall · sanitized source lines">
+        <Section id="s-quote" title="Selected respondent quotes">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {rep.金句墙.map((q, i) => (
               <div key={i} className="rounded-xl border border-ink-100 bg-ink-50/50 p-3">
@@ -140,9 +140,9 @@ export default function Result({ data }) {
       )}
 
       {/* 代表性声音 */}
-      <Section id="s-voice" title={<span>Representative voices · sanitized <span className="font-500 text-ink-400">· mirrors the real attitude distribution</span></span>}>
+      <Section id="s-voice" title={<span>Representative voices <span className="font-500 text-ink-400">· balanced to reflect the overall pattern</span></span>}>
         <div className="space-y-2.5">{voices.map((v, i) => <Voice key={i} v={v} />)}</div>
-        {all.length > voices.length && <button onClick={() => setExpanded((e) => !e)} className="mt-3 w-full rounded-xl border border-blue-200 bg-blue-50/50 py-2.5 text-[13px] font-600 text-blue-600 hover:bg-blue-50">{expanded ? 'Collapse' : `Show all ${all.length} respondent answers, sanitized`}</button>}
+        {all.length > voices.length && <button onClick={() => setExpanded((e) => !e)} className="mt-3 w-full rounded-xl border border-blue-200 bg-blue-50/50 py-2.5 text-[13px] font-600 text-blue-600 hover:bg-blue-50">{expanded ? 'Collapse' : `Show all ${all.length} respondent answers`}</button>}
         {expanded && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mt-3 space-y-2.5">{all.map((v, i) => <Voice key={i} v={v} />)}</motion.div>}
       </Section>
 
@@ -156,7 +156,7 @@ export default function Result({ data }) {
       {/* 局限 */}
       {(rep.局限 || data.honesty) && (
         <div id="s-lim" className="mt-4 mb-2 scroll-mt-12 rounded-2xl border border-dashed border-ink-200 bg-ink-50/40 p-4 text-[12.5px] leading-relaxed text-ink-500">
-          <span className="font-700 text-ink-600">Limits and honesty boundary: </span>{rep.局限}{data.honesty ? ` (${data.honesty})` : ''}
+          <span className="font-700 text-ink-600">Limits: </span>{rep.局限}{data.honesty ? ` (${data.honesty})` : ''}
         </div>
       )}
     </div>

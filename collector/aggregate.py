@@ -138,7 +138,7 @@ def mask_report(rep):
     def m(s):
         if not isinstance(s, str):
             return s
-        return display_i18n.user_facing_english(mask.mask_text(s), "Source-backed report finding available.")
+        return display_i18n.user_facing_english(mask.mask_text(s), "Finding reviewed.")
     ca = rep.get("共识与争议") or {}
     mr = rep.get("机会与风险") or {}
     out = {

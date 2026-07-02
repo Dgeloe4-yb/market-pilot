@@ -123,8 +123,8 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
       <div className="shrink-0 border-b border-ink-200 px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="text-[13px] font-800 text-ink-800">{cards.length} respondent profiles ready</div>
-            <div className="mt-0.5 text-[12px] text-ink-400">Profiles appear after step three; answer states light up during step four.</div>
+            <div className="text-[13px] font-800 text-ink-800">{cards.length} respondents ready</div>
+            <div className="mt-0.5 text-[12px] text-ink-400">Profiles appear after matching; response status updates during analysis.</div>
           </div>
           <div className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-700 text-blue-700">{Math.min(answeredCount, cards.length)} / {cards.length}</div>
         </div>
