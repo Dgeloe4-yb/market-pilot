@@ -51,7 +51,9 @@ checks = [
     check("persona card avatar cycles", cards[12]["avatar"], "/personas/persona-01.png"),
     check("persona card has title", bool(cards[0]["title"]), True),
     check("persona card title is abstract", cards[0]["title"].endswith(("用户", "关注者")), False),
-    check("persona card tags are values only", cards[0]["tags"][:3], ["准买纠结", "价格补贴", "车型选择"]),
+    check("persona card tags are values only", cards[0]["tags"][:3], ["Shortlisting", "Price and incentives", "Model choice"]),
+    check("persona card tags are english display", any("\u4e00" <= ch <= "\u9fff" for ch in "".join(cards[0]["tags"])), False),
+    check("persona card stance values are english display", cards[0]["stance"]["Decision stage"]["value"], "Shortlisting"),
     check("all voices carry persona id", all_voices[0]["persona_id"], "P001"),
     check("selected voices carry persona id", bool(voices and voices[0].get("persona_id")), True),
 ]

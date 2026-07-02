@@ -35,7 +35,7 @@ export default function AuthShell({ title, subtitle, children, footer }) {
           </div>
 
           <p className="mt-6 text-center text-[12.5px] text-ink-400">
-            像与真人对话一样，进行一场市场调研。
+            Run market research as naturally as a conversation.
           </p>
         </div>
       </main>

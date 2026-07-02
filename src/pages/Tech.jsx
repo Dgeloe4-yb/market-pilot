@@ -11,42 +11,32 @@ import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
 import ParticleHead from '../components/ParticleHead.jsx'
 
-/* ───────── 内容(半技术粒度:讲清工序与机制,不暴露技术栈) ───────── */
-
 const CHAPTERS = [
-  { id: 't-stance', name: '证据账本' },
-  { id: 't-data', name: '数据基座' },
-  { id: 't-pipeline', name: '双闭环' },
-  { id: 't-govern', name: '数据治理' },
-  { id: 't-moat', name: '可信护城河' },
-  { id: 't-proof', name: '可溯源' },
+  { id: 't-stance', name: 'Evidence ledger' },
+  { id: 't-data', name: 'Data foundation' },
+  { id: 't-pipeline', name: 'Two loops' },
+  { id: 't-govern', name: 'Governance' },
+  { id: 't-moat', name: 'Trust moat' },
+  { id: 't-proof', name: 'Traceback' },
 ]
 
 const SOURCES = [
-  { I: IconUsers, t: '公开社媒', d: '从主流社交平台的公开讨论中蒸馏可对话的真实人设,覆盖广泛人群画像。' },
-  { I: IconMic, t: '深度访谈', d: '基于真实深度访谈构建,表达更细腻、动机更立体。' },
-  { I: IconGrid, t: '私有自建', d: '上传你的第一方用户数据,共建专属、可复用的私有 Panel。' },
-]
-
-const PIPE = [
-  { I: IconTarget, t: '意图澄清与路由', d: '解析研究目标与样本边界,先判断问题是否在可回答范围内。', meta: '双层范围闸 · 正则秒判 + 模型兜底' },
-  { I: IconCompass, t: '动态数据采集', d: '按你的具体问题,决定从哪些平台、抓取哪些真实声音。', meta: '多平台 · query 驱动 · 信噪比闸门' },
-  { I: IconLayers, t: '数据治理', d: '去噪、抽取、构建可信人设——我们自研的核心工序。', meta: '去噪 → 三元组画像 → 人设底座' },
-  { I: IconUsers, t: '多智能体作答', d: '数百个真实人设各自表态,并引用自己的原话为证。', meta: '逐人推演态度 · 必引原话' },
-  { I: IconDoc, t: '报告与脱敏交付', d: '聚合为结构化报告,敏感信息定向脱敏后交付。', meta: '11 节结构化 · 金句墙 · 定向脱敏' },
+  { I: IconUsers, t: 'Public social data', d: 'Turn public conversations from major platforms into evidence-rich respondent profiles.' },
+  { I: IconMic, t: 'Depth interviews', d: 'Use interview material when motivation, language, and nuance matter more than volume.' },
+  { I: IconGrid, t: 'Private panels', d: 'Bring first-party data to build a reusable respondent base for your own category.' },
 ]
 
 const GOVERN = [
-  { n: '01', I: IconList, t: '去噪治理', d: '剔除占位、空洞、纯符号的无效声音,只留有信息量的真实表达。每条增删都留痕、可审计。' },
-  { n: '02', I: IconSparkle, t: '三元组画像', d: '每一个判断 = 推断值 + 置信度 + 原话证据。缺乏原话支撑的维度,强制标注 NA。' },
-  { n: '03', I: IconUsers, t: '人设底座', d: '硬性剔除零信号的空画像,只保留有真实表达的人。每个虚拟用户都锚定真实背景。' },
+  { n: '01', I: IconList, t: 'Noise control', d: 'Remove placeholders, empty reactions, and symbol-only replies, while keeping an auditable trail of what was filtered.' },
+  { n: '02', I: IconSparkle, t: 'Evidence triples', d: 'Every profile field is stored as a value, confidence level, and source evidence. Unsupported fields stay NA.' },
+  { n: '03', I: IconUsers, t: 'Respondent base', d: 'Zero-signal profiles are excluded. Every retained respondent is anchored in actual language and context.' },
 ]
 
 const MOAT = [
-  { I: IconTarget, t: '两道闸', d: '范围闸只答领域内的问题,能力闸只在数据足够时回答;数据不够,我们诚实地说「不知道」。' },
-  { I: IconCheck, t: 'NA 纪律', d: '任何缺乏证据的维度一律标 NA。宁可信息少,也不要虚假的丰满。' },
-  { I: IconUsers, t: '作答三原则', d: '只推演态度立场,绝不编造没说过的事实,每条结论必须引用人设自己的真实原话。' },
-  { I: IconShare, t: '定向脱敏', d: '内部可溯源、对外经脱敏。手机号、金额、联系方式精准掩码,公开规格不误伤。' },
+  { I: IconTarget, t: 'Two gates', d: 'A scope gate checks whether the question is answerable; a capability gate checks whether there is enough evidence.' },
+  { I: IconCheck, t: 'NA discipline', d: 'Missing evidence is marked as NA. A thinner answer is better than a confident hallucination.' },
+  { I: IconUsers, t: 'Respondent rules', d: 'Agents infer attitudes only from profile context, and every answer must stay tied to evidence.' },
+  { I: IconShare, t: 'Targeted masking', d: 'Traceable inside the system, privacy-safe in the product. Phone numbers, handles, and sensitive details are masked with intent.' },
 ]
 
 const TECH_LOGOS = [
@@ -59,23 +49,41 @@ const TECH_LOGOS = [
 ]
 
 const PROOF_EVIDENCE = [
-  { id: '01', platform: '小红书', stance: '降价 · 强负面', conf: 0.92, quote: '提车三个月就降了 2 万多,真的破防……早知道再等等。客服电话 138****6021 也没用。' },
-  { id: '02', platform: '小红书', stance: '续航 · 观望', conf: 0.84, quote: '续航和做工都能接受,就是冬天打折太狠,长途还是有点慌。' },
-  { id: '03', platform: '小红书', stance: '智驾 · 正面', conf: 0.88, quote: 'FSD 在市区跟车是真省心,堵车那段几乎不用接管。' },
+  {
+    id: '01',
+    platform: 'REDnote',
+    stance: 'Price drop · strongly negative',
+    conf: 0.92,
+    quote: 'I picked up the car three months ago and it dropped by over 20k. I should have waited. Calling 138****6021 did not help.',
+  },
+  {
+    id: '02',
+    platform: 'REDnote',
+    stance: 'Range · waiting',
+    conf: 0.84,
+    quote: 'The range and build are acceptable, but winter discounting is brutal. I still worry about long trips.',
+  },
+  {
+    id: '03',
+    platform: 'REDnote',
+    stance: 'FSD · positive',
+    conf: 0.88,
+    quote: 'FSD makes city traffic much easier. In congestion, I barely needed to take over.',
+  },
 ]
 
 const OFFLINE_LOOP = [
-  { t: '采集', d: '公开声音 + 作者/评论者资料', kind: 'code' },
-  { t: '去噪', d: '纯本地规则,可回滚', kind: 'code' },
-  { t: '抽画像', d: 'LLM 只做有证据推断', kind: 'llm' },
-  { t: '数据侧', d: '剔除空画像,打包 agent', kind: 'code' },
+  { t: 'Collect', d: 'Public voices, author context, and comment evidence', kind: 'code' },
+  { t: 'Clean', d: 'Deterministic local rules, reversible and auditable', kind: 'code' },
+  { t: 'Extract profiles', d: 'LLM inference only when evidence exists', kind: 'llm' },
+  { t: 'Package agents', d: 'Remove empty profiles and assemble the respondent base', kind: 'code' },
 ]
 
 const REALTIME_LOOP = [
-  { t: '范围闸', d: '先判断能不能答', kind: 'code' },
-  { t: '能力闸', d: '再判断样本够不够', kind: 'code' },
-  { t: '逐人作答', d: '代入真实画像和原话', kind: 'llm' },
-  { t: '聚合脱敏', d: '报告输出前统一脱敏', kind: 'llm' },
+  { t: 'Scope gate', d: 'Check whether the question can be answered', kind: 'code' },
+  { t: 'Evidence gate', d: 'Check whether the sample is strong enough', kind: 'code' },
+  { t: 'Respond one by one', d: 'Tie each answer to profile evidence', kind: 'llm' },
+  { t: 'Aggregate and mask', d: 'Mask sensitive details before delivery', kind: 'llm' },
 ]
 
 function Eyebrow({ children }) {
@@ -89,7 +97,7 @@ function EvidenceHero() {
         <div className="relative z-20 mx-auto pt-3 text-center sm:pt-4">
           <Eyebrow>01 · Evidence ledger</Eyebrow>
           <h1 className="mx-auto mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
-          每一个Agent，都源自真人。
+            Every respondent starts with a real voice.
           </h1>
         </div>
 
@@ -128,9 +136,11 @@ function TechLoopMap() {
       <Reveal>
         <div className="mx-auto max-w-2xl text-center">
           <Eyebrow>03 · Two loops</Eyebrow>
-          <h2 className="mt-4 font-display text-[31px] font-800 tracking-tight text-ink-900 sm:text-[44px]">一套底座,两层闭环</h2>
+          <h2 className="mt-4 font-display text-[31px] font-800 tracking-tight text-ink-900 sm:text-[44px]">
+            One respondent base, two operating loops.
+          </h2>
           <p className="mt-4 text-[15px] leading-relaxed text-ink-500">
-            离线阶段把真实声音炼成 agent 池;实时阶段复用这个池子回答每个问题。蓝色是确定性工序,琥珀色才是少数 LLM 判断。
+            The offline loop turns source material into a respondent pool. The realtime loop reuses that pool for each research question, with deterministic checks before LLM judgment.
           </p>
         </div>
       </Reveal>
@@ -141,7 +151,7 @@ function TechLoopMap() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">offline</div>
-                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">数据侧</h3>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">Data side</h3>
               </div>
               <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">run once</span>
             </div>
@@ -158,9 +168,9 @@ function TechLoopMap() {
                 <IconUsers />
               </div>
               <div className="mt-4 font-display text-[34px] font-800 text-ink-900">200+</div>
-              <div className="mt-1 text-[13px] text-ink-500">真人 agent 池</div>
+              <div className="mt-1 text-[13px] text-ink-500">respondent agents</div>
               <p className="mx-auto mt-4 max-w-[210px] text-[12.5px] leading-relaxed text-ink-500">
-                每个 agent 都带真实原话、置信度和 NA 边界。
+                Each agent keeps source evidence, confidence, and NA boundaries.
               </p>
             </div>
           </div>
@@ -169,7 +179,7 @@ function TechLoopMap() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">realtime</div>
-                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">运行侧</h3>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">Run side</h3>
               </div>
               <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">reuse pool</span>
             </div>
@@ -180,16 +190,15 @@ function TechLoopMap() {
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-4 text-[12.5px] text-ink-500">
-          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-blue-400" />确定性代码</span>
-          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-amber-300" />LLM 判断</span>
-          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-ink-400" />无证据则 NA</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-blue-400" />deterministic code</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-amber-300" />LLM judgment</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-ink-400" />NA when unsupported</span>
         </div>
       </Reveal>
     </section>
   )
 }
 
-/* ───────── 06 可溯源:结论 → 真实原话 ───────── */
 function ProofEvidence() {
   const [open, setOpen] = useState('01')
   const active = PROOF_EVIDENCE.find((e) => e.id === open)
@@ -197,21 +206,21 @@ function ProofEvidence() {
     <SpotlightCard className="mx-auto mt-10 max-w-5xl rounded-[32px] border border-white/10 bg-white/[0.04] p-2 backdrop-blur-2xl">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
         <span className="font-mono text-[12px] text-ink-400">market-pilot / traceback</span>
-        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">demo · sanitized · evidence-linked</span>
+        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">demo · privacy-safe · evidence-linked</span>
       </div>
 
       <div className="grid gap-2 p-1.5 lg:grid-cols-[0.95fr_1.1fr]">
         <div className="rounded-[28px] border border-white/[0.07] bg-canvas/45 p-6">
           <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">report sentence</div>
           <p className="mt-4 font-display text-[24px] font-800 leading-tight text-ink-900 sm:text-[30px]">
-            降价焦虑是当前负面情绪里最重的一条线索。
+            Price-drop anxiety is the heaviest negative signal in this sample.
           </p>
           <p className="mt-4 text-[14px] leading-relaxed text-ink-500">
-            这句话不是模型凭感觉写的。它必须能往回点:从报告句子,回到聚合统计,再回到 agent 态度和真实原话。
+            This sentence is not written from intuition. It must trace back from the final report, to aggregated attitudes, to respondent evidence.
           </p>
 
           <div className="mt-6 grid gap-2">
-            {['聚合结论', 'agent 态度', '真实原话', '用户面脱敏'].map((item, index) => (
+            {['Aggregated claim', 'Respondent stance', 'Source evidence', 'User-facing masking'].map((item, index) => (
               <div key={item} className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
                 <span className="grid h-7 w-7 place-items-center rounded-full bg-blue-500/12 font-mono text-[11px] text-blue-300">{index + 1}</span>
                 <span className="text-[13.5px] font-600 text-ink-700">{item}</span>
@@ -267,11 +276,11 @@ function ProofEvidence() {
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
               <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
                 <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">allowed inference</div>
-                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">可推演态度:对降价产生负面情绪。</p>
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">Infer attitude toward price cuts from directly stated frustration.</p>
               </div>
               <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
                 <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">blocked inference</div>
-                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">不可编造收入、家庭、购买预算;无证据字段标 NA。</p>
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">Do not invent income, household status, or budget. Unsupported fields remain NA.</p>
               </div>
             </div>
           </div>
@@ -290,16 +299,16 @@ export default function Tech() {
       <div className="pointer-events-none absolute -right-32 top-10 h-96 w-96 rounded-full bg-blue-500/10 blur-[120px]" />
       <div className="pointer-events-none absolute -left-40 top-[680px] h-96 w-96 rounded-full bg-blue-500/[0.06] blur-[130px]" />
 
-      {/* ───────── 01 证据账本 ───────── */}
       <EvidenceHero />
 
-      {/* ───────── 02 数据基座 ───────── */}
       <section id="t-data" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
           <Eyebrow>02 · Data foundation</Eyebrow>
-          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">真实数据,从真实的人来</h2>
+          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
+            Real data, shaped into a usable panel.
+          </h2>
           <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-            顺着你想研究的任意平台,实时抓取真实声音、为这个问题现做 Panel——而不是从货架挑一个预制人格。
+            Market Pilot follows the question to the right sources, builds a respondent panel for that run, and keeps the evidence trail attached.
           </p>
         </Reveal>
 
@@ -321,7 +330,7 @@ export default function Tech() {
 
         <Reveal delay={0.1}>
           <div className="mt-10 grid grid-cols-3 gap-px overflow-hidden rounded-3xl border border-white/10 bg-white/[0.06]">
-            {[['20', '+', '主流平台'], ['200', '+', '真实人设 / 次'], ['100', '%', '结论可溯源']].map(([n, suf, l]) => (
+            {[['20', '+', 'source platforms'], ['200', '+', 'respondents per run'], ['100', '%', 'traceable claims']].map(([n, suf, l]) => (
               <div key={l} className="bg-canvas/60 px-5 py-7 text-center">
                 <CountUp end={Number(n)} suffix={suf} className="font-display text-[34px] font-800 text-ink-900 sm:text-[40px]" />
                 <div className="mt-1.5 text-[12.5px] text-ink-500">{l}</div>
@@ -331,15 +340,17 @@ export default function Tech() {
         </Reveal>
       </section>
 
-      {/* ───────── 03 双闭环 ───────── */}
       <TechLoopMap />
 
-      {/* ───────── 04 数据治理(分层) ───────── */}
       <section id="t-govern" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
           <Eyebrow>04 · Governance</Eyebrow>
-          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">自研数据治理:逐层提炼</h2>
-          <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-ink-500">真实数据要变成可信人设,要过三道工序。与凭空生成画像不同——我们不捏,而是逐层提炼。</p>
+          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
+            A respondent is extracted, not invented.
+          </h2>
+          <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-ink-500">
+            Raw social data needs discipline before it can become research. We pass it through layered governance before any answer is generated.
+          </p>
         </Reveal>
 
         <div className="mt-10 space-y-3">
@@ -358,18 +369,19 @@ export default function Tech() {
         </div>
       </section>
 
-      {/* ───────── 05 可信护城河 ───────── */}
       <section id="t-moat" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
           <Eyebrow>05 · Trust moat</Eyebrow>
-          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">为什么我们敢说真</h2>
+          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
+            Why the system can stay honest.
+          </h2>
         </Reveal>
 
         <Reveal delay={0.05}>
           <div className="mt-8 overflow-hidden rounded-[28px] border border-blue-400/20 bg-blue-500/[0.06] p-8 text-center sm:p-12">
             <div className="font-mono text-[12px] uppercase tracking-[0.3em] text-blue-300">NA discipline</div>
             <p className="mx-auto mt-4 max-w-2xl font-display text-[26px] font-800 leading-snug text-ink-900 sm:text-[34px]">
-              同行永远有答案,<br className="sm:hidden" />我们敢说「不知道」
+              Other tools always answer. Market Pilot can say, “not enough evidence.”
             </p>
           </div>
         </Reveal>
@@ -389,22 +401,25 @@ export default function Tech() {
         </div>
       </section>
 
-      {/* ───────── 06 可溯源证据 ───────── */}
       <section id="t-proof" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
-          <Eyebrow>06 · Traceable</Eyebrow>
-          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">从报告句子,点回真实原话</h2>
-          <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">可溯源不是一句承诺,而是产品里的 traceback:结论、态度、证据、脱敏边界都能对上。</p>
+          <Eyebrow>06 · Traceback</Eyebrow>
+          <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
+            Click from a report sentence back to the evidence.
+          </h2>
+          <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
+            Traceability is built into the workflow: final claims, respondent attitudes, evidence lines, and masking rules have to line up.
+          </p>
         </Reveal>
         <Reveal delay={0.05}><ProofEvidence /></Reveal>
 
         <Reveal delay={0.1}>
           <div className="mt-14 flex flex-wrap items-center gap-3">
             <button onClick={() => navigate('/research')} className="inline-flex h-11 items-center gap-2 rounded-full bg-blue-500 px-6 text-[15px] font-600 text-white transition-transform hover:-translate-y-0.5">
-              看它如何运转 <IconArrowRight />
+              See it run <IconArrowRight />
             </button>
             <button onClick={() => navigate('/solutions')} className="inline-flex h-11 items-center gap-2 rounded-full border border-ink-300 bg-surface px-6 text-[15px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600">
-              查看应用场景
+              Explore use cases
             </button>
           </div>
         </Reveal>

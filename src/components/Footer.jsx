@@ -1,9 +1,9 @@
 import Logo from './Logo.jsx'
 
 const COLS = [
-  { h: '产品', items: ['研究工作台', '技术原理', 'API'] },
-  { h: '适用场景', items: ['广告创意测试', '消费者洞察', '概念测试', '定价研究'] },
-  { h: '公司', items: ['关于我们', '安全与合规', { label: '联系我们 — contact@renlab.ai', mail: 'contact@renlab.ai' }] },
+  { h: 'Product', items: ['Research workspace', 'How it works', 'API'] },
+  { h: 'Use Cases', items: ['Campaign testing', 'Consumer insight', 'Concept testing', 'Pricing research'] },
+  { h: 'Company', items: ['About', 'Security', { label: 'Contact — contact@renlab.ai', mail: 'contact@renlab.ai' }] },
 ]
 
 export default function Footer() {
@@ -14,7 +14,7 @@ export default function Footer() {
           <div>
             <Logo />
             <p className="mt-4 max-w-xs text-[14px] leading-relaxed text-ink-500">
-              用真实数据构造智能体<br />每个结论都能溯源对应的真实声音
+              Build respondent panels from real social signals.<br />Trace every insight back to evidence.
             </p>
           </div>
           {COLS.map((c) => (
@@ -40,10 +40,10 @@ export default function Footer() {
           ))}
         </div>
         <div className="mt-12 flex flex-col items-start justify-between gap-3 border-t border-ink-100 pt-6 text-[12px] text-ink-400 sm:flex-row sm:items-center">
-          <span>© 2026 Market Pilot Lab. 克制 · 真实 · 洞察。</span>
+          <span>© 2026 Market Pilot Lab. Real signals. Clear insight.</span>
           <span className="flex gap-5">
-            <span className="cursor-default">隐私政策</span>
-            <span className="cursor-default">服务条款</span>
+            <span className="cursor-default">Privacy</span>
+            <span className="cursor-default">Terms</span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> SOC2 · AWS Marketplace
             </span>

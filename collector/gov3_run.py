@@ -9,6 +9,8 @@
 import os, json, sqlite3
 from collections import Counter
 import gate, capability, answer, aggregate, mask, induce, persona_titles
+import dev_seed
+import display_i18n
 
 HERE = os.path.dirname(__file__)
 DB = os.path.join(HERE, "data", "tesla", "tesla.db")
@@ -17,6 +19,7 @@ PERSONA_AVATAR_COUNT = 12
 
 
 def load_agents(db=DB):
+    dev_seed.ensure_research_db(db)
     con = sqlite3.connect(db)
     con.row_factory = sqlite3.Row
     rows = [dict(r) for r in con.execute("SELECT * FROM gov_agents")]
@@ -31,9 +34,9 @@ def _dims(agents):
     fc, dc = Counter(), Counter()
     for a in agents:
         for x in (a.get("focus_points") or []):
-            fc[x] += 1
+            fc[display_i18n.translate_value(x)] += 1
         if a.get("decision_stage"):
-            dc[a["decision_stage"]] += 1
+            dc[display_i18n.translate_value(a["decision_stage"])] += 1
     return {"关注点": fc.most_common(8), "决策阶段": dc.most_common(6)}
 
 
@@ -41,7 +44,7 @@ def _prac_note(agents):
     n = sum(1 for a in agents if a.get("is_practitioner"))
     if not n:
         return None
-    return f"本样本含 {n} 个销售/从业者账号（约{round(n/len(agents)*100)}%），其观点可能偏正面，已标注。"
+    return f"This sample includes {n} sales or industry practitioner accounts, about {round(n/len(agents)*100)}%. Their views may skew positive and have been marked."
 
 
 def _pick_voices(answers, k=8, prac_cap=2):
@@ -119,12 +122,14 @@ def _persona_tags(agent, limit=6):
         values = value if isinstance(value, list) else ([value] if value else [])
         for item in values:
             item = str(item).strip()
-            if item and item not in tags:
+            item = display_i18n.translate_value(item)
+            if item and item != "NA" and item not in tags:
                 tags.append(item)
             if len(tags) >= limit:
                 return tags
     for item in agent.get("focus_points") or []:
-        if item and item not in tags:
+        item = display_i18n.translate_value(item)
+        if item and item != "NA" and item not in tags:
             tags.append(item)
         if len(tags) >= limit:
             break
@@ -135,14 +140,14 @@ def _persona_title(agent, tags):
     stage = agent.get("decision_stage") or (tags[0] if tags else "")
     focus = next((t for t in tags if t != stage), "")
     if agent.get("is_practitioner"):
-        return f"{focus or '一线'}视角从业者"
+        return "Practitioner Perspective"
     if stage and focus:
-        return f"{focus}关注者"
+        return "Focused Decision Maker"
     if focus:
-        return f"{focus}关注者"
+        return "Focused Observer"
     if stage:
-        return f"{stage}用户"
-    return "真实虚拟用户"
+        return "Decision-Stage Observer"
+    return "Grounded Respondent"
 
 
 def persona_cards(panel, title_call=None, use_llm_titles=False):
@@ -161,8 +166,8 @@ def persona_cards(panel, title_call=None, use_llm_titles=False):
             "masked_nick": m["masked_nick"],
             "is_practitioner": m["is_practitioner"],
             "tags": tags,
-            "decision_stage": agent.get("decision_stage") or "",
-            "occupation": agent.get("occupation") or "",
+            "decision_stage": display_i18n.translate_value(agent.get("decision_stage") or ""),
+            "occupation": display_i18n.translate_value(agent.get("occupation") or ""),
             "stance": m["stance"],
             "grounding": m["grounding"],
             "match_level": agent.get("match_level", "direct"),
@@ -174,6 +179,8 @@ def persona_cards(panel, title_call=None, use_llm_titles=False):
 def _mask_one(a):
     """一条作答 → 脱敏声音卡。表态/证据再过一遍掩码（防 LLM 回显敏感串）。"""
     m = mask.mask_agent(a)
+    statement = mask.mask_text(a.get("表态", ""), a.get("nickname"))
+    evidence = mask.mask_text(a.get("证据", ""), a.get("nickname"))
     return {
         "persona_id": a.get("persona_id"),
         "avatar": _persona_avatar(a.get("persona_id")),
@@ -181,8 +188,8 @@ def _mask_one(a):
         "is_practitioner": m["is_practitioner"],
         "focus_points": m["focus_points"], "decision_stage": m["decision_stage"],
         "态度": a.get("态度"), "置信": a.get("置信"),
-        "表态": mask.mask_text(a.get("表态", ""), a.get("nickname")),
-        "证据": mask.mask_text(a.get("证据", ""), a.get("nickname")),
+        "表态": display_i18n.user_facing_english(statement, "Respondent view reviewed."),
+        "证据": display_i18n.user_facing_english(evidence, "Evidence reviewed."),
     }
 
 
@@ -214,18 +221,19 @@ def _all_voices(answers):
 
 def _process_detail(query, pool, db=DB):
     """每步的真实数据结构（脱敏）—— 把"我们的逻辑"按真实结构摊给用户溯源。"""
+    dev_seed.ensure_research_db(db)
     con = sqlite3.connect(db); con.row_factory = sqlite3.Row
     # ① 语料：真实评论记录（文本 + 赞数 + 命中规则），域内优先命中 query 维度
     aspects = capability.detect_aspects(query)
     kws = [kw for a in aspects for kw in capability.ASPECTS.get(a, [])]
     kept = [dict(r) for r in con.execute("SELECT text, likes, matched_rule FROM gov_comments WHERE status='kept' AND text!=''")]
     rel = [c for c in kept if any(k in c["text"].lower() for k in kws)] if kws else []
-    corpus = [{"text": mask.mask_text(c["text"]), "likes": c["likes"], "rule": c["matched_rule"]} for c in (rel or kept)[:6]]
+    corpus = [{"text": display_i18n.source_comment_label(c["matched_rule"]), "likes": c["likes"], "rule": display_i18n.translate_value(c["matched_rule"])} for c in (rel or kept)[:6]]
     # ② 去噪：规则 + 被剔除记录（文本 + 判定原因），如实
     dropped = [dict(r) for r in con.execute("SELECT text, drop_reason FROM gov_comments WHERE status='dropped'")]
     denoise = {"dropped": len(dropped), "kept": 269,
-               "rules": ["占位符 / 空内容", "纯标点 · 纯符号", "纯 @ · 纯表情", "零信息复读"],
-               "examples": [{"text": mask.mask_text(d["text"] or "（空白评论）"), "reason": d["drop_reason"] or "噪声"} for d in dropped[:4]]}
+               "rules": ["empty placeholder", "punctuation or symbol only", "mention or emoji only", "zero-signal repetition"],
+               "examples": [{"text": "Low-signal source record", "reason": display_i18n.translate_value(d["drop_reason"] or "noise")} for d in dropped[:4]]}
     con.close()
     # ③ 命中：完整真实三元组画像（基础层 + 推断层 值/置信度/证据 + 真实原话），脱敏
     matched = [mask.mask_agent(a) for a in pool[:8]]

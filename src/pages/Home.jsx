@@ -15,11 +15,11 @@ import LogoLoop from '../components/LogoLoop.jsx'
 import ScrollRails from '../components/ScrollRails.jsx'
 
 const SCENARIOS = [
-  { key: 'reputation', label: '整体真实口碑', dot: '#c7c9cf', prompt: '我想看看小红书上，大家对特斯拉的真实口碑到底怎么样。' },
-  { key: 'fsd', label: '智驾 / FSD 评价', dot: '#9aa1ee', prompt: '小红书用户怎么评价特斯拉的智能驾驶和 FSD？' },
-  { key: 'price', label: '价格与降价态度', dot: '#c7c9cf', prompt: '大家对特斯拉的价格和频繁降价，是什么真实态度？' },
-  { key: 'proscons', label: '真实槽点与好评', dot: '#9aa1ee', prompt: '小红书上特斯拉车主最常吐槽、和最满意的点分别是什么？' },
-  { key: 'intent', label: '潜在买家关注点', dot: '#c7c9cf', prompt: '想买特斯拉的人，在小红书上最关心、最纠结的是什么？' },
+  { key: 'reputation', label: 'Real reputation', dot: '#c7c9cf', prompt: 'What do people on REDnote really think about Tesla?' },
+  { key: 'fsd', label: 'Autopilot / FSD', dot: '#9aa1ee', prompt: 'How do REDnote users talk about Tesla Autopilot and FSD?' },
+  { key: 'price', label: 'Price and discounts', dot: '#c7c9cf', prompt: 'How do people feel about Tesla pricing and frequent discounts?' },
+  { key: 'proscons', label: 'What people love and hate', dot: '#9aa1ee', prompt: 'What do Tesla owners on REDnote complain about most, and what do they like most?' },
+  { key: 'intent', label: 'Buyer concerns', dot: '#c7c9cf', prompt: 'What do potential Tesla buyers on REDnote care about, hesitate over, and compare?' },
 ]
 // 数据来源平台(logo 墙)—— 单色处理,贴合产品色调
 const SOURCES = [
@@ -35,22 +35,22 @@ const SOURCES = [
   { slug: 'lemon8', name: 'Lemon8' },
   { slug: 'youtube', name: 'YouTube' },
   { slug: 'x', name: 'X / Twitter' },
-  { slug: 'xiaohongshu', name: 'REDnote / 小红书' },
+  { slug: 'xiaohongshu', name: 'REDnote' },
   { slug: 'wechat', name: 'WeChat' },
   { slug: 'telegram', name: 'Telegram' },
   { slug: 'discord', name: 'Discord' },
   { slug: 'bilibili', name: 'Bilibili' },
-  { slug: 'sinaweibo', name: 'Weibo / 微博' },
-  { slug: 'zhihu', name: 'Zhihu / 知乎' },
+  { slug: 'sinaweibo', name: 'Weibo' },
+  { slug: 'zhihu', name: 'Zhihu' },
   { slug: 'quora', name: 'Quora' },
   { slug: 'tumblr', name: 'Tumblr' },
 ]
 
 // 选择场景后展示「将使用以下能力」—— 对应真实引擎模块
 const TOOLS = [
-  { name: '范围 + 能力双闸', fn: 'gate · capability', desc: '先判断问题是否在真实数据域、数据是否足够回答' },
-  { name: '真实虚拟用户作答', fn: 'answer', desc: '匹配相关画像，逐人推演态度并引用自己的真实原话' },
-  { name: '结构化报告 + 脱敏', fn: 'aggregate · mask', desc: '聚合为可溯源报告，敏感信息定向脱敏后交付' },
+  { name: 'Scope and signal gate', fn: 'gate · capability', desc: 'Check whether the question fits real data and has enough signal.' },
+  { name: 'Respondent simulation', fn: 'answer', desc: 'Match real profiles, infer each response, and cite source evidence.' },
+  { name: 'Report and redaction', fn: 'aggregate · mask', desc: 'Synthesize a traceable report and remove sensitive identifiers.' },
 ]
 
 export default function Home() {
@@ -67,8 +67,8 @@ export default function Home() {
   }
   const start = () => {
     const q = value.trim()
-    if (!q) { setHint('请先输入你想研究的问题'); return }   // 空输入不再回退写死示例自动跑
-    if (loading) { setHint('正在确认登录状态，请稍候'); return }
+    if (!q) { setHint('Enter a research question first.'); return }   // 空输入不再回退写死示例自动跑
+    if (loading) { setHint('Checking your sign-in status. One moment.'); return }
     saveResearchPrompt(q)
     if (user) navigate('/research', { state: { prompt: q } })
     else navigate('/login', { state: { from: { pathname: '/research', state: { prompt: q } } } })
@@ -94,7 +94,7 @@ export default function Home() {
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
           </span>
-          拒绝完美的假调研
+          Stop trusting perfect fake research
         </motion.div>
 
         {/* 英文 kicker —— 一道高光横扫 */}
@@ -113,7 +113,7 @@ export default function Home() {
 
         {/* 中文巨幕标题 —— 思源宋体,逐字从模糊到清晰 */}
         <h1 className="mx-auto mt-3 font-display text-[60px] font-800 leading-[1.04] tracking-tight text-ink-900 sm:text-[92px]">
-          <BlurText text="对话即洞察" stagger={0.1} startDelay={0.15} />
+          <BlurText text="Ask the market" stagger={0.065} startDelay={0.15} />
         </h1>
 
         <motion.p
@@ -122,7 +122,7 @@ export default function Home() {
           transition={{ duration: 0.7, delay: 0.75 }}
           className="mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500"
         >
-          用真实数据构造智能体 · 每个结论都能溯源对应的真实声音
+          Build respondent panels from real social voices, then turn them into research you can trace.
         </motion.p>
 
         {/* Input box */}
@@ -135,7 +135,7 @@ export default function Home() {
           <div className="group rounded-[22px] border border-white/10 bg-white/[0.05] p-2 shadow-[0_30px_80px_-36px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl transition-all focus-within:border-blue-400/50 focus-within:bg-white/[0.08]">
             <div className="flex items-center gap-1.5 px-3 pt-2 text-[13px] font-600 text-ink-400">
               <IconCommand className="text-blue-500" />
-              开始您的研究
+              Start a research run
             </div>
             <textarea
               value={value}
@@ -144,7 +144,7 @@ export default function Home() {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) start()
               }}
               rows={3}
-              placeholder="例如:我想看看小红书上,大家对特斯拉的真实反响……"
+              placeholder="Example: What do REDnote users really think about Tesla?"
               className="w-full resize-none bg-transparent px-3 py-2 text-left text-[15px] leading-relaxed text-ink-800 outline-none placeholder:text-ink-400"
             />
             <div className="flex items-center justify-between px-2 pb-1">
@@ -159,7 +159,7 @@ export default function Home() {
                 onClick={start}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-blue-500 px-4 py-2.5 text-[14px] font-600 text-white shadow-[0_10px_24px_-10px_rgba(0, 0, 0,0.8)] transition-all hover:bg-blue-600 active:scale-[0.98]"
               >
-                研究
+                Research
                 <IconArrowRight />
               </button>
             </div>
@@ -167,7 +167,7 @@ export default function Home() {
           <div className="mt-2 text-[12px] text-ink-400">
             {hint
               ? <span className="text-red-500">{hint}</span>
-              : <>按 <kbd className="rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 font-mono text-[11px]">⌘ Enter</kbd> 开始 · 演示模式下无需登录</>}
+              : <>Press <kbd className="rounded border border-ink-200 bg-ink-50 px-1.5 py-0.5 font-mono text-[11px]">⌘ Enter</kbd> to start. Sign-in is required for full runs.</>}
           </div>
         </motion.div>
 
@@ -178,7 +178,7 @@ export default function Home() {
           transition={{ duration: 0.6, delay: 0.36 }}
           className="mx-auto mt-10 max-w-3xl"
         >
-          <div className="mb-3 text-[13px] font-600 text-ink-400">试试这些调研主题（特斯拉）</div>
+          <div className="mb-3 text-[13px] font-600 text-ink-400">Try a Tesla research brief</div>
           <div className="flex flex-wrap justify-center gap-2">
             {SCENARIOS.map((s) => (
               <button
@@ -198,7 +198,7 @@ export default function Home() {
 
           {/* 数据来源 —— 平台 logo 墙 */}
           <div id="ch-sources" className="mt-10">
-            <div className="mb-4 text-[13px] font-600 text-ink-400">数据来源</div>
+            <div className="mb-4 text-[13px] font-600 text-ink-400">Data sources</div>
             <LogoLoop logos={SOURCES} />
           </div>
         </motion.div>
@@ -210,7 +210,7 @@ export default function Home() {
             animate={{ opacity: 1, y: 0 }}
             className="mx-auto mt-7 max-w-2xl"
           >
-            <div className="mb-2 text-left text-[13px] font-600 text-ink-400">将经过以下真实流水线</div>
+            <div className="mb-2 text-left text-[13px] font-600 text-ink-400">This run will use the real pipeline</div>
             <div className="grid gap-2 sm:grid-cols-3">
               {TOOLS.map((t) => (
                 <div key={t.fn} className="rounded-2xl border border-ink-200 bg-surface p-3 text-left">
@@ -237,10 +237,10 @@ export default function Home() {
       <section className="relative mx-auto mt-12 max-w-5xl px-5 sm:px-8">
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-3xl border border-ink-200 bg-ink-200 sm:grid-cols-4">
           {[
-            ['真实', '源自真实平台的公开行为'],
-            ['可溯源', '每个标签点回一条真实评论'],
-            ['标 NA', '没有证据，绝不编造'],
-            ['会拒答', '域外或数据不足时诚实说不知道'],
+            ['Real', 'Grounded in public social behavior'],
+            ['Traceable', 'Each claim points back to evidence'],
+            ['Says NA', 'No evidence means no invention'],
+            ['Refuses', 'Out-of-scope questions are marked clearly'],
           ].map(([n, l]) => (
             <div key={l} className="bg-surface px-5 py-7 text-center">
               <div className="font-display text-[26px] font-800 text-ink-900 sm:text-[28px]">{n}</div>
@@ -257,13 +257,13 @@ export default function Home() {
             onClick={() => navigate('/tech')}
             className="inline-flex h-10 items-center gap-2 rounded-full border border-ink-300 bg-surface px-5 text-[14px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
           >
-            深入了解技术原理 <IconArrowRight />
+            See how it works <IconArrowRight />
           </button>
           <button
             onClick={() => navigate('/solutions')}
             className="inline-flex h-10 items-center gap-2 rounded-full border border-ink-300 bg-surface px-5 text-[14px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600"
           >
-            查看应用场景 <IconArrowRight />
+            Explore use cases <IconArrowRight />
           </button>
         </div>
       </section>

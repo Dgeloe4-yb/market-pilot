@@ -13,7 +13,7 @@ import os, json, urllib.request
 
 HERE = os.path.dirname(__file__)
 
-REJECT_MSG = "想要尝试更多，更多定制化内容，可以根据网页的联系方式找到我们！"
+REJECT_MSG = "This request is outside the current Tesla research dataset. For custom research or additional data coverage, contact us at contact@renlab.ai."
 
 # 我们的平台是小红书；出现下列竞品平台 = 我们没有那边的数据 → 域外
 COMPETITOR_PLATFORMS = [
@@ -33,7 +33,7 @@ COMPETITOR_BRANDS = [
 ]
 
 
-CHAT_MSG = "你好！我是 Market Pilot —— 问我「小红书上大家对特斯拉的真实反响」「特斯拉的价格大家怎么看」这类问题，其他任务可以通过 contact@renlab.ai 邮箱找到我们！期待与您的再次相遇~"
+CHAT_MSG = 'Hi, I’m Market Pilot. Ask me questions like "How do people really feel about Tesla on REDnote?" or "What do buyers think about Tesla pricing?" For anything else, reach us at contact@renlab.ai.'
 _GREET = ["你好", "您好", "hi", "hello", "嗨", "哈喽", "在吗", "你是谁", "你能做什么",
           "谢谢", "help", "帮助", "怎么用", "测试一下", "test"]
 _DOMAIN = TESLA_FAMILY + ["小红书", "电车", "电动车", "新能源", "购车", "提车"]

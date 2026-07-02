@@ -18,13 +18,13 @@ function Voice({ v }) {
         {v.avatar && <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-ink-200 bg-ink-50"><img src={v.avatar} alt="" className="h-7 w-7 object-contain opacity-90 invert" /></div>}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            {v.is_practitioner && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-700 text-blue-700">从业者</span>}
+            {v.is_practitioner && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-700 text-blue-700">Practitioner</span>}
             {v.persona_id && <span className="rounded-full bg-ink-100 px-2 py-0.5 text-[11px] font-700 text-ink-500">{v.persona_id}</span>}
             <span className="font-mono text-[11.5px] text-ink-400">{v.masked_nick}</span>
             <span className="text-[11.5px] text-ink-400">· {v.置信}</span>
           </div>
           {v.表态 && <p className="mt-2 text-[13.5px] leading-relaxed text-ink-700">{v.表态}</p>}
-          {v.证据 && <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">证据：{v.证据}</p>}
+          {v.证据 && <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">Basis: {v.证据}</p>}
         </div>
       </div>
     </div>
@@ -32,9 +32,9 @@ function Voice({ v }) {
 }
 
 const TOC = [
-  ['s-sum', '执行摘要'], ['s-find', '关键发现'], ['s-sent', '核心关注点'], ['s-dim', '分维度深挖'],
-  ['s-seg', '分群解读'], ['s-cons', '共识/争议'], ['s-or', '机会与风险'], ['s-quote', '金句墙'],
-  ['s-voice', '代表声音'], ['s-adv', '行动建议'], ['s-lim', '局限'],
+  ['s-sum', 'Executive summary'], ['s-find', 'Key findings'], ['s-sent', 'Core concerns'], ['s-dim', 'Dimension deep dive'],
+  ['s-seg', 'Segments'], ['s-cons', 'Consensus / tension'], ['s-or', 'Opportunities / risks'], ['s-quote', 'Selected quotes'],
+  ['s-voice', 'Representative voices'], ['s-adv', 'Actions'], ['s-lim', 'Limits'],
 ]
 
 export default function Result({ data }) {
@@ -55,14 +55,14 @@ export default function Result({ data }) {
 
       {/* 执行摘要 */}
       <div id="s-sum" className="scroll-mt-12 rounded-3xl border-2 border-blue-200 bg-surface p-5 shadow-[0_0_0_4px_rgba(0, 0, 0,0.04)]">
-        <div className="text-[11px] font-700 uppercase tracking-[0.18em] text-blue-500">研究洞察 · 执行摘要</div>
-        <p className="mt-2 text-[15px] leading-[1.75] text-ink-800">{rep.执行摘要 || data.summary}</p>
+        <div className="text-[11px] font-700 uppercase tracking-[0.18em] text-blue-500">Research insight · Executive summary</div>
+        <p className="mt-2 text-[15px] leading-[1.75] text-ink-800">{rep.executive_summary || rep.执行摘要 || data.summary}</p>
         {data.practitioner_note && <div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-[12.5px] text-blue-700">{data.practitioner_note}</div>}
       </div>
 
       {/* 关键发现 */}
       {rep.关键发现?.length > 0 && (
-        <Section id="s-find" title="关键发现">
+        <Section id="s-find" title="Key findings">
           <ul className="space-y-1.5">
             {rep.关键发现.map((f, i) => (
               <li key={i} className="flex gap-2 text-[13.5px] leading-relaxed text-ink-700"><span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />{f}</li>
@@ -73,14 +73,14 @@ export default function Result({ data }) {
 
       {/* 核心关注点 */}
       <div id="s-sent" className="mt-4 scroll-mt-12 rounded-2xl border border-ink-200 bg-surface p-4">
-        <div className="mb-2.5 text-[12px] font-700 text-ink-600">核心关注点</div>
+        <div className="mb-2.5 text-[12px] font-700 text-ink-600">Core concerns</div>
         <div className="flex flex-wrap gap-1.5">{(dim.关注点 || []).slice(0, 8).map((d, i) => <span key={i} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-0.5 text-[12px] text-blue-700">{d.name} <b>{d.count}</b></span>)}</div>
         {data.aspects_uncovered && <div className="mt-2.5 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-2 text-[11.5px] leading-snug text-blue-700">{data.aspects_uncovered}</div>}
       </div>
 
       {/* 分维度深挖 */}
       {rep.维度深挖?.length > 0 && (
-        <Section id="s-dim" title="分维度深挖">
+        <Section id="s-dim" title="Dimension deep dive">
           <div className="space-y-3">
             {rep.维度深挖.map((d, i) => (
               <div key={i} className="rounded-xl border border-ink-100 bg-ink-50/50 p-3">
@@ -95,10 +95,10 @@ export default function Result({ data }) {
 
       {/* 分群解读 */}
       {segments.length > 0 && (
-        <Section id="s-seg" title="分群解读（按决策阶段）">
+        <Section id="s-seg" title="Segment reading by decision stage">
           <div className="space-y-2">
             {segments.map((g, i) => (
-              <div key={i} className="flex gap-3 text-[13px]"><span className="shrink-0 rounded-full bg-blue-50 px-2.5 py-0.5 font-700 text-blue-700">{g.群体}{g.displayN != null && <span className="font-500"> · {g.displayN}人</span>}</span><span className="leading-relaxed text-ink-600">{g.解读}</span></div>
+              <div key={i} className="flex gap-3 text-[13px]"><span className="shrink-0 rounded-full bg-blue-50 px-2.5 py-0.5 font-700 text-blue-700">{g.群体}{g.displayN != null && <span className="font-500"> · {g.displayN} people</span>}</span><span className="leading-relaxed text-ink-600">{g.解读}</span></div>
             ))}
           </div>
         </Section>
@@ -107,8 +107,8 @@ export default function Result({ data }) {
       {/* 共识 vs 争议 */}
       {(rep.共识与争议?.共识 || rep.共识与争议?.争议) && (
         <div id="s-cons" className="mt-4 grid scroll-mt-12 grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="rounded-2xl border border-blue-100 bg-blue-50/40 p-4"><div className="mb-1.5 text-[12px] font-700 text-blue-700">共识点</div><p className="text-[13px] leading-relaxed text-ink-700">{rep.共识与争议.共识 || '—'}</p></div>
-          <div className="rounded-2xl border border-ink-200 bg-surface p-4"><div className="mb-1.5 text-[12px] font-700 text-ink-600">争议点</div><p className="text-[13px] leading-relaxed text-ink-700">{rep.共识与争议.争议 || '—'}</p></div>
+          <div className="rounded-2xl border border-blue-100 bg-blue-50/40 p-4"><div className="mb-1.5 text-[12px] font-700 text-blue-700">Consensus</div><p className="text-[13px] leading-relaxed text-ink-700">{rep.共识与争议.共识 || '—'}</p></div>
+          <div className="rounded-2xl border border-ink-200 bg-surface p-4"><div className="mb-1.5 text-[12px] font-700 text-ink-600">Tension</div><p className="text-[13px] leading-relaxed text-ink-700">{rep.共识与争议.争议 || '—'}</p></div>
         </div>
       )}
 
@@ -116,11 +116,11 @@ export default function Result({ data }) {
       {(rep.机会与风险?.机会?.length > 0 || rep.机会与风险?.风险?.length > 0) && (
         <div id="s-or" className="mt-4 grid scroll-mt-12 grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="rounded-2xl border border-blue-100 bg-surface p-4">
-            <div className="mb-2 text-[12px] font-700 text-blue-700">商业机会</div>
+            <div className="mb-2 text-[12px] font-700 text-blue-700">Opportunities</div>
             <ul className="space-y-1.5">{(rep.机会与风险.机会 || []).map((s, i) => <li key={i} className="flex gap-2 text-[13px] leading-relaxed text-ink-700"><span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />{s}</li>)}</ul>
           </div>
           <div className="rounded-2xl border border-ink-200 bg-surface p-4">
-            <div className="mb-2 text-[12px] font-700 text-ink-600">潜在风险</div>
+            <div className="mb-2 text-[12px] font-700 text-ink-600">Risks</div>
             <ul className="space-y-1.5">{(rep.机会与风险.风险 || []).map((s, i) => <li key={i} className="flex gap-2 text-[13px] leading-relaxed text-ink-700"><span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-ink-400" />{s}</li>)}</ul>
           </div>
         </div>
@@ -128,7 +128,7 @@ export default function Result({ data }) {
 
       {/* 金句墙 */}
       {rep.金句墙?.length > 0 && (
-        <Section id="s-quote" title="金句墙 · 真实原话集锦（已脱敏）">
+        <Section id="s-quote" title="Selected respondent quotes">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {rep.金句墙.map((q, i) => (
               <div key={i} className="rounded-xl border border-ink-100 bg-ink-50/50 p-3">
@@ -140,15 +140,15 @@ export default function Result({ data }) {
       )}
 
       {/* 代表性声音 */}
-      <Section id="s-voice" title={<span>代表性声音 · 已脱敏 <span className="font-500 text-ink-400">· 镜像真实倾向分布</span></span>}>
+      <Section id="s-voice" title={<span>Representative voices <span className="font-500 text-ink-400">· balanced to reflect the overall pattern</span></span>}>
         <div className="space-y-2.5">{voices.map((v, i) => <Voice key={i} v={v} />)}</div>
-        {all.length > voices.length && <button onClick={() => setExpanded((e) => !e)} className="mt-3 w-full rounded-xl border border-blue-200 bg-blue-50/50 py-2.5 text-[13px] font-600 text-blue-600 hover:bg-blue-50">{expanded ? '收起' : `展开全部 ${all.length} 位虚拟用户作答（脱敏）`}</button>}
+        {all.length > voices.length && <button onClick={() => setExpanded((e) => !e)} className="mt-3 w-full rounded-xl border border-blue-200 bg-blue-50/50 py-2.5 text-[13px] font-600 text-blue-600 hover:bg-blue-50">{expanded ? 'Collapse' : `Show all ${all.length} respondent answers`}</button>}
         {expanded && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mt-3 space-y-2.5">{all.map((v, i) => <Voice key={i} v={v} />)}</motion.div>}
       </Section>
 
       {/* 行动建议 */}
       {rep.建议?.length > 0 && (
-        <Section id="s-adv" title="行动建议">
+        <Section id="s-adv" title="Recommended actions">
           <ol className="space-y-2">{rep.建议.map((s, i) => <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed text-ink-700"><span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-blue-500 text-[11px] font-700 text-white">{i + 1}</span><span>{s}</span></li>)}</ol>
         </Section>
       )}
@@ -156,7 +156,7 @@ export default function Result({ data }) {
       {/* 局限 */}
       {(rep.局限 || data.honesty) && (
         <div id="s-lim" className="mt-4 mb-2 scroll-mt-12 rounded-2xl border border-dashed border-ink-200 bg-ink-50/40 p-4 text-[12.5px] leading-relaxed text-ink-500">
-          <span className="font-700 text-ink-600">局限与诚实边界：</span>{rep.局限}{data.honesty ? `（${data.honesty}）` : ''}
+          <span className="font-700 text-ink-600">Limits: </span>{rep.局限}{data.honesty ? ` (${data.honesty})` : ''}
         </div>
       )}
     </div>

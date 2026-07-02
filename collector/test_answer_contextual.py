@@ -20,7 +20,7 @@ checks = [
     check("contextual prompt marker", "match_level=contextual" in msgs[0]["content"]),
     check("contextual prompt inference mode", "low-confidence inference" in msgs[0]["content"]),
     check("contextual prompt requires query answer", "answer the user's query directly" in msgs[0]["content"]),
-    check("contextual prompt bans no-interest escape", "do not say" in msgs[0]["content"] and "没怎么关注" in msgs[0]["content"]),
+    check("contextual prompt bans no-interest escape", "do not say" in msgs[0]["content"] and "I have not paid attention" in msgs[0]["content"]),
 ]
 
 raise SystemExit(0 if all(checks) else 1)
