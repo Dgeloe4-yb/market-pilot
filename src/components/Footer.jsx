@@ -8,7 +8,7 @@ const COLS = [
 
 export default function Footer() {
   return (
-    <footer className="border-t border-ink-200 bg-surface">
+    <footer data-contact-float-boundary className="border-t border-ink-200 bg-surface">
       <div className="mx-auto max-w-7xl px-5 py-14 sm:px-8">
         <div className="grid gap-10 md:grid-cols-[1.4fr_1fr_1fr_1fr]">
           <div>

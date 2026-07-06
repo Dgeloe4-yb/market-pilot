@@ -14,6 +14,7 @@ import Register from './pages/Register.jsx'
 import Forgot from './pages/Forgot.jsx'
 import RequireAuth from './components/RequireAuth.jsx'
 import DotField from './components/DotField.jsx'
+import ContactFloat from './components/ContactFloat.jsx'
 
 function SiteLayout({ children }) {
   return (
@@ -27,6 +28,7 @@ function SiteLayout({ children }) {
         <main className="flex-1">{children}</main>
         <Footer />
       </div>
+      <ContactFloat />
     </div>
   )
 }
