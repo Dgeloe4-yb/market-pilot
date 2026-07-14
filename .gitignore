@@ -1,45 +1,47 @@
-# ── secrets（绝不进 git）──
+# Credentials and local environment
 collector/deepseek_key.txt
+collector/resend_key.txt
 *.key
+*.pem
 .env
 .env.*
+!.env.example
 
-# ── 前端依赖 / 构建产物 ──
+# Dependencies and build output
 node_modules/
 dist/
 *.local
 
-# ── Python ──
+# Python
 __pycache__/
 *.pyc
 .venv/
 venv/
 
-# ── 爬来的原始数据（含真实用户图片/库，走 scp 单独传，绝不进公司仓库）──
+# Private datasets and databases
 collector/data/
 *.db
 
-# ── 跑批输出日志 / 含真实用户原文的样本（草稿，不进仓库）──
+# Local credentials and run output
 *.out
+*.log
 collector/run_report.json
 collector/sample_pipeline.json
 
-# ── 论文文本草稿 / 临时文件 ──
+# Temporary files
 _*.txt
 
-# ── 编辑器本地配置 ──
+# Local agent/editor state
+.agents/
 .claude/
-
-# ── 字体子集化临时目录（源 otf,不进库）──
-.fonttmp/
-
-# ── 编辑器 / 系统 ──
+.codex/
+.mcp.json
 .vscode/
 .idea/
+
+# Font-subsetting scratch directory
+.fonttmp/
+
+# Operating-system files
 .DS_Store
 Thumbs.db
-collector/resend_key.txt
-
-# shadcn mcp 测试日志
-mcp_err.log
-mcp_out.log
