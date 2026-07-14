@@ -20,7 +20,7 @@ AI 可以快速总结大量市场讨论，但表述流畅的总结不等于可�
 
 ## 架构
 
-- 前端：React 18、Vite 5、Tailwind CSS 4
+- 前端：React 18、Vite 6、Tailwind CSS 4
 - 后端：FastAPI
 - 本地路由：前端调用 `/api`；Vite 将请求代理到 `http://localhost:8001`
 - 研究流程：采集、脱敏、样本组构建、证据感知回答、聚合和报告呈现

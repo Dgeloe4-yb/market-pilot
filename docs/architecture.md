@@ -4,7 +4,7 @@ Market Pilot is split into a React interface and a Python research service. The 
 
 ## Frontend
 
-The frontend is built with React 18, Vite 5, and Tailwind CSS 4. It renders the research workflow, de-identified persona cards, evidence views, and final reports. Browser requests use the same-origin `/api` path. During local development, Vite proxies that path to the FastAPI service at `http://localhost:8001`.
+The frontend is built with React 18, Vite 6, and Tailwind CSS 4. It renders the research workflow, de-identified persona cards, evidence views, and final reports. Browser requests use the same-origin `/api` path. During local development, Vite proxies that path to the FastAPI service at `http://localhost:8001`.
 
 ## API
 

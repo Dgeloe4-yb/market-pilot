@@ -20,7 +20,7 @@ This repository is a product prototype. Demo data must be labeled as sanitized, 
 
 ## Architecture
 
-- Frontend: React 18, Vite 5, Tailwind CSS 4
+- Frontend: React 18, Vite 6, Tailwind CSS 4
 - Backend: FastAPI
 - Local routing: the frontend calls `/api`; Vite proxies requests to `http://localhost:8001`
 - Research pipeline: collection, masking, panel construction, evidence-aware answering, aggregation, and report rendering
