@@ -1,9 +1,37 @@
+import { Link } from 'react-router-dom'
 import Logo from './Logo.jsx'
 
+const linkStyle = 'text-[14px] text-ink-500 transition-colors hover:text-blue-600'
+const soonStyle = 'text-[14px] text-ink-300 cursor-default'
+
 const COLS = [
-  { h: 'Product', items: ['Research workspace', 'How it works', 'API'] },
-  { h: 'Use Cases', items: ['Campaign testing', 'Consumer insight', 'Concept testing', 'Pricing research'] },
-  { h: 'Company', items: ['About', 'Security', { label: 'Contact — contact@renlab.ai', mail: 'contact@renlab.ai' }] },
+  {
+    h: 'Product',
+    items: [
+      { label: 'Research workspace', to: '/research' },
+      { label: 'How it works', to: '/tech' },
+      { label: 'FAQ', to: '/faq' },
+      { label: 'Blog', to: '/blog' },
+      { label: 'API', soon: true },
+    ],
+  },
+  {
+    h: 'Use Cases',
+    items: [
+      { label: 'Campaign testing', to: '/solutions' },
+      { label: 'Consumer insight', to: '/solutions' },
+      { label: 'Concept testing', to: '/solutions' },
+      { label: 'Pricing research', to: '/solutions' },
+    ],
+  },
+  {
+    h: 'Company',
+    items: [
+      { label: 'About', soon: true },
+      { label: 'Security', soon: true },
+      { label: 'Contact — contact@renlab.ai', mail: 'contact@renlab.ai' },
+    ],
+  },
 ]
 
 export default function Footer() {
@@ -21,20 +49,21 @@ export default function Footer() {
             <div key={c.h}>
               <div className="text-[13px] font-700 text-ink-800">{c.h}</div>
               <ul className="mt-4 space-y-3">
-                {c.items.map((raw) => {
-                  const item = typeof raw === 'string' ? { label: raw } : raw
-                  return (
-                    <li key={item.label}>
-                      {item.mail ? (
-                        <a href={`mailto:${item.mail}`} className="text-[14px] text-ink-500 transition-colors hover:text-blue-600">
-                          {item.label}
-                        </a>
-                      ) : (
-                        <span className="cursor-default text-[14px] text-ink-500">{item.label}</span>
-                      )}
-                    </li>
-                  )
-                })}
+                {c.items.map((item) => (
+                  <li key={item.label}>
+                    {item.soon ? (
+                      <span className={soonStyle}>{item.label} <span className="text-ink-200">· Soon</span></span>
+                    ) : item.mail ? (
+                      <a href={`mailto:${item.mail}`} className={linkStyle}>
+                        {item.label}
+                      </a>
+                    ) : (
+                      <Link to={item.to} className={linkStyle}>
+                        {item.label}
+                      </Link>
+                    )}
+                  </li>
+                ))}
               </ul>
             </div>
           ))}
@@ -42,11 +71,9 @@ export default function Footer() {
         <div className="mt-12 flex flex-col items-start justify-between gap-3 border-t border-ink-100 pt-6 text-[12px] text-ink-400 sm:flex-row sm:items-center">
           <span>© 2026 Market Pilot Lab. Real signals. Clear insight.</span>
           <span className="flex gap-5">
-            <span className="cursor-default">Privacy</span>
-            <span className="cursor-default">Terms</span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> SOC2 · AWS Marketplace
-            </span>
+            <Link to="/privacy" className={linkStyle}>Privacy</Link>
+            <Link to="/terms" className={linkStyle}>Terms</Link>
+            <span>SOC 2 readiness in progress</span>
           </span>
         </div>
       </div>

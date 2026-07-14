@@ -1,0 +1,17 @@
+# ──────────────────────────────────────────
+# Market Pilot — Cloudflare Pages redirects
+# ──────────────────────────────────────────
+# 规则优先级: 精确匹配 → 静态文件 → 通配符
+# SSG 预渲染页面由静态文件优先服务，无需额外规则
+
+# SPA fallback: 客户端路由 → index.html
+/account           /index.html    200
+/settings          /index.html    200
+/research          /index.html    200
+/login             /index.html    200
+/register          /index.html    200
+/forgot            /index.html    200
+/report/*          /index.html    200
+
+# 所有不存在的路径 → 404 页面
+/*                 /404.html      404

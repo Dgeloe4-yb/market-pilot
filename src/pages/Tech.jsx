@@ -10,6 +10,7 @@ import SpotlightCard from '../components/SpotlightCard.jsx'
 import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
 import ParticleHead from '../components/ParticleHead.jsx'
+import Breadcrumb from '../components/Breadcrumb.jsx'
 
 const CHAPTERS = [
   { id: 't-stance', name: 'Evidence ledger' },
@@ -294,6 +295,7 @@ export default function Tech() {
   const navigate = useNavigate()
   return (
     <div className="relative overflow-hidden">
+      <Breadcrumb items={[{ label: 'How it works' }]} />
       <ScrollRails chapters={CHAPTERS} />
 
       <div className="pointer-events-none absolute -right-32 top-10 h-96 w-96 rounded-full bg-blue-500/10 blur-[120px]" />

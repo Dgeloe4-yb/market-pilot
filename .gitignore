@@ -3,10 +3,13 @@ collector/deepseek_key.txt
 *.key
 .env
 .env.*
+!.env.example
 
 # ── 前端依赖 / 构建产物 ──
 node_modules/
 dist/
+.vite-react-ssg-temp/
+vite.config.js.timestamp-*.mjs
 *.local
 
 # ── Python ──

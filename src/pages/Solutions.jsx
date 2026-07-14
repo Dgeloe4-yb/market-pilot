@@ -2,11 +2,13 @@ import { useNavigate } from 'react-router-dom'
 import { IconArrowRight, IconArrowUpRight } from '../components/Icons.jsx'
 import HeroGallery from '../solutions/HeroGallery.jsx'
 import ScenarioCatalog from '../solutions/ScenarioCatalog.jsx'
+import Breadcrumb from '../components/Breadcrumb.jsx'
 
 export default function Solutions() {
   const navigate = useNavigate()
   return (
     <div className="relative overflow-hidden">
+      <Breadcrumb items={[{ label: 'Use cases' }]} />
       <HeroGallery />
       <ScenarioCatalog />
 
