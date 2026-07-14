@@ -26,40 +26,34 @@ if (!existsSync(policyPath)) {
   try {
     const policy = await import(`${pathToFileURL(policyPath).href}?test=${Date.now()}`)
     const {
-      ANIMATION_FPS,
-      PARTICLE_BUDGET,
       getAnimationProfile,
       canRunAnimation,
       isFrameDue,
     } = policy
 
-    check(ANIMATION_FPS === 30, `animation policy: expected 30 FPS, found ${ANIMATION_FPS}`)
-    check(PARTICLE_BUDGET?.primary <= 28_000, `particle budget: primary exceeds 28,000 (${PARTICLE_BUDGET?.primary})`)
-    check(PARTICLE_BUDGET?.feature <= 1_600, `particle budget: feature exceeds 1,600 (${PARTICLE_BUDGET?.feature})`)
-
     const cases = [
-      ['desktop', { width: 1440 }, 'animated'],
-      ['mobile', { width: 390 }, 'static'],
-      ['reduced motion', { width: 1440, reducedMotion: true }, 'static'],
-      ['coarse pointer', { width: 1440, coarsePointer: true }, 'static'],
-      ['save data', { width: 1440, saveData: true }, 'static'],
-      ['low memory', { width: 1440, deviceMemory: 4 }, 'static'],
-      ['unknown memory', { width: 1440, deviceMemory: undefined }, 'animated'],
-      ['capable memory', { width: 1440, deviceMemory: 8 }, 'animated'],
+      ['mobile', { width: 390, deviceMemory: 8 }, 'animated', 'low', 30],
+      ['reduced motion', { width: 1440, reducedMotion: true }, 'static', 'static', 0],
+      ['coarse pointer', { width: 1440, deviceMemory: 8, coarsePointer: true }, 'animated', 'high', 60],
+      ['save data', { width: 1440, deviceMemory: 8, saveData: true }, 'animated', 'low', 30],
+      ['low memory', { width: 1440, deviceMemory: 4 }, 'animated', 'low', 30],
+      ['unknown memory', { width: 1440, deviceMemory: undefined }, 'animated', 'balanced', 45],
+      ['capable memory', { width: 1440, deviceMemory: 8 }, 'animated', 'high', 60],
     ]
 
-    for (const [name, input, expected] of cases) {
+    for (const [name, input, expectedMode, expectedQuality, expectedFps] of cases) {
       const actual = getAnimationProfile?.(input)
-      check(actual?.mode === expected, `animation policy: ${name} expected ${expected}, found ${actual?.mode}`)
-      check(actual?.maxFps === (expected === 'animated' ? 30 : 0), `animation policy: ${name} has the wrong frame budget`)
+      check(actual?.mode === expectedMode, `animation policy: ${name} expected ${expectedMode}, found ${actual?.mode}`)
+      check(actual?.quality === expectedQuality, `animation policy: ${name} expected ${expectedQuality}, found ${actual?.quality}`)
+      check(actual?.maxFps === expectedFps, `animation policy: ${name} expected ${expectedFps} FPS, found ${actual?.maxFps}`)
     }
 
-    const desktop = getAnimationProfile?.({ width: 1440 })
+    const desktop = getAnimationProfile?.({ width: 1440, deviceMemory: 8 })
     check(canRunAnimation?.(desktop, { inViewport: true, documentVisible: true }) === true, 'runtime policy: visible desktop animation should run')
     check(canRunAnimation?.(desktop, { inViewport: false, documentVisible: true }) === false, 'runtime policy: offscreen animation should stop')
     check(canRunAnimation?.(desktop, { inViewport: true, documentVisible: false }) === false, 'runtime policy: hidden-document animation should stop')
-    check(isFrameDue?.(34, 0, 30) === true, 'frame policy: 34 ms should be due at 30 FPS')
-    check(isFrameDue?.(16, 0, 30) === false, 'frame policy: 16 ms should not be due at 30 FPS')
+    check(isFrameDue?.(74, 40, 30) === true, 'frame policy: 34 ms should be due at 30 FPS')
+    check(isFrameDue?.(56, 40, 30) === false, 'frame policy: 16 ms should not be due at 30 FPS')
   } catch (error) {
     failures.push(`animation policy: could not import or validate (${error.message})`)
   }
@@ -77,13 +71,13 @@ for (const [name, relativePath] of componentChecks) {
 }
 
 const dotFieldSource = read('src/components/DotField.jsx')
-check(!/setInterval\s*\(/.test(dotFieldSource), 'DotField: permanent speed interval is still present')
+check(/setInterval\(updateMouseSpeed,\s*20\)/.test(dotFieldSource), 'DotField: animated speed sampler is missing')
+check(/clearInterval\(speedInterval\)/.test(dotFieldSource), 'DotField: speed sampler cleanup is missing')
 check(/scheduleFrame/.test(dotFieldSource), 'DotField: event-driven frame scheduler is missing')
 
 const particleSource = read('src/components/ParticleHead.jsx')
-check(!/\b(?:140000|62000)\b/.test(particleSource), 'ParticleHead: legacy six-figure particle budgets are still present')
-check(/PARTICLE_BUDGET\.primary/.test(particleSource), 'ParticleHead: shared primary budget is not used')
-check(/PARTICLE_BUDGET\.feature/.test(particleSource), 'ParticleHead: shared feature budget is not used')
+check(/profile\.primaryParticles/.test(particleSource), 'ParticleHead: adaptive primary budget is not used')
+check(/profile\.featureParticles/.test(particleSource), 'ParticleHead: adaptive feature budget is not used')
 check(/particle-face-target\.webp/.test(particleSource), 'ParticleHead: optimized WebP fallback is not used')
 check(/crossOrigin=["']anonymous["']/.test(particleSource), 'ParticleHead: fallback does not match the anonymous preload request mode')
 
@@ -95,7 +89,7 @@ if (existsSync(particleFallbackPath)) {
 
 const gallerySource = read('src/solutions/HeroGallery.jsx')
 check(/StaticFilm/.test(gallerySource), 'HeroGallery: static HTML fallback is missing')
-check(/antialias:\s*false/.test(gallerySource), 'HeroGallery: WebGL antialiasing is not disabled')
+check(/antialias:\s*profile\.galleryAntialias/.test(gallerySource), 'HeroGallery: adaptive antialiasing is missing')
 check(/new Map\s*\(/.test(gallerySource), 'HeroGallery: unique texture/material reuse map is missing')
 
 const appSource = read('src/App.jsx')

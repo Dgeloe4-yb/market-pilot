@@ -304,27 +304,51 @@ input:-webkit-autofill:focus {
 @keyframes mpEnter {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(var(--mp-enter-y, 0));
   }
   to {
     opacity: 1;
     transform: translateY(0);
   }
 }
+
+@keyframes mpFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .mp-enter {
-  animation: mpEnter 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: mpEnter var(--mp-enter-duration, 0.5s) cubic-bezier(0.22, 1, 0.36, 1) var(--mp-enter-delay, 0s) both;
 }
-.mp-enter-delay-1 {
-  animation-delay: 0.05s;
+
+.mp-enter-badge {
+  --mp-enter-y: 12px;
+  --mp-enter-duration: 0.5s;
 }
-.mp-enter-delay-2 {
-  animation-delay: 0.15s;
+
+.mp-enter-kicker {
+  --mp-enter-y: 14px;
+  --mp-enter-duration: 0.6s;
+  --mp-enter-delay: 0.05s;
 }
-.mp-enter-delay-3 {
-  animation-delay: 0.26s;
+
+.mp-enter-copy {
+  animation: mpFade 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.75s both;
 }
-.mp-enter-delay-4 {
-  animation-delay: 0.75s;
+
+.mp-enter-input {
+  --mp-enter-y: 18px;
+  --mp-enter-duration: 0.5s;
+  --mp-enter-delay: 0.26s;
+}
+
+.mp-enter-scenarios {
+  animation: mpFade 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.36s both;
+}
+
+.mp-enter-capability {
+  animation: mpEnter 0.3s ease-out both;
+  --mp-enter-y: 8px;
 }
 
 @keyframes shimmer {
@@ -517,6 +541,9 @@ input:-webkit-autofill:focus {
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
+.sol-film-viewport.is-auto-scrolling {
+  scroll-snap-type: none;
+}
 .sol-film-viewport::-webkit-scrollbar {
   display: none;
 }
@@ -579,6 +606,22 @@ input:-webkit-autofill:focus {
 }
 .sol-film-frame::before { top: 16px; }
 .sol-film-frame::after { bottom: 16px; }
+@media (max-width: 1023px) {
+  .sol-film-viewport {
+    gap: 16px;
+    padding: 6px 24px 18px;
+    scroll-padding-inline: 24px;
+  }
+  .sol-film-frame {
+    min-height: auto;
+    min-width: calc(100vw - 72px);
+    border-radius: 24px;
+    padding: 20px;
+  }
+  .sol-film-nav {
+    display: none;
+  }
+}
 @media (max-width: 768px) {
   .sol-gallery-shell {
     height: 540px;
@@ -600,7 +643,10 @@ input:-webkit-autofill:focus {
 
 @media (prefers-reduced-motion: reduce) {
   .blur-text-unit,
-  .mp-enter {
+  .mp-enter,
+  .mp-enter-copy,
+  .mp-enter-scenarios,
+  .mp-enter-capability {
     animation: none;
   }
   .sol-static-film,

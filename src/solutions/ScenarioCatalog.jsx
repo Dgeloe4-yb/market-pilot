@@ -125,11 +125,10 @@ export default function ScenarioCatalog() {
 
     let frameId = 0
     let last = 0
+    let autoScrollLeft = el.scrollLeft
     let profile = readAnimationProfile(window)
     let documentVisible = document.visibilityState !== 'hidden'
     let inViewport = typeof window.IntersectionObserver !== 'function'
-    const desktopQuery = window.matchMedia?.('(min-width: 1024px)')
-    let desktopVisible = desktopQuery ? desktopQuery.matches : true
     const speed = 18
 
     function stopAnimation() {
@@ -139,13 +138,13 @@ export default function ScenarioCatalog() {
     }
 
     function shouldRun() {
-      return desktopVisible
-        && canRunAnimation(profile, { inViewport, documentVisible })
+      return canRunAnimation(profile, { inViewport, documentVisible })
         && el.scrollWidth > el.clientWidth
     }
 
     function tick(now) {
       if (!shouldRun()) {
+        el.classList.remove('is-auto-scrolling')
         stopAnimation()
         return
       }
@@ -153,20 +152,26 @@ export default function ScenarioCatalog() {
       if (!last) last = now
       const delta = Math.min(64, now - last) / 1000
       const maxScroll = el.scrollWidth - el.clientWidth
-      el.scrollLeft = maxScroll > 0 && el.scrollLeft >= maxScroll - 1
+      autoScrollLeft = maxScroll > 0 && autoScrollLeft >= maxScroll - 1
         ? 0
-        : el.scrollLeft + speed * delta
+        : autoScrollLeft + speed * delta
+      el.scrollLeft = autoScrollLeft
 
       last = now
       frameId = window.requestAnimationFrame(tick)
     }
 
     function startAnimation() {
-      if (!frameId && shouldRun()) frameId = window.requestAnimationFrame(tick)
+      if (!frameId && shouldRun()) {
+        autoScrollLeft = el.scrollLeft
+        frameId = window.requestAnimationFrame(tick)
+      }
     }
 
     function syncRuntime() {
-      if (shouldRun()) startAnimation()
+      const running = shouldRun()
+      el.classList.toggle('is-auto-scrolling', running)
+      if (running) startAnimation()
       else stopAnimation()
     }
 
@@ -177,7 +182,7 @@ export default function ScenarioCatalog() {
 
     function handlePolicyChange() {
       profile = readAnimationProfile(window)
-      desktopVisible = desktopQuery ? desktopQuery.matches : true
+      autoScrollLeft = el.scrollLeft
       syncRuntime()
     }
 
@@ -190,15 +195,14 @@ export default function ScenarioCatalog() {
 
     observer?.observe(el)
     document.addEventListener('visibilitychange', handleVisibilityChange)
-    desktopQuery?.addEventListener?.('change', handlePolicyChange)
     window.addEventListener('resize', handlePolicyChange)
     syncRuntime()
 
     return () => {
       stopAnimation()
+      el.classList.remove('is-auto-scrolling')
       observer?.disconnect()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
-      desktopQuery?.removeEventListener?.('change', handlePolicyChange)
       window.removeEventListener('resize', handlePolicyChange)
     }
   }, [pinned])
@@ -212,7 +216,7 @@ export default function ScenarioCatalog() {
         </h2>
       </Reveal>
 
-      <div className="mt-10 hidden lg:block">
+      <div className="mt-10">
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-5">
           <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400">
             Research film strip
@@ -237,8 +241,8 @@ export default function ScenarioCatalog() {
         </div>
 
         <div className="relative mt-8">
-          <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-20 bg-gradient-to-r from-canvas to-transparent" />
-          <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-20 bg-gradient-to-l from-canvas to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-10 bg-gradient-to-r from-canvas to-transparent lg:w-20" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 bg-gradient-to-l from-canvas to-transparent lg:w-20" />
           <button
             type="button"
             onClick={() => scrollByFrame(-1)}
@@ -297,13 +301,6 @@ export default function ScenarioCatalog() {
         </div>
       </div>
 
-      <div className="mt-12 space-y-5 lg:hidden">
-        {SCENARIO_CATEGORIES.map((cat, idx) => (
-          <Reveal key={cat.key} delay={Math.min(idx * 0.035, 0.18)}>
-            <BriefFrame cat={cat} idx={idx} activeIndex={idx} />
-          </Reveal>
-        ))}
-      </div>
     </section>
   )
 }

@@ -143,6 +143,7 @@ function FilmSpiral({ images }) {
     let frameId = 0
     let lastFrame = 0
     let listenersAttached = false
+    let contextLossListenerAttached = false
     const textures = new Map()
     const materials = new Map()
 
@@ -219,6 +220,11 @@ function FilmSpiral({ images }) {
         listenersAttached = false
       }
 
+      if (contextLossListenerAttached) {
+        renderer?.domElement?.removeEventListener('webglcontextlost', handleContextLost)
+        contextLossListenerAttached = false
+      }
+
       geometry?.dispose()
       geometry = null
       materials.forEach((material) => material.dispose())
@@ -252,6 +258,12 @@ function FilmSpiral({ images }) {
       resetPointer()
     }
 
+    function handleContextLost(event) {
+      event.preventDefault()
+      disposeScene()
+      if (!cancelled) setReady(false)
+    }
+
     function initialize() {
       if (initializationStarted) return
       initializationStarted = true
@@ -266,14 +278,16 @@ function FilmSpiral({ images }) {
           camera.position.set(0, 0.2, 10.4)
 
           renderer = new THREE.WebGLRenderer({
-            antialias: false,
+            antialias: profile.galleryAntialias,
             alpha: true,
             powerPreference: 'high-performance',
           })
           renderer.setClearColor(0x000000, 0)
-          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25))
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.galleryDpr))
           renderer.outputColorSpace = THREE.SRGBColorSpace
           host.appendChild(renderer.domElement)
+          renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false)
+          contextLossListenerAttached = true
 
           const spiral = new THREE.Group()
           spiral.rotation.x = -0.08

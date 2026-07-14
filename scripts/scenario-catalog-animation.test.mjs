@@ -32,8 +32,9 @@ check(
 )
 
 check(
-  /matchMedia\?\.\(\s*['"]\(min-width:\s*1024px\)['"]\s*\)/.test(source),
-  'ScenarioCatalog: desktop media-query guard is missing',
+  !/matchMedia\?\.\(\s*['"]\(min-width:\s*1024px\)['"]\s*\)/.test(source)
+    && /classList\.toggle\(\s*['"]is-auto-scrolling['"]/.test(source),
+  'ScenarioCatalog: mobile-capable auto-scroll lifecycle is missing',
 )
 
 check(
