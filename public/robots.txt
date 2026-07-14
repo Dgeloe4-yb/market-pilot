@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://marketpilot.worldon.ai/sitemap.xml
+Sitemap: https://marketpilot.worldon.ai/sitemap-images.xml

@@ -3,6 +3,7 @@ import Reveal from '../components/Reveal.jsx'
 import {
   IconSparkle, IconCoin, IconUsers, IconBolt, IconCompass, IconChart, IconDoc, IconArrowRight,
 } from '../components/Icons.jsx'
+import { canRunAnimation, readAnimationProfile } from '../performance/animationPolicy.js'
 import { SCENARIO_CATEGORIES } from './data.js'
 
 const ICONS = {
@@ -117,27 +118,89 @@ export default function ScenarioCatalog() {
   }
 
   useEffect(() => {
-    if (pinned) return undefined
+    if (pinned || typeof window === 'undefined') return undefined
+
+    const el = filmRef.current
+    if (!el) return undefined
 
     let frameId = 0
-    let last = performance.now()
+    let last = 0
+    let profile = readAnimationProfile(window)
+    let documentVisible = document.visibilityState !== 'hidden'
+    let inViewport = typeof window.IntersectionObserver !== 'function'
+    const desktopQuery = window.matchMedia?.('(min-width: 1024px)')
+    let desktopVisible = desktopQuery ? desktopQuery.matches : true
     const speed = 18
 
+    function stopAnimation() {
+      if (frameId) window.cancelAnimationFrame(frameId)
+      frameId = 0
+      last = 0
+    }
+
+    function shouldRun() {
+      return desktopVisible
+        && canRunAnimation(profile, { inViewport, documentVisible })
+        && el.scrollWidth > el.clientWidth
+    }
+
     function tick(now) {
-      const el = filmRef.current
-      if (el) {
-        const delta = Math.min(64, now - last) / 1000
-        const maxScroll = el.scrollWidth - el.clientWidth
-        el.scrollLeft = maxScroll > 0 && el.scrollLeft >= maxScroll - 1
-          ? 0
-          : el.scrollLeft + speed * delta
+      if (!shouldRun()) {
+        stopAnimation()
+        return
       }
+
+      if (!last) last = now
+      const delta = Math.min(64, now - last) / 1000
+      const maxScroll = el.scrollWidth - el.clientWidth
+      el.scrollLeft = maxScroll > 0 && el.scrollLeft >= maxScroll - 1
+        ? 0
+        : el.scrollLeft + speed * delta
+
       last = now
       frameId = window.requestAnimationFrame(tick)
     }
 
-    frameId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(frameId)
+    function startAnimation() {
+      if (!frameId && shouldRun()) frameId = window.requestAnimationFrame(tick)
+    }
+
+    function syncRuntime() {
+      if (shouldRun()) startAnimation()
+      else stopAnimation()
+    }
+
+    function handleVisibilityChange() {
+      documentVisible = document.visibilityState !== 'hidden'
+      syncRuntime()
+    }
+
+    function handlePolicyChange() {
+      profile = readAnimationProfile(window)
+      desktopVisible = desktopQuery ? desktopQuery.matches : true
+      syncRuntime()
+    }
+
+    const observer = typeof window.IntersectionObserver === 'function'
+      ? new window.IntersectionObserver(([entry]) => {
+        inViewport = entry.isIntersecting
+        syncRuntime()
+      }, { threshold: 0.1 })
+      : null
+
+    observer?.observe(el)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    desktopQuery?.addEventListener?.('change', handlePolicyChange)
+    window.addEventListener('resize', handlePolicyChange)
+    syncRuntime()
+
+    return () => {
+      stopAnimation()
+      observer?.disconnect()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      desktopQuery?.removeEventListener?.('change', handlePolicyChange)
+      window.removeEventListener('resize', handlePolicyChange)
+    }
   }, [pinned])
 
   return (

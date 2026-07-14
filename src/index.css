@@ -14,6 +14,7 @@
   font-weight: 100 400;
   font-display: swap;
   src: url('/fonts/NotoSansSC-Regular.subset.woff2') format('woff2');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3040-30FF, U+3100-312F, U+31A0-31BF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF;
 }
 @font-face {
   font-family: 'Noto Sans SC';
@@ -21,6 +22,7 @@
   font-weight: 500 600;
   font-display: swap;
   src: url('/fonts/NotoSansSC-Medium.subset.woff2') format('woff2');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3040-30FF, U+3100-312F, U+31A0-31BF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF;
 }
 @font-face {
   font-family: 'Noto Sans SC';
@@ -28,6 +30,7 @@
   font-weight: 700 900;
   font-display: swap;
   src: url('/fonts/NotoSansSC-Bold.subset.woff2') format('woff2');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3040-30FF, U+3100-312F, U+31A0-31BF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF;
 }
 /* CJK serif fallback retained for the archived Chinese build and raw source previews. */
 @font-face {
@@ -36,6 +39,7 @@
   font-weight: 100 600;
   font-display: swap;
   src: url('/fonts/NotoSerifSC-SemiBold.subset.woff2') format('woff2');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3040-30FF, U+3100-312F, U+31A0-31BF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF;
 }
 @font-face {
   font-family: 'Noto Serif SC';
@@ -43,6 +47,7 @@
   font-weight: 700 900;
   font-display: swap;
   src: url('/fonts/NotoSerifSC-Bold.subset.woff2') format('woff2');
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3040-30FF, U+3100-312F, U+31A0-31BF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE10-FE1F, U+FE30-FE4F, U+FF00-FFEF;
 }
 
 @theme {
@@ -278,6 +283,50 @@ input:-webkit-autofill:focus {
   100% { background-position: -150% 0; }
 }
 
+@keyframes blurTextEnter {
+  from {
+    opacity: 0;
+    filter: blur(12px);
+    transform: translateY(0.3em);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+.blur-text-unit {
+  display: inline-block;
+  white-space: pre;
+  animation: blurTextEnter var(--blur-duration, 0.6s) cubic-bezier(0.22, 1, 0.36, 1) var(--blur-delay, 0s) both;
+}
+
+@keyframes mpEnter {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.mp-enter {
+  animation: mpEnter 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.mp-enter-delay-1 {
+  animation-delay: 0.05s;
+}
+.mp-enter-delay-2 {
+  animation-delay: 0.15s;
+}
+.mp-enter-delay-3 {
+  animation-delay: 0.26s;
+}
+.mp-enter-delay-4 {
+  animation-delay: 0.75s;
+}
+
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
@@ -307,9 +356,101 @@ input:-webkit-autofill:focus {
   background: transparent;
   box-shadow: none;
 }
+.sol-static-film {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 420ms ease;
+}
+.sol-static-film.is-webgl-ready {
+  opacity: 0;
+}
+.sol-static-frame {
+  --frame-x: 0%;
+  --frame-y: 0%;
+  --frame-rotate: 0deg;
+  --frame-scale: 1;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: clamp(180px, 24vw, 250px);
+  aspect-ratio: 450 / 563;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: 24px;
+  background: rgb(17 18 23);
+  box-shadow:
+    0 32px 90px rgb(0 0 0 / 0.48),
+    0 0 0 1px rgb(94 106 210 / 0.08) inset;
+  transform: translate(calc(-50% + var(--frame-x)), calc(-50% + var(--frame-y))) rotate(var(--frame-rotate)) scale(var(--frame-scale));
+  transform-origin: center;
+}
+.sol-static-frame:nth-child(1) {
+  --frame-x: -85%;
+  --frame-y: 7%;
+  --frame-rotate: -7deg;
+}
+.sol-static-frame:nth-child(2) {
+  --frame-y: -4%;
+  --frame-scale: 1.08;
+  z-index: 2;
+}
+.sol-static-frame:nth-child(3) {
+  --frame-x: 85%;
+  --frame-y: 9%;
+  --frame-rotate: 7deg;
+}
+.sol-static-frame::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 12px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 16px;
+  box-shadow: 0 0 42px rgb(94 106 210 / 0.14) inset;
+}
+.sol-static-frame picture,
+.sol-static-frame img {
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+.sol-static-frame img {
+  object-fit: cover;
+  filter: saturate(0.88) contrast(1.04);
+}
+.sol-static-frame figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 42px 22px 20px;
+  background: linear-gradient(180deg, transparent, rgb(7 8 11 / 0.9));
+  color: rgb(239 241 255);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.sol-static-frame figcaption span {
+  color: rgb(151 160 255);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+}
 .sol-webgl-stage {
   position: absolute;
   inset: 0;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 420ms ease;
+}
+.sol-webgl-stage.is-ready {
+  opacity: 1;
 }
 .sol-webgl-stage canvas {
   display: block;
@@ -438,9 +579,36 @@ input:-webkit-autofill:focus {
 }
 .sol-film-frame::before { top: 16px; }
 .sol-film-frame::after { bottom: 16px; }
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .sol-gallery-shell {
     height: 540px;
     min-height: 540px;
+  }
+  .sol-static-frame {
+    width: clamp(178px, 48vw, 214px);
+  }
+  .sol-static-frame:nth-child(1) {
+    --frame-x: -55%;
+  }
+  .sol-static-frame:nth-child(3) {
+    --frame-x: 55%;
+  }
+  .sol-static-frame figcaption {
+    padding-inline: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blur-text-unit,
+  .mp-enter {
+    animation: none;
+  }
+  .sol-static-film,
+  .sol-webgl-stage {
+    transition: none;
+  }
+  .sol-industry-track {
+    animation: none;
+    transform: none;
   }
 }
