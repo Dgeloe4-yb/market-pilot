@@ -32,7 +32,7 @@ See [docs/architecture.md](docs/architecture.md) for the component map.
 Requirements: Node.js 24+, npm 11+, Python 3.13+, and Git.
 
 ```powershell
-git clone https://github.com/Dgeloe4/market-pilot.git
+git clone https://github.com/Dgeloe4-yb/market-pilot.git
 Set-Location market-pilot
 npm.cmd ci
 python -m venv .venv

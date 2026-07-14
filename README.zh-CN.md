@@ -32,7 +32,7 @@ AI 可以快速总结大量市场讨论，但表述流畅的总结不等于可�
 环境要求：Node.js 24+、npm 11+、Python 3.13+ 和 Git。
 
 ```powershell
-git clone https://github.com/Dgeloe4/market-pilot.git
+git clone https://github.com/Dgeloe4-yb/market-pilot.git
 Set-Location market-pilot
 npm.cmd ci
 python -m venv .venv
