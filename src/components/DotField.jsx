@@ -21,7 +21,13 @@ const DotField = memo(({
   const canvasRef = useRef(null)
   const glowRef = useRef(null)
   const dotsRef = useRef([])
-  const mouseRef = useRef({ x: -9999, y: -9999, speed: 0, prevTime: 0 })
+  const mouseRef = useRef({
+    x: -9999,
+    y: -9999,
+    prevX: -9999,
+    prevY: -9999,
+    speed: 0,
+  })
   const rafRef = useRef(null)
   const sizeRef = useRef({ w: 0, h: 0, offsetX: 0, offsetY: 0 })
   const glowOpacity = useRef(0)
@@ -51,6 +57,7 @@ const DotField = memo(({
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     let resizeTimer
+    let speedInterval = 0
     let disposed = false
     let frameCount = 0
     let lastFrame = 0
@@ -73,10 +80,32 @@ const DotField = memo(({
       }
     }
 
+    function updateMouseSpeed() {
+      const mouse = mouseRef.current
+      const dx = mouse.x - mouse.prevX
+      const dy = mouse.y - mouse.prevY
+      const distance = Math.sqrt(dx * dx + dy * dy)
+      mouse.speed += (distance - mouse.speed) * 0.5
+      if (mouse.speed < 0.001) mouse.speed = 0
+      mouse.prevX = mouse.x
+      mouse.prevY = mouse.y
+    }
+
+    function syncSpeedSampler() {
+      const shouldSample = profile.mode === 'animated' && document.visibilityState !== 'hidden'
+      if (shouldSample && !speedInterval) {
+        speedInterval = window.setInterval(updateMouseSpeed, 20)
+      } else if (!shouldSample && speedInterval) {
+        window.clearInterval(speedInterval)
+        speedInterval = 0
+      }
+    }
+
     function updateProfile() {
       const previousMode = profile.mode
       profile = readAnimationProfile(window)
       syncPointerListener()
+      syncSpeedSampler()
 
       if (previousMode !== 'static' && profile.mode === 'static') {
         const mouse = mouseRef.current
@@ -144,21 +173,12 @@ const DotField = memo(({
 
       const size = sizeRef.current
       const mouse = mouseRef.current
-      const x = event.clientX - size.offsetX
-      const y = event.clientY - size.offsetY
-      const now = Number.isFinite(event.timeStamp) ? event.timeStamp : performance.now()
-
-      if (mouse.prevTime > 0 && mouse.x > -9000) {
-        const elapsed = Math.max(8, now - mouse.prevTime)
-        const distance = Math.hypot(x - mouse.x, y - mouse.y)
-        const pixelsPerFrame = distance / (elapsed / (1000 / 60))
-        mouse.speed += (pixelsPerFrame - mouse.speed) * 0.5
+      mouse.x = event.clientX - size.offsetX
+      mouse.y = event.clientY - size.offsetY
+      if (mouse.prevX < -9000) {
+        mouse.prevX = mouse.x
+        mouse.prevY = mouse.y
       }
-
-      mouse.x = x
-      mouse.y = y
-      mouse.prevTime = now
-      scheduleFrame()
     }
 
     function tick(now) {
@@ -179,12 +199,7 @@ const DotField = memo(({
       const props = propsRef.current
       const time = frameCount * 0.02
 
-      if (profile.mode === 'animated') {
-        mouse.speed *= 0.82
-        if (mouse.speed < 0.01) mouse.speed = 0
-      } else {
-        mouse.speed = 0
-      }
+      if (profile.mode === 'static') mouse.speed = 0
 
       const targetEngagement = Math.min(mouse.speed / 5, 1)
       engagement.current += (targetEngagement - engagement.current) * 0.06
@@ -208,8 +223,6 @@ const DotField = memo(({
 
       const cursorRadiusSquared = props.cursorRadius * props.cursorRadius
       const radius = props.dotRadius / 2
-      let fieldIsMoving = false
-
       ctx.beginPath()
 
       for (let index = 0; index < dots.length; index += 1) {
@@ -246,15 +259,6 @@ const DotField = memo(({
           dot.sy += (dot.y - dot.sy) * 0.1
         }
 
-        if (
-          Math.abs(dot.sx - dot.ax) > 0.02
-          || Math.abs(dot.sy - dot.ay) > 0.02
-          || Math.abs(dot.vx) > 0.02
-          || Math.abs(dot.vy) > 0.02
-        ) {
-          fieldIsMoving = true
-        }
-
         let drawX = dot.sx
         let drawY = dot.sy
         if (props.waveAmplitude > 0) {
@@ -275,18 +279,11 @@ const DotField = memo(({
 
       ctx.fill()
 
-      const keepAnimating = profile.mode === 'animated' && (
-        mouse.speed > 0
-        || engagement.current > 0.001
-        || glowOpacity.current > 0.001
-        || fieldIsMoving
-        || props.sparkle
-        || props.waveAmplitude > 0
-      )
-      if (keepAnimating) scheduleFrame()
+      if (profile.mode === 'animated') scheduleFrame()
     }
 
     function handleVisibilityChange() {
+      syncSpeedSampler()
       if (document.visibilityState === 'hidden') {
         if (rafRef.current != null) cancelAnimationFrame(rafRef.current)
         rafRef.current = null
@@ -303,14 +300,12 @@ const DotField = memo(({
     }
 
     const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-    const coarsePointerQuery = window.matchMedia?.('(pointer: coarse)')
     const connection = window.navigator?.connection
 
     doResize()
     window.addEventListener('resize', resize)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     reducedMotionQuery?.addEventListener?.('change', handlePolicyChange)
-    coarsePointerQuery?.addEventListener?.('change', handlePolicyChange)
     connection?.addEventListener?.('change', handlePolicyChange)
 
     rebuildRef.current = () => {
@@ -327,11 +322,12 @@ const DotField = memo(({
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current)
       rafRef.current = null
       clearTimeout(resizeTimer)
+      if (speedInterval) window.clearInterval(speedInterval)
+      speedInterval = 0
       window.removeEventListener('resize', resize)
       if (pointerListening) window.removeEventListener('mousemove', onMouseMove)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       reducedMotionQuery?.removeEventListener?.('change', handlePolicyChange)
-      coarsePointerQuery?.removeEventListener?.('change', handlePolicyChange)
       connection?.removeEventListener?.('change', handlePolicyChange)
       rebuildRef.current = null
     }

@@ -86,7 +86,7 @@ export default function Home() {
       <section id="ch-hero" className="relative mx-auto max-w-4xl px-5 pt-20 pb-10 text-center sm:px-8 sm:pt-28">
         <div className="pointer-events-none absolute left-1/2 top-28 -z-0 h-[280px] w-[640px] max-w-[90vw] -translate-x-1/2 rounded-full bg-blue-500/20 blur-[130px]" />
 
-        <div className="mp-enter inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50/70 px-3.5 py-1.5 text-[13px] font-600 text-blue-600">
+        <div className="mp-enter mp-enter-badge inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50/70 px-3.5 py-1.5 text-[13px] font-600 text-blue-600">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
@@ -94,7 +94,7 @@ export default function Home() {
           Stop trusting perfect fake research
         </div>
 
-        <div className="mp-enter mp-enter-delay-1 mt-9">
+        <div className="mp-enter mp-enter-kicker mt-9">
           <ShinyText
             text="Insight, by conversation."
             speed={6}
@@ -106,11 +106,11 @@ export default function Home() {
           <BlurText text="Ask the market" stagger={0.065} startDelay={0.15} />
         </h1>
 
-        <p className="mp-enter mp-enter-delay-4 mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500">
+        <p className="mp-enter-copy mx-auto mt-7 max-w-xl text-[16px] leading-relaxed text-ink-500">
           Build respondent panels from real social voices, then turn them into research you can trace.
         </p>
 
-        <div className="mp-enter mp-enter-delay-3 mx-auto mt-9 max-w-2xl">
+        <div className="mp-enter mp-enter-input mx-auto mt-9 max-w-2xl">
           <div className="group rounded-[22px] border border-white/10 bg-white/[0.05] p-2 shadow-[0_30px_80px_-36px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl transition-all focus-within:border-blue-400/50 focus-within:bg-white/[0.08]">
             <div className="flex items-center gap-1.5 px-3 pt-2 text-[13px] font-600 text-ink-400">
               <IconCommand className="text-blue-500" />
@@ -150,7 +150,7 @@ export default function Home() {
           </div>
         </div>
 
-        <div className="mp-enter mp-enter-delay-3 mx-auto mt-10 max-w-3xl">
+        <div className="mp-enter-scenarios mx-auto mt-10 max-w-3xl">
           <div className="mb-3 text-[13px] font-600 text-ink-400">Try a Tesla research brief</div>
           <div className="flex flex-wrap justify-center gap-2">
             {SCENARIOS.map((scenario) => (
@@ -176,7 +176,7 @@ export default function Home() {
         </div>
 
         {active && (
-          <div className="mp-enter mx-auto mt-7 max-w-2xl">
+          <div className="mp-enter-capability mx-auto mt-7 max-w-2xl">
             <div className="mb-2 text-left text-[13px] font-600 text-ink-400">This run will use the real pipeline</div>
             <div className="grid gap-2 sm:grid-cols-3">
               {TOOLS.map((tool) => (

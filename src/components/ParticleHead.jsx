@@ -3,7 +3,6 @@ import faceGuideUrl from '../assets/particle-face-target.webp'
 import {
   canRunAnimation,
   isFrameDue,
-  PARTICLE_BUDGET,
   readAnimationProfile,
 } from '../performance/animationPolicy.js'
 
@@ -751,24 +750,84 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       if (!mounted || !hostRef.current) return
 
       const isMobile = window.matchMedia('(max-width: 640px)').matches
-      const count = PARTICLE_BUDGET.primary
+      const count = profile.primaryParticles
       const faceMap = await loadFaceMap(faceGuideUrl, isMobile)
       if (!mounted || !hostRef.current) return
+
+      let renderer = null
+      let geometry = null
+      let material = null
+      let featureGeometry = null
+      let featureMaterial = null
+      let lineGeometry = null
+      let lineMaterial = null
+      let featureLineGeometry = null
+      let featureLineMaterial = null
+      let targetPlaneGeometry = null
+      let targetPlaneMaterial = null
+      let targetPlaneTexture = null
+      let onPointer = null
+      let resize = null
+      let onContextLost = null
+      let pointerListenerAttached = false
+      let resizeListenerAttached = false
+      let contextLossListenerAttached = false
+      let cleanupComplete = false
+
+      cleanup = () => {
+        if (cleanupComplete) return
+        cleanupComplete = true
+        sceneReady = false
+        stopAnimation()
+        if (pointerListenerAttached && onPointer) {
+          host.removeEventListener('pointermove', onPointer)
+          pointerListenerAttached = false
+        }
+        if (resizeListenerAttached && resize) {
+          window.removeEventListener('resize', resize)
+          resizeListenerAttached = false
+        }
+        if (contextLossListenerAttached && onContextLost) {
+          renderer?.domElement?.removeEventListener('webglcontextlost', onContextLost)
+          contextLossListenerAttached = false
+        }
+        try { geometry?.dispose() } catch {}
+        try { material?.dispose() } catch {}
+        try { featureGeometry?.dispose() } catch {}
+        try { featureMaterial?.dispose() } catch {}
+        try { lineGeometry?.dispose() } catch {}
+        try { lineMaterial?.dispose() } catch {}
+        try { featureLineGeometry?.dispose() } catch {}
+        try { featureLineMaterial?.dispose() } catch {}
+        try { targetPlaneGeometry?.dispose() } catch {}
+        try { targetPlaneMaterial?.dispose() } catch {}
+        try { targetPlaneTexture?.dispose() } catch {}
+        try { renderer?.dispose() } catch {}
+        try { renderer?.domElement?.remove() } catch {}
+      }
+
       const scene = new THREE.Scene()
       const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 100)
       camera.position.set(0, 0, isMobile ? 8.2 : 8.8)
 
-      const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' })
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
+      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' })
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.particleDpr))
       renderer.setClearColor(0x000000, 0)
       renderer.domElement.style.display = 'block'
       renderer.domElement.style.width = '100%'
       renderer.domElement.style.height = '100%'
       host.appendChild(renderer.domElement)
+      onContextLost = (event) => {
+        event.preventDefault()
+        if (mounted) setReady(false)
+        cleanup()
+      }
+      renderer.domElement.addEventListener('webglcontextlost', onContextLost, false)
+      contextLossListenerAttached = true
 
       const field = buildHourglass(count, isMobile)
       const portrait = buildPortraitTarget(count, isMobile, faceMap)
-      const features = buildFeatureLayers(PARTICLE_BUDGET.feature)
+      const features = buildFeatureLayers(profile.featureParticles)
       const featureField = buildHourglass(features.count, isMobile)
       const current = new Float32Array(field.positions.length)
       const currentColors = new Float32Array(field.colors.length)
@@ -779,11 +838,11 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       featureCurrent.set(featureField.positions)
       featureCurrentColors.set(featureField.colors)
 
-      const geometry = new THREE.BufferGeometry()
+      geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(current, 3))
       geometry.setAttribute('color', new THREE.BufferAttribute(currentColors, 3))
 
-      const material = new THREE.PointsMaterial({
+      material = new THREE.PointsMaterial({
         size: isMobile ? 0.018 : 0.011,
         sizeAttenuation: true,
         vertexColors: true,
@@ -794,9 +853,6 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       })
 
       const group = new THREE.Group()
-      let targetPlaneGeometry = null
-      let targetPlaneMaterial = null
-      let targetPlaneTexture = null
       if (faceMap?.texturePlane) {
         targetPlaneTexture = new THREE.TextureLoader().load(faceGuideUrl)
         targetPlaneTexture.colorSpace = THREE.SRGBColorSpace
@@ -820,10 +876,10 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       points.renderOrder = 2
       group.add(points)
 
-      const featureGeometry = new THREE.BufferGeometry()
+      featureGeometry = new THREE.BufferGeometry()
       featureGeometry.setAttribute('position', new THREE.BufferAttribute(featureCurrent, 3))
       featureGeometry.setAttribute('color', new THREE.BufferAttribute(featureCurrentColors, 3))
-      const featureMaterial = new THREE.PointsMaterial({
+      featureMaterial = new THREE.PointsMaterial({
         size: isMobile ? 0.012 : 0.008,
         sizeAttenuation: true,
         vertexColors: true,
@@ -836,9 +892,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       featurePoints.renderOrder = 3
       group.add(featurePoints)
 
-      const lineGeometry = new THREE.BufferGeometry()
+      lineGeometry = new THREE.BufferGeometry()
       lineGeometry.setAttribute('position', new THREE.BufferAttribute(portrait.lines || buildPortraitLines(isMobile, faceMap), 3))
-      const lineMaterial = new THREE.LineBasicMaterial({
+      lineMaterial = new THREE.LineBasicMaterial({
         color: 0xdfe7ff,
         transparent: true,
         opacity: 0,
@@ -849,9 +905,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       lines.renderOrder = 4
       group.add(lines)
 
-      const featureLineGeometry = new THREE.BufferGeometry()
+      featureLineGeometry = new THREE.BufferGeometry()
       featureLineGeometry.setAttribute('position', new THREE.BufferAttribute(features.lines, 3))
-      const featureLineMaterial = new THREE.LineBasicMaterial({
+      featureLineMaterial = new THREE.LineBasicMaterial({
         color: 0xffffff,
         transparent: true,
         opacity: 0,
@@ -866,13 +922,13 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       scene.add(group)
 
       const pointer = { x: 0, y: 0 }
-      const onPointer = (event) => {
+      onPointer = (event) => {
         const rect = host.getBoundingClientRect()
         pointer.x = ((event.clientX - rect.left) / rect.width - 0.5) * 0.55
         pointer.y = ((event.clientY - rect.top) / rect.height - 0.5) * 0.34
       }
 
-      const resize = () => {
+      resize = () => {
         const rect = host.getBoundingClientRect()
         renderer.setSize(rect.width, rect.height, false)
         renderer.domElement.style.width = '100%'
@@ -883,8 +939,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
 
       let raf = 0
       let lastFrame = 0
+      let lastActiveFrame = null
+      let activeElapsedMs = 0
       let revealed = false
-      const started = performance.now()
       const animate = (now = performance.now()) => {
         raf = 0
         if (!mounted || !canRunAnimation(profile, { inViewport, documentVisible })) return
@@ -893,8 +950,10 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
           return
         }
         lastFrame = now
+        if (lastActiveFrame !== null) activeElapsedMs += now - lastActiveFrame
+        lastActiveFrame = now
 
-        const t = (now - started) / 1000
+        const t = activeElapsedMs / 1000
         const morph = smoothstep(2.1, 8.8, t)
         const orbit = (1 - morph) * 1.15
         for (let i = 0; i < count; i++) {
@@ -983,7 +1042,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
 
       resize()
       host.addEventListener('pointermove', onPointer, { passive: true })
+      pointerListenerAttached = true
       window.addEventListener('resize', resize)
+      resizeListenerAttached = true
       sceneReady = true
       startAnimation = () => {
         if (raf || !canRunAnimation(profile, { inViewport, documentVisible })) return
@@ -993,30 +1054,13 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
         if (raf) cancelAnimationFrame(raf)
         raf = 0
         lastFrame = 0
+        lastActiveFrame = null
       }
       syncRuntime()
 
-      cleanup = () => {
-        sceneReady = false
-        stopAnimation()
-        host.removeEventListener('pointermove', onPointer)
-        window.removeEventListener('resize', resize)
-        geometry.dispose()
-        material.dispose()
-        featureGeometry.dispose()
-        featureMaterial.dispose()
-        lineGeometry.dispose()
-        lineMaterial.dispose()
-        featureLineGeometry.dispose()
-        featureLineMaterial.dispose()
-        targetPlaneGeometry?.dispose()
-        targetPlaneMaterial?.dispose()
-        targetPlaneTexture?.dispose()
-        renderer.dispose()
-        renderer.domElement.remove()
-      }
       }).catch(() => {
         sceneReady = false
+        cleanup()
         if (mounted) setReady(false)
       })
     }
@@ -1043,7 +1087,6 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       preloadObserver?.disconnect()
       visibilityObserver?.disconnect()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
-      stopAnimation()
       cleanup()
     }
   }, [])
