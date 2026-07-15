@@ -1,6 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import BlurText from '../components/BlurText.jsx'
 import ShinyText from '../components/ShinyText.jsx'
+import {
+  canRunAnimation,
+  isFrameDue,
+  readAnimationProfile,
+} from '../performance/animationPolicy.js'
 import { GALLERY_IMAGES, INDUSTRIES } from './data.js'
 
 const CONFIG = {
@@ -78,174 +83,406 @@ function fitTexture(texture, targetAspect) {
   }
 }
 
+function StaticFilm({ images, hidden }) {
+  return (
+    <div
+      className={`sol-static-film${hidden ? ' is-webgl-ready' : ''}`}
+      aria-label="Featured market research categories"
+      aria-hidden={hidden ? 'true' : undefined}
+    >
+      {images.slice(0, 3).map((item, index) => (
+        <figure className="sol-static-frame" key={item.src}>
+          <picture>
+            <source srcSet={item.src} type="image/webp" />
+            <img
+              src={item.fallback}
+              alt={`${item.label} audience research`}
+              width="450"
+              height="563"
+              loading={index === 0 ? 'eager' : 'lazy'}
+              decoding="async"
+            />
+          </picture>
+          <figcaption>
+            <span>{String(index + 1).padStart(2, '0')}</span>
+            {item.label}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  )
+}
+
 function FilmSpiral({ images }) {
   const hostRef = useRef(null)
+  const [ready, setReady] = useState(false)
 
   useEffect(() => {
     const host = hostRef.current
     if (!host) return undefined
 
-    let cleanup = null
+    const profile = readAnimationProfile(window)
+    setReady(false)
+    if (profile.mode === 'static') return undefined
+
     let cancelled = false
+    let sceneReady = false
+    let sceneDisposed = false
+    let initializationStarted = false
+    let initializationScheduled = false
+    let idleHandle = null
+    let idleKind = null
+    let nearViewport = typeof window.IntersectionObserver !== 'function'
+    let inViewport = typeof window.IntersectionObserver !== 'function'
+    let documentVisible = document.visibilityState !== 'hidden'
+    let preloadObserver = null
+    let visibilityObserver = null
+    let resizeObserver = null
+    let renderer = null
+    let geometry = null
+    let frameId = 0
+    let lastFrame = 0
+    let listenersAttached = false
+    let contextLossListenerAttached = false
+    const textures = new Map()
+    const materials = new Map()
 
-    import('three').then((THREE) => {
-      if (cancelled || !host.isConnected) return
+    function stopAnimation() {
+      if (frameId) cancelAnimationFrame(frameId)
+      frameId = 0
+      lastFrame = 0
+    }
 
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      const scene = new THREE.Scene()
-      const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100)
-      camera.position.set(0, 0.2, 10.4)
+    function startAnimation(animate) {
+      if (frameId || !sceneReady || !canRunAnimation(profile, { inViewport, documentVisible })) return
+      frameId = requestAnimationFrame(animate)
+    }
 
-      const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        powerPreference: 'high-performance',
-      })
-      renderer.setClearColor(0x000000, 0)
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8))
-      renderer.outputColorSpace = THREE.SRGBColorSpace
-      host.appendChild(renderer.domElement)
+    function cancelScheduledInitialization() {
+      if (idleHandle == null) return
+      if (idleKind === 'idle') window.cancelIdleCallback?.(idleHandle)
+      else window.clearTimeout(idleHandle)
+      idleHandle = null
+      idleKind = null
+      initializationScheduled = false
+    }
 
-      const spiral = new THREE.Group()
-      spiral.rotation.x = -0.08
-      scene.add(spiral)
+    let animateScene = () => {}
 
-      const loader = new THREE.TextureLoader()
-      const geometry = createCurvedGeometry(
-        THREE,
-        CONFIG.imageWidth,
-        CONFIG.imageHeight,
-        CONFIG.curveRadius,
-        CONFIG.curveArc,
-        CONFIG.curveSegments,
-      )
-      const targetAspect = CONFIG.imageWidth / CONFIG.imageHeight
-      const materials = []
-      const tileGroups = []
-      const centerOffset = ((CONFIG.count - 1) * CONFIG.yStep) / 2
+    function syncRuntime() {
+      if (cancelled) return
+      if (nearViewport && documentVisible) scheduleInitialization()
+      if (sceneReady && canRunAnimation(profile, { inViewport, documentVisible })) {
+        startAnimation(animateScene)
+      } else {
+        stopAnimation()
+      }
+    }
 
-      for (let i = 0; i < CONFIG.count; i += 1) {
-        const item = images[i % images.length]
-        const texture = loader.load(item.src, (loadedTexture) => {
-          loadedTexture.colorSpace = THREE.SRGBColorSpace
-          loadedTexture.anisotropy = renderer.capabilities.getMaxAnisotropy()
-          fitTexture(loadedTexture, targetAspect)
-          loadedTexture.needsUpdate = true
-        })
-        texture.colorSpace = THREE.SRGBColorSpace
+    function scheduleInitialization() {
+      if (cancelled || initializationStarted || initializationScheduled || !nearViewport || !documentVisible) return
+      initializationScheduled = true
 
-        const material = new THREE.MeshBasicMaterial({
-          map: texture,
-          color: 0xd8dcff,
-          transparent: true,
-          opacity: 0.96,
-          side: THREE.DoubleSide,
-        })
-        materials.push(material)
-
-        const mesh = new THREE.Mesh(geometry, material)
-        mesh.position.z = CONFIG.helixRadius
-
-        const tile = new THREE.Group()
-        tile.rotation.y = i * CONFIG.angleStep
-        tile.position.y = i * CONFIG.yStep - centerOffset
-        tile.add(mesh)
-        spiral.add(tile)
-        tileGroups.push(tile)
+      const run = () => {
+        idleHandle = null
+        idleKind = null
+        initializationScheduled = false
+        if (!cancelled && nearViewport && documentVisible) initialize()
       }
 
-      let width = 0
-      let scrollProgress = 0
-      let spin = 0
-      let smoothX = 0
-      let smoothY = 0
-      const pointer = { x: 0, y: 0 }
-
-      function resize() {
-        const box = host.getBoundingClientRect()
-        width = Math.max(1, box.width)
-        const height = Math.max(1, box.height)
-        renderer.setSize(width, height, false)
-        camera.aspect = width / height
-        camera.position.z = width < 640 ? 12.2 : 10.4
-        camera.fov = width < 640 ? 42 : 35
-        camera.updateProjectionMatrix()
+      if (typeof window.requestIdleCallback === 'function') {
+        idleKind = 'idle'
+        idleHandle = window.requestIdleCallback(run, { timeout: 1200 })
+      } else {
+        idleKind = 'timeout'
+        idleHandle = window.setTimeout(run, 32)
       }
+    }
 
-      function updateScrollProgress() {
-        const box = host.getBoundingClientRect()
-        const viewport = window.innerHeight || 1
-        scrollProgress = clamp((viewport - box.top) / (viewport + box.height), 0, 1)
-      }
+    function handleVisibilityChange() {
+      documentVisible = document.visibilityState !== 'hidden'
+      if (!documentVisible) cancelScheduledInitialization()
+      syncRuntime()
+    }
 
-      function handlePointerMove(event) {
-        const box = host.getBoundingClientRect()
-        pointer.x = ((event.clientX - box.left) / box.width - 0.5) * 2
-        pointer.y = ((event.clientY - box.top) / box.height - 0.5) * 2
-      }
+    function disposeScene() {
+      sceneDisposed = true
+      sceneReady = false
+      stopAnimation()
+      resizeObserver?.disconnect()
+      resizeObserver = null
 
-      function handlePointerLeave() {
-        pointer.x = 0
-        pointer.y = 0
-      }
-
-      const observer = new ResizeObserver(resize)
-      observer.observe(host)
-      window.addEventListener('scroll', updateScrollProgress, { passive: true })
-      window.addEventListener('resize', resize)
-      host.addEventListener('pointermove', handlePointerMove)
-      host.addEventListener('pointerleave', handlePointerLeave)
-      resize()
-      updateScrollProgress()
-
-      let frameId = 0
-      function animate() {
-        smoothX = lerp(smoothX, pointer.x, 0.06)
-        smoothY = lerp(smoothY, pointer.y, 0.06)
-
-        if (!reducedMotion) spin += CONFIG.autoSpeed
-        const scrollRotation = (scrollProgress - 0.5) * CONFIG.scrollStrength
-        spiral.rotation.y = lerp(
-          spiral.rotation.y,
-          spin + scrollRotation + smoothX * CONFIG.parallaxStrength,
-          0.075,
-        )
-        spiral.rotation.x = lerp(spiral.rotation.x, -0.08 + smoothY * 0.08, 0.075)
-
-        tileGroups.forEach((tile, index) => {
-          const pulse = Math.sin(spin * 2.2 + index * 0.55) * 0.018
-          tile.position.y = index * CONFIG.yStep - centerOffset + pulse
-        })
-
-        renderer.render(scene, camera)
-        frameId = window.requestAnimationFrame(animate)
-      }
-      animate()
-
-      cleanup = () => {
-        window.cancelAnimationFrame(frameId)
-        observer.disconnect()
-        window.removeEventListener('scroll', updateScrollProgress)
-        window.removeEventListener('resize', resize)
+      if (listenersAttached) {
+        window.removeEventListener('scroll', handleScroll)
+        window.removeEventListener('resize', handleResize)
         host.removeEventListener('pointermove', handlePointerMove)
         host.removeEventListener('pointerleave', handlePointerLeave)
-        geometry.dispose()
-        materials.forEach((material) => {
-          material.map?.dispose()
-          material.dispose()
-        })
-        renderer.dispose()
-        renderer.domElement.remove()
+        listenersAttached = false
       }
-    })
+
+      if (contextLossListenerAttached) {
+        renderer?.domElement?.removeEventListener('webglcontextlost', handleContextLost)
+        contextLossListenerAttached = false
+      }
+
+      geometry?.dispose()
+      geometry = null
+      materials.forEach((material) => material.dispose())
+      textures.forEach((texture) => texture.dispose())
+      materials.clear()
+      textures.clear()
+      renderer?.renderLists?.dispose()
+      renderer?.dispose()
+      renderer?.domElement?.remove()
+      renderer = null
+    }
+
+    let resizeScene = () => {}
+    let markScrollDirty = () => {}
+    let updatePointer = () => {}
+    let resetPointer = () => {}
+
+    function handleResize() {
+      resizeScene()
+    }
+
+    function handleScroll() {
+      markScrollDirty()
+    }
+
+    function handlePointerMove(event) {
+      updatePointer(event)
+    }
+
+    function handlePointerLeave() {
+      resetPointer()
+    }
+
+    function handleContextLost(event) {
+      event.preventDefault()
+      disposeScene()
+      if (!cancelled) setReady(false)
+    }
+
+    function initialize() {
+      if (initializationStarted) return
+      initializationStarted = true
+
+      import('three').then((THREE) => {
+        if (cancelled || !host.isConnected) return
+        sceneDisposed = false
+
+        try {
+          const scene = new THREE.Scene()
+          const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100)
+          camera.position.set(0, 0.2, 10.4)
+
+          renderer = new THREE.WebGLRenderer({
+            antialias: profile.galleryAntialias,
+            alpha: true,
+            powerPreference: 'high-performance',
+          })
+          renderer.setClearColor(0x000000, 0)
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.galleryDpr))
+          renderer.outputColorSpace = THREE.SRGBColorSpace
+          host.appendChild(renderer.domElement)
+          renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false)
+          contextLossListenerAttached = true
+
+          const spiral = new THREE.Group()
+          spiral.rotation.x = -0.08
+          scene.add(spiral)
+
+          const loader = new THREE.TextureLoader()
+          geometry = createCurvedGeometry(
+            THREE,
+            CONFIG.imageWidth,
+            CONFIG.imageHeight,
+            CONFIG.curveRadius,
+            CONFIG.curveArc,
+            CONFIG.curveSegments,
+          )
+          const targetAspect = CONFIG.imageWidth / CONFIG.imageHeight
+          const tileGroups = []
+          const centerOffset = ((CONFIG.count - 1) * CONFIG.yStep) / 2
+
+          for (let index = 0; index < CONFIG.count; index += 1) {
+            const item = images[index % images.length]
+            let material = materials.get(item.src)
+
+            if (!material) {
+              const texture = loader.load(item.src, (loadedTexture) => {
+                if (cancelled || sceneDisposed) {
+                  loadedTexture.dispose()
+                  return
+                }
+                loadedTexture.colorSpace = THREE.SRGBColorSpace
+                loadedTexture.anisotropy = Math.min(renderer?.capabilities.getMaxAnisotropy() || 1, 4)
+                fitTexture(loadedTexture, targetAspect)
+                loadedTexture.needsUpdate = true
+              })
+              texture.colorSpace = THREE.SRGBColorSpace
+              textures.set(item.src, texture)
+
+              material = new THREE.MeshBasicMaterial({
+                map: texture,
+                color: 0xd8dcff,
+                transparent: true,
+                opacity: 0.96,
+                side: THREE.DoubleSide,
+              })
+              materials.set(item.src, material)
+            }
+
+            const mesh = new THREE.Mesh(geometry, material)
+            mesh.position.z = CONFIG.helixRadius
+
+            const tile = new THREE.Group()
+            tile.rotation.y = index * CONFIG.angleStep
+            tile.position.y = index * CONFIG.yStep - centerOffset
+            tile.add(mesh)
+            spiral.add(tile)
+            tileGroups.push(tile)
+          }
+
+          let width = 0
+          let scrollProgress = 0
+          let scrollDirty = true
+          let spin = 0
+          let smoothX = 0
+          let smoothY = 0
+          let revealed = false
+          const pointer = { x: 0, y: 0 }
+
+          resizeScene = () => {
+            const box = host.getBoundingClientRect()
+            width = Math.max(1, box.width)
+            const height = Math.max(1, box.height)
+            renderer.setSize(width, height, false)
+            camera.aspect = width / height
+            camera.position.z = width < 640 ? 12.2 : 10.4
+            camera.fov = width < 640 ? 42 : 35
+            camera.updateProjectionMatrix()
+            scrollDirty = true
+          }
+
+          markScrollDirty = () => {
+            scrollDirty = true
+          }
+
+          updatePointer = (event) => {
+            const box = host.getBoundingClientRect()
+            pointer.x = ((event.clientX - box.left) / Math.max(box.width, 1) - 0.5) * 2
+            pointer.y = ((event.clientY - box.top) / Math.max(box.height, 1) - 0.5) * 2
+          }
+
+          resetPointer = () => {
+            pointer.x = 0
+            pointer.y = 0
+          }
+
+          function updateScrollProgress() {
+            const box = host.getBoundingClientRect()
+            const viewport = window.innerHeight || 1
+            scrollProgress = clamp((viewport - box.top) / (viewport + box.height), 0, 1)
+            scrollDirty = false
+          }
+
+          animateScene = (now) => {
+            frameId = 0
+            if (cancelled || !canRunAnimation(profile, { inViewport, documentVisible })) return
+            if (lastFrame > 0 && !isFrameDue(now, lastFrame, profile.maxFps)) {
+              frameId = requestAnimationFrame(animateScene)
+              return
+            }
+
+            const elapsed = lastFrame > 0 ? now - lastFrame : 1000 / profile.maxFps
+            lastFrame = now
+            if (scrollDirty) updateScrollProgress()
+
+            smoothX = lerp(smoothX, pointer.x, 0.06)
+            smoothY = lerp(smoothY, pointer.y, 0.06)
+            spin += CONFIG.autoSpeed * Math.min(2.5, elapsed / (1000 / 60))
+
+            const scrollRotation = (scrollProgress - 0.5) * CONFIG.scrollStrength
+            spiral.rotation.y = lerp(
+              spiral.rotation.y,
+              spin + scrollRotation + smoothX * CONFIG.parallaxStrength,
+              0.075,
+            )
+            spiral.rotation.x = lerp(spiral.rotation.x, -0.08 + smoothY * 0.08, 0.075)
+
+            tileGroups.forEach((tile, index) => {
+              const pulse = Math.sin(spin * 2.2 + index * 0.55) * 0.018
+              tile.position.y = index * CONFIG.yStep - centerOffset + pulse
+            })
+
+            renderer.render(scene, camera)
+            if (!revealed) {
+              revealed = true
+              if (!cancelled) setReady(true)
+            }
+            frameId = requestAnimationFrame(animateScene)
+          }
+
+          if (typeof window.ResizeObserver === 'function') {
+            resizeObserver = new window.ResizeObserver(resizeScene)
+            resizeObserver.observe(host)
+          }
+          window.addEventListener('scroll', handleScroll, { passive: true })
+          window.addEventListener('resize', handleResize)
+          host.addEventListener('pointermove', handlePointerMove, { passive: true })
+          host.addEventListener('pointerleave', handlePointerLeave)
+          listenersAttached = true
+
+          resizeScene()
+          sceneReady = true
+          syncRuntime()
+        } catch {
+          disposeScene()
+          if (!cancelled) setReady(false)
+        }
+      }).catch(() => {
+        if (!cancelled) setReady(false)
+      })
+    }
+
+    if (typeof window.IntersectionObserver === 'function') {
+      preloadObserver = new window.IntersectionObserver(([entry]) => {
+        nearViewport = entry?.isIntersecting === true
+        syncRuntime()
+      }, { rootMargin: '240px 0px', threshold: 0 })
+      visibilityObserver = new window.IntersectionObserver(([entry]) => {
+        inViewport = entry?.isIntersecting === true
+        syncRuntime()
+      }, { threshold: 0.01 })
+      preloadObserver.observe(host)
+      visibilityObserver.observe(host)
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    syncRuntime()
 
     return () => {
       cancelled = true
-      cleanup?.()
+      cancelScheduledInitialization()
+      preloadObserver?.disconnect()
+      visibilityObserver?.disconnect()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      disposeScene()
     }
   }, [images])
 
-  return <div ref={hostRef} className="sol-webgl-stage" aria-hidden="true" />
+  return (
+    <>
+      <StaticFilm images={images} hidden={ready} />
+      <div
+        ref={hostRef}
+        className={`sol-webgl-stage${ready ? ' is-ready' : ''}`}
+        aria-hidden="true"
+      />
+    </>
+  )
 }
 
 function IndustryTickerRail() {
@@ -263,15 +500,14 @@ function IndustryTickerRail() {
 
       <div className="sol-industry-ticker mt-4">
         <div className="sol-industry-track">
-          {repeated.map((industry, idx) => (
-            <button
-              key={`${industry.name}-${idx}`}
-              type="button"
+          {repeated.map((industry, index) => (
+            <span
+              key={`${industry.name}-${index}`}
               className="sol-industry-chip"
-              style={{ '--wave-y': `${Math.sin(idx * 0.82) * 20}px` }}
+              style={{ '--wave-y': `${Math.sin(index * 0.82) * 20}px` }}
             >
               <span>{industry.name}</span>
-            </button>
+            </span>
           ))}
         </div>
       </div>
