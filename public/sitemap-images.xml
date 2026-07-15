@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+
+  <!-- Solutions page — 16 scenario screenshots -->
+  <url>
+    <loc>https://marketpilot.worldon.ai/solutions</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/01.jpg</image:loc>
+      <image:caption>Skincare market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/02.jpg</image:loc>
+      <image:caption>Makeup market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/03.jpg</image:loc>
+      <image:caption>Supplements market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/04.jpg</image:loc>
+      <image:caption>Coffee market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/05.jpg</image:loc>
+      <image:caption>Food market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/06.jpg</image:loc>
+      <image:caption>Pet care market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/07.jpg</image:loc>
+      <image:caption>Pets market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/08.jpg</image:loc>
+      <image:caption>Fitness market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/09.jpg</image:loc>
+      <image:caption>Parenting market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/10.jpg</image:loc>
+      <image:caption>Home market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/11.jpg</image:loc>
+      <image:caption>Devices market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/12.jpg</image:loc>
+      <image:caption>Fashion market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/13.jpg</image:loc>
+      <image:caption>Travel market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/14.jpg</image:loc>
+      <image:caption>Software market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/15.jpg</image:loc>
+      <image:caption>Finance market research scenario</image:caption>
+    </image:image>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/imgs/solutions/16.jpg</image:loc>
+      <image:caption>Mobility market research scenario</image:caption>
+    </image:image>
+  </url>
+
+  <!-- Homepage OG image -->
+  <url>
+    <loc>https://marketpilot.worldon.ai/</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/og-image.png</image:loc>
+      <image:caption>Market Pilot — AI-powered market research with traceable evidence</image:caption>
+    </image:image>
+  </url>
+
+  <!-- Blog OG images -->
+  <url>
+    <loc>https://marketpilot.worldon.ai/blog/ai-market-research-guide</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/blog-og/ai-market-research-guide.png</image:loc>
+      <image:caption>How AI Market Research Works in 2026</image:caption>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://marketpilot.worldon.ai/blog/ai-research-tools-compared</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/blog-og/ai-research-tools-compared.png</image:loc>
+      <image:caption>How to Choose an AI Market Research Tool in 2026</image:caption>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://marketpilot.worldon.ai/blog/synthetic-personas-guide</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/blog-og/synthetic-personas-guide.png</image:loc>
+      <image:caption>Synthetic Personas in Research: Uses, Limits, and Validation</image:caption>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://marketpilot.worldon.ai/blog/social-listening-guide</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/blog-og/social-listening-guide.png</image:loc>
+      <image:caption>Social Media Listening for Market Research: Key Uses</image:caption>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://marketpilot.worldon.ai/blog/ai-hallucination-research</loc>
+    <image:image>
+      <image:loc>https://marketpilot.worldon.ai/blog-og/ai-hallucination-research.png</image:loc>
+      <image:caption>AI Hallucination in Research: Why Traceability Matters</image:caption>
+    </image:image>
+  </url>
+</urlset>

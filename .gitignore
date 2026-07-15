@@ -10,6 +10,8 @@ collector/resend_key.txt
 # Dependencies and build output
 node_modules/
 dist/
+.vite-react-ssg-temp/
+vite.config.js.timestamp-*.mjs
 *.local
 
 # Python

@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'react'
-import faceGuideUrl from '../assets/particle-face-target.png'
-
-const DESKTOP_COUNT = 140000
-const MOBILE_COUNT = 62000
-const DESKTOP_FEATURE_COUNT = 5200
-const MOBILE_FEATURE_COUNT = 3000
+import { useEffect, useRef, useState } from 'react'
+import faceGuideUrl from '../assets/particle-face-target.webp'
+import {
+  canRunAnimation,
+  isFrameDue,
+  readAnimationProfile,
+} from '../performance/animationPolicy.js'
 
 const FEATURE_GUIDE_STROKE = 'rgba(125, 143, 255, 0.95)'
 const FEATURE_GUIDE_FILL = 'rgba(125, 143, 255, 0.12)'
@@ -90,6 +90,7 @@ function smoothstep(edge0, edge1, value) {
 function loadFaceMap(url, isMobile) {
   return new Promise((resolve) => {
     const image = new Image()
+    image.crossOrigin = 'anonymous'
     image.onload = () => {
       const size = 520
       const canvas = document.createElement('canvas')
@@ -491,10 +492,9 @@ function featureCurveDefinitions() {
   return curves
 }
 
-function buildFeatureLayers(isMobile) {
+function buildFeatureLayers(count) {
   const rnd = rand(5489)
   const curves = featureCurveDefinitions()
-  const count = isMobile ? MOBILE_FEATURE_COUNT : DESKTOP_FEATURE_COUNT
   const targets = new Float32Array(count * 3)
   const colors = new Float32Array(count * 3)
   const weights = curves.map((curve) => curve.weight)
@@ -675,34 +675,159 @@ function FeatureGuides() {
 
 export default function ParticleHead({ className = '', debugFeatureGuides = false }) {
   const hostRef = useRef(null)
+  const [ready, setReady] = useState(false)
 
   useEffect(() => {
+    const host = hostRef.current
+    if (!host) return undefined
+
+    const profile = readAnimationProfile(window)
+    setReady(false)
+    if (profile.mode === 'static') return undefined
+
     let mounted = true
     let cleanup = () => {}
+    let startAnimation = () => {}
+    let stopAnimation = () => {}
+    let nearViewport = typeof window.IntersectionObserver !== 'function'
+    let inViewport = typeof window.IntersectionObserver !== 'function'
+    let documentVisible = document.visibilityState !== 'hidden'
+    let sceneReady = false
+    let initializationStarted = false
+    let initializationScheduled = false
+    let idleHandle = null
+    let idleKind = null
+    let preloadObserver = null
+    let visibilityObserver = null
 
-    import('three').then(async (THREE) => {
+    function cancelScheduledInitialization() {
+      if (idleHandle == null) return
+      if (idleKind === 'idle') window.cancelIdleCallback?.(idleHandle)
+      else window.clearTimeout(idleHandle)
+      idleHandle = null
+      idleKind = null
+      initializationScheduled = false
+    }
+
+    function scheduleInitialization() {
+      if (!mounted || initializationStarted || initializationScheduled || !nearViewport || !documentVisible) return
+      initializationScheduled = true
+
+      const run = () => {
+        idleHandle = null
+        idleKind = null
+        initializationScheduled = false
+        if (mounted && nearViewport && documentVisible) initialize()
+      }
+
+      if (typeof window.requestIdleCallback === 'function') {
+        idleKind = 'idle'
+        idleHandle = window.requestIdleCallback(run, { timeout: 1200 })
+      } else {
+        idleKind = 'timeout'
+        idleHandle = window.setTimeout(run, 32)
+      }
+    }
+
+    function syncRuntime() {
+      if (!mounted) return
+      if (nearViewport && documentVisible) scheduleInitialization()
+      if (sceneReady && canRunAnimation(profile, { inViewport, documentVisible })) startAnimation()
+      else stopAnimation()
+    }
+
+    function handleVisibilityChange() {
+      documentVisible = document.visibilityState !== 'hidden'
+      if (!documentVisible) cancelScheduledInitialization()
+      syncRuntime()
+    }
+
+    function initialize() {
+      if (initializationStarted) return
+      initializationStarted = true
+
+      import('three').then(async (THREE) => {
       if (!mounted || !hostRef.current) return
 
-      const host = hostRef.current
       const isMobile = window.matchMedia('(max-width: 640px)').matches
-      const count = isMobile ? MOBILE_COUNT : DESKTOP_COUNT
+      const count = profile.primaryParticles
       const faceMap = await loadFaceMap(faceGuideUrl, isMobile)
       if (!mounted || !hostRef.current) return
+
+      let renderer = null
+      let geometry = null
+      let material = null
+      let featureGeometry = null
+      let featureMaterial = null
+      let lineGeometry = null
+      let lineMaterial = null
+      let featureLineGeometry = null
+      let featureLineMaterial = null
+      let targetPlaneGeometry = null
+      let targetPlaneMaterial = null
+      let targetPlaneTexture = null
+      let onPointer = null
+      let resize = null
+      let onContextLost = null
+      let pointerListenerAttached = false
+      let resizeListenerAttached = false
+      let contextLossListenerAttached = false
+      let cleanupComplete = false
+
+      cleanup = () => {
+        if (cleanupComplete) return
+        cleanupComplete = true
+        sceneReady = false
+        stopAnimation()
+        if (pointerListenerAttached && onPointer) {
+          host.removeEventListener('pointermove', onPointer)
+          pointerListenerAttached = false
+        }
+        if (resizeListenerAttached && resize) {
+          window.removeEventListener('resize', resize)
+          resizeListenerAttached = false
+        }
+        if (contextLossListenerAttached && onContextLost) {
+          renderer?.domElement?.removeEventListener('webglcontextlost', onContextLost)
+          contextLossListenerAttached = false
+        }
+        try { geometry?.dispose() } catch {}
+        try { material?.dispose() } catch {}
+        try { featureGeometry?.dispose() } catch {}
+        try { featureMaterial?.dispose() } catch {}
+        try { lineGeometry?.dispose() } catch {}
+        try { lineMaterial?.dispose() } catch {}
+        try { featureLineGeometry?.dispose() } catch {}
+        try { featureLineMaterial?.dispose() } catch {}
+        try { targetPlaneGeometry?.dispose() } catch {}
+        try { targetPlaneMaterial?.dispose() } catch {}
+        try { targetPlaneTexture?.dispose() } catch {}
+        try { renderer?.dispose() } catch {}
+        try { renderer?.domElement?.remove() } catch {}
+      }
+
       const scene = new THREE.Scene()
       const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 100)
       camera.position.set(0, 0, isMobile ? 8.2 : 8.8)
 
-      const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' })
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+      renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' })
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.particleDpr))
       renderer.setClearColor(0x000000, 0)
       renderer.domElement.style.display = 'block'
       renderer.domElement.style.width = '100%'
       renderer.domElement.style.height = '100%'
       host.appendChild(renderer.domElement)
+      onContextLost = (event) => {
+        event.preventDefault()
+        if (mounted) setReady(false)
+        cleanup()
+      }
+      renderer.domElement.addEventListener('webglcontextlost', onContextLost, false)
+      contextLossListenerAttached = true
 
       const field = buildHourglass(count, isMobile)
       const portrait = buildPortraitTarget(count, isMobile, faceMap)
-      const features = buildFeatureLayers(isMobile)
+      const features = buildFeatureLayers(profile.featureParticles)
       const featureField = buildHourglass(features.count, isMobile)
       const current = new Float32Array(field.positions.length)
       const currentColors = new Float32Array(field.colors.length)
@@ -713,11 +838,11 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       featureCurrent.set(featureField.positions)
       featureCurrentColors.set(featureField.colors)
 
-      const geometry = new THREE.BufferGeometry()
+      geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(current, 3))
       geometry.setAttribute('color', new THREE.BufferAttribute(currentColors, 3))
 
-      const material = new THREE.PointsMaterial({
+      material = new THREE.PointsMaterial({
         size: isMobile ? 0.018 : 0.011,
         sizeAttenuation: true,
         vertexColors: true,
@@ -728,9 +853,6 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       })
 
       const group = new THREE.Group()
-      let targetPlaneGeometry = null
-      let targetPlaneMaterial = null
-      let targetPlaneTexture = null
       if (faceMap?.texturePlane) {
         targetPlaneTexture = new THREE.TextureLoader().load(faceGuideUrl)
         targetPlaneTexture.colorSpace = THREE.SRGBColorSpace
@@ -754,10 +876,10 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       points.renderOrder = 2
       group.add(points)
 
-      const featureGeometry = new THREE.BufferGeometry()
+      featureGeometry = new THREE.BufferGeometry()
       featureGeometry.setAttribute('position', new THREE.BufferAttribute(featureCurrent, 3))
       featureGeometry.setAttribute('color', new THREE.BufferAttribute(featureCurrentColors, 3))
-      const featureMaterial = new THREE.PointsMaterial({
+      featureMaterial = new THREE.PointsMaterial({
         size: isMobile ? 0.012 : 0.008,
         sizeAttenuation: true,
         vertexColors: true,
@@ -770,9 +892,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       featurePoints.renderOrder = 3
       group.add(featurePoints)
 
-      const lineGeometry = new THREE.BufferGeometry()
+      lineGeometry = new THREE.BufferGeometry()
       lineGeometry.setAttribute('position', new THREE.BufferAttribute(portrait.lines || buildPortraitLines(isMobile, faceMap), 3))
-      const lineMaterial = new THREE.LineBasicMaterial({
+      lineMaterial = new THREE.LineBasicMaterial({
         color: 0xdfe7ff,
         transparent: true,
         opacity: 0,
@@ -783,9 +905,9 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       lines.renderOrder = 4
       group.add(lines)
 
-      const featureLineGeometry = new THREE.BufferGeometry()
+      featureLineGeometry = new THREE.BufferGeometry()
       featureLineGeometry.setAttribute('position', new THREE.BufferAttribute(features.lines, 3))
-      const featureLineMaterial = new THREE.LineBasicMaterial({
+      featureLineMaterial = new THREE.LineBasicMaterial({
         color: 0xffffff,
         transparent: true,
         opacity: 0,
@@ -800,13 +922,13 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       scene.add(group)
 
       const pointer = { x: 0, y: 0 }
-      const onPointer = (event) => {
+      onPointer = (event) => {
         const rect = host.getBoundingClientRect()
         pointer.x = ((event.clientX - rect.left) / rect.width - 0.5) * 0.55
         pointer.y = ((event.clientY - rect.top) / rect.height - 0.5) * 0.34
       }
 
-      const resize = () => {
+      resize = () => {
         const rect = host.getBoundingClientRect()
         renderer.setSize(rect.width, rect.height, false)
         renderer.domElement.style.width = '100%'
@@ -816,9 +938,22 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
       }
 
       let raf = 0
-      const started = performance.now()
+      let lastFrame = 0
+      let lastActiveFrame = null
+      let activeElapsedMs = 0
+      let revealed = false
       const animate = (now = performance.now()) => {
-        const t = (now - started) / 1000
+        raf = 0
+        if (!mounted || !canRunAnimation(profile, { inViewport, documentVisible })) return
+        if (lastFrame > 0 && !isFrameDue(now, lastFrame, profile.maxFps)) {
+          raf = requestAnimationFrame(animate)
+          return
+        }
+        lastFrame = now
+        if (lastActiveFrame !== null) activeElapsedMs += now - lastActiveFrame
+        lastActiveFrame = now
+
+        const t = activeElapsedMs / 1000
         const morph = smoothstep(2.1, 8.8, t)
         const orbit = (1 - morph) * 1.15
         for (let i = 0; i < count; i++) {
@@ -898,43 +1033,81 @@ export default function ParticleHead({ className = '', debugFeatureGuides = fals
           targetPlaneMaterial.opacity = smoothstep(0.82, 1, morph) * 0.52
         }
         renderer.render(scene, camera)
+        if (!revealed) {
+          revealed = true
+          if (mounted) setReady(true)
+        }
         raf = requestAnimationFrame(animate)
       }
 
       resize()
-      host.addEventListener('pointermove', onPointer)
+      host.addEventListener('pointermove', onPointer, { passive: true })
+      pointerListenerAttached = true
       window.addEventListener('resize', resize)
-      raf = requestAnimationFrame(animate)
-
-      cleanup = () => {
-        cancelAnimationFrame(raf)
-        host.removeEventListener('pointermove', onPointer)
-        window.removeEventListener('resize', resize)
-        geometry.dispose()
-        material.dispose()
-        featureGeometry.dispose()
-        featureMaterial.dispose()
-        lineGeometry.dispose()
-        lineMaterial.dispose()
-        featureLineGeometry.dispose()
-        featureLineMaterial.dispose()
-        targetPlaneGeometry?.dispose()
-        targetPlaneMaterial?.dispose()
-        targetPlaneTexture?.dispose()
-        renderer.dispose()
-        renderer.domElement.remove()
+      resizeListenerAttached = true
+      sceneReady = true
+      startAnimation = () => {
+        if (raf || !canRunAnimation(profile, { inViewport, documentVisible })) return
+        raf = requestAnimationFrame(animate)
       }
-    })
+      stopAnimation = () => {
+        if (raf) cancelAnimationFrame(raf)
+        raf = 0
+        lastFrame = 0
+        lastActiveFrame = null
+      }
+      syncRuntime()
+
+      }).catch(() => {
+        sceneReady = false
+        cleanup()
+        if (mounted) setReady(false)
+      })
+    }
+
+    if (typeof window.IntersectionObserver === 'function') {
+      preloadObserver = new window.IntersectionObserver(([entry]) => {
+        nearViewport = entry?.isIntersecting === true
+        syncRuntime()
+      }, { rootMargin: '240px 0px', threshold: 0 })
+      visibilityObserver = new window.IntersectionObserver(([entry]) => {
+        inViewport = entry?.isIntersecting === true
+        syncRuntime()
+      }, { threshold: 0.01 })
+      preloadObserver.observe(host)
+      visibilityObserver.observe(host)
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    syncRuntime()
 
     return () => {
       mounted = false
+      cancelScheduledInitialization()
+      preloadObserver?.disconnect()
+      visibilityObserver?.disconnect()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       cleanup()
     }
   }, [])
 
   return (
     <div className={`relative overflow-visible ${className}`}>
-      <div ref={hostRef} className="relative z-10 h-[680px] w-full sm:h-[820px]" aria-label="Three.js particle vortex field" />
+      <img
+        src={faceGuideUrl}
+        alt=""
+        aria-hidden="true"
+        crossOrigin="anonymous"
+        width="768"
+        height="768"
+        decoding="async"
+        className={`pointer-events-none absolute inset-0 z-0 h-full w-full object-contain transition-opacity duration-500 ${ready ? 'opacity-0' : 'opacity-70'}`}
+      />
+      <div
+        ref={hostRef}
+        className={`relative z-10 h-[680px] w-full transition-opacity duration-500 sm:h-[820px] ${ready ? 'opacity-100' : 'opacity-0'}`}
+        aria-hidden="true"
+      />
       {debugFeatureGuides ? <FeatureGuides /> : null}
     </div>
   )

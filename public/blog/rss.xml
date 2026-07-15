@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Market Pilot Blog — AI Market Research Insights</title>
+    <link>https://marketpilot.worldon.ai/blog</link>
+    <description>In-depth guides, comparisons, and analysis on AI-powered market research — synthetic respondents, social listening, and evidence-based consumer research.</description>
+    <language>en</language>
+    <lastBuildDate>Tue, 14 Jul 2026 00:00:00 GMT</lastBuildDate>
+    <atom:link href="https://marketpilot.worldon.ai/blog/rss.xml" rel="self" type="application/rss+xml"/>
+
+    <item>
+      <title>AI Hallucination in Research: Why Traceability Matters</title>
+      <link>https://marketpilot.worldon.ai/blog/ai-hallucination-research</link>
+      <guid isPermaLink="true">https://marketpilot.worldon.ai/blog/ai-hallucination-research</guid>
+      <pubDate>Sun, 05 Jul 2026 00:00:00 GMT</pubDate>
+      <description>AI can generate confident-sounding research — but how much of it is real? Learn why evidence traceability is the key to trustworthy AI-powered market research and how to avoid hallucination risks.</description>
+    </item>
+
+    <item>
+      <title>Social Media Listening for Market Research: Key Uses</title>
+      <link>https://marketpilot.worldon.ai/blog/social-listening-guide</link>
+      <guid isPermaLink="true">https://marketpilot.worldon.ai/blog/social-listening-guide</guid>
+      <pubDate>Wed, 01 Jul 2026 00:00:00 GMT</pubDate>
+      <description>See how market researchers use social listening to track themes, sentiment, and audience language across platforms—and where deeper validation is needed.</description>
+    </item>
+
+    <item>
+      <title>Synthetic Personas in Research: Uses, Limits, and Validation</title>
+      <link>https://marketpilot.worldon.ai/blog/synthetic-personas-guide</link>
+      <guid isPermaLink="true">https://marketpilot.worldon.ai/blog/synthetic-personas-guide</guid>
+      <pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate>
+      <description>Learn where synthetic personas can support research, why performance varies by task, and when human validation remains essential.</description>
+    </item>
+
+    <item>
+      <title>How to Choose an AI Market Research Tool in 2026</title>
+      <link>https://marketpilot.worldon.ai/blog/ai-research-tools-compared</link>
+      <guid isPermaLink="true">https://marketpilot.worldon.ai/blog/ai-research-tools-compared</guid>
+      <pubDate>Sat, 20 Jun 2026 00:00:00 GMT</pubDate>
+      <description>Compare the core use cases of Brandwatch, quantilope, GWI, Sprinklr, and emerging alternatives to choose a tool for your research workflow.</description>
+    </item>
+
+    <item>
+      <title>How AI Market Research Works in 2026</title>
+      <link>https://marketpilot.worldon.ai/blog/ai-market-research-guide</link>
+      <guid isPermaLink="true">https://marketpilot.worldon.ai/blog/ai-market-research-guide</guid>
+      <pubDate>Mon, 15 Jun 2026 00:00:00 GMT</pubDate>
+      <description>See how AI market research combines social listening, respondent-model experiments, and evidence-backed analysis—and where human validation still matters.</description>
+    </item>
+  </channel>
+</rss>

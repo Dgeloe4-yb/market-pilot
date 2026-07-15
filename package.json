@@ -3,23 +3,35 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "description": "Evidence-traceable AI market research built from real social data.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "build": "node scripts/ssg-build.mjs",
+    "preview": "vite preview",
+    "pretest": "npm run build",
+    "test": "node src/auth/researchIntent.test.mjs && node src/components/contactFloatVisibility.test.mjs && node src/workbench/respondentLayout.test.mjs && node src/workbench/rightPaneView.test.mjs && node src/workbench/segmentCounts.test.mjs && node src/performance/animationPolicy.test.mjs && node scripts/adaptive-animation-components.test.mjs && node scripts/animation-boundary.test.mjs && node scripts/ssg-build-failure.test.mjs && node scripts/nginx-routing.test.mjs && node scripts/charset.test.mjs && node scripts/language-seo.test.mjs && node scripts/blog-reading-time.test.mjs && node scripts/seo-metadata.test.mjs && node scripts/blog-trust-seo.test.mjs && node scripts/faq-seo.test.mjs && node scripts/performance-seo.test.mjs && node scripts/scenario-catalog-animation.test.mjs && node scripts/static-render-seo.test.mjs && node scripts/framer-ssg.test.mjs && node scripts/route-scroll-effect.test.mjs"
   },
   "dependencies": {
+    "clsx": "^2.1.1",
     "framer-motion": "^11.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-helmet-async": "^1.3.0",
     "react-router-dom": "^6.26.2",
+    "tailwind-merge": "^3.6.0",
     "three": "^0.185.0"
   },
   "devDependencies": {
+    "@emnapi/wasi-threads": "^1.2.2",
     "@tailwindcss/vite": "^4.0.0",
-    "@vitejs/plugin-react": "^4.7.0",
+    "@vitejs/plugin-react": "^4.3.1",
     "shadcn": "^4.12.0",
     "tailwindcss": "^4.0.0",
-    "vite": "^6.4.3"
+    "vite": "^6.4.3",
+    "vite-react-ssg": "^0.9.1"
   }
 }
