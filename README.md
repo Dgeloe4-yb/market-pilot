@@ -14,6 +14,8 @@ AI can summarize large amounts of market conversation quickly, but a polished su
 - Generate de-identified persona cards for analysis.
 - Route and answer research questions through evidence-aware prompts.
 - Summarize consensus, disagreement, limitations, and supporting signals.
+- Switch the complete public and authenticated experience between English and Simplified Chinese.
+- Read cached report localizations without collecting data or rerunning research.
 - Provide a React product interface backed by a FastAPI service.
 
 This repository is a product prototype. Demo data must be labeled as sanitized, and data connectors or model-backed runs require your own authorized provider credentials.
@@ -24,6 +26,7 @@ This repository is a product prototype. Demo data must be labeled as sanitized, 
 - Backend: FastAPI
 - Local routing: the frontend calls `/api`; Vite proxies requests to `http://localhost:8001`
 - Research pipeline: collection, masking, panel construction, evidence-aware answering, aggregation, and report rendering
+- Localization: unprefixed English public URLs, `/zh` Chinese public URLs, account-aware locale resolution, and a validated report-localization cache
 
 See [docs/architecture.md](docs/architecture.md) for the component map.
 

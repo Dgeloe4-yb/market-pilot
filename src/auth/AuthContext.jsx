@@ -15,8 +15,8 @@ export function AuthProvider({ children }) {
 
   // 返回后端响应 r。r.needCode=true 表示账号未激活(尚未建立会话),
   // 调用方需据此进入"输验证码"流程;只有非 needCode 时才 refresh() 拉取登录态。
-  async function login(email, password) {
-    const r = await authApi.login(email, password)
+  async function login(email, password, locale = 'en') {
+    const r = await authApi.login(email, password, locale)
     if (!r.needCode) await refresh()   // needCode=未激活,尚未登录,交给页面处理
     return r
   }

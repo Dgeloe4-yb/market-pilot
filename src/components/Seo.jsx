@@ -12,6 +12,14 @@ function getOgLocale(lang) {
   return OG_LOCALE_BY_LANGUAGE[lang] || lang.replace('-', '_')
 }
 
+function alternateUrls(canonical) {
+  if (!canonical?.startsWith(SITE_URL)) return null
+  const path = canonical.slice(SITE_URL.length) || '/'
+  const englishPath = path === '/zh' ? '/' : path.startsWith('/zh/') ? path.slice(3) : path
+  const chinesePath = englishPath === '/' ? '/zh' : `/zh${englishPath}`
+  return { en: `${SITE_URL}${englishPath}`, zh: `${SITE_URL}${chinesePath}` }
+}
+
 /**
  * 路由级 SEO 组件。
  * - title: 覆盖 index.html 默认 <title>
@@ -36,6 +44,7 @@ export default function Seo({
 }) {
   const robots = noindex ? 'noindex, nofollow' : 'index, follow'
   const ogLocale = getOgLocale(lang)
+  const alternates = alternateUrls(canonical)
 
   return (
     <Helmet htmlAttributes={{ lang }}>
@@ -45,6 +54,9 @@ export default function Seo({
       <meta name="robots" content={robots} />
 
       {canonical && <link rel="canonical" href={canonical} />}
+      {alternates && <link rel="alternate" hrefLang="en" href={alternates.en} />}
+      {alternates && <link rel="alternate" hrefLang="zh-CN" href={alternates.zh} />}
+      {alternates && <link rel="alternate" hrefLang="x-default" href={alternates.en} />}
 
       {rss && <link rel="alternate" type="application/rss+xml" title="Market Pilot Blog RSS" href={rss} />}
 

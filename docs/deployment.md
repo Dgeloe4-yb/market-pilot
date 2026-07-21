@@ -25,7 +25,11 @@ Use your service manager to restart the process on failure and to supply environ
 
 ## Frontend and reverse proxy
 
-Build the frontend with `npm.cmd ci` and `npm.cmd run build`, then serve the generated `dist` directory through your web server. Configure the reverse proxy for `https://example.com` so that requests under `/api` are forwarded to `http://127.0.0.1:8001` and all other application routes fall back to `index.html`.
+Build the frontend with `npm.cmd ci` and `npm.cmd run build`, then serve the generated `dist` directory through your web server. Configure the reverse proxy for `https://example.com` so that requests under `/api` are forwarded to `http://127.0.0.1:8001`.
+
+Serve generated public HTML directly: English routes are unprefixed and Chinese routes use `/zh`. Route only authenticated application paths such as `/login`, `/account`, `/settings`, `/research`, and `/report/*` to the client application shell. Unknown public paths must return the generated English or Chinese 404 page with an actual HTTP 404 status; do not use a catch-all 200 response for public routes.
+
+Locale resolution may accept `X-MP-Country` only when a controlled CDN or reverse proxy discards any visitor-supplied header and overwrites it with a trusted country code. If the edge layer cannot guarantee that boundary, omit the header and let the resolver fall back to the browser language or English.
 
 Terminate TLS at the reverse proxy. Do not expose the development server or the FastAPI loopback port directly to the public internet.
 
@@ -33,5 +37,7 @@ Terminate TLS at the reverse proxy. Do not expose the development server or the 
 
 - Run the frontend production build and all affected backend test scripts.
 - Confirm `/api/health` through the reverse proxy.
+- Confirm English and `/zh` pages, `hreflang`, sitemap, both RSS feeds, and real English/Chinese 404 statuses.
+- Confirm the edge layer cannot pass through a visitor-supplied `X-MP-Country` value.
 - Scan the checkout and reachable Git history for credentials.
 - Confirm no raw data, user images, databases, logs, or production output are included.

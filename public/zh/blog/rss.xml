@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Market Pilot 博客 — AI 市场研究洞察</title>
+    <link>https://marketpilot.worldon.ai/zh/blog</link>
+    <description>关于 AI 市场研究、合成受访者、社交聆听与证据驱动研究的深度指南。</description>
+    <language>zh-CN</language>
+    <lastBuildDate>Tue, 21 Jul 2026 00:00:00 GMT</lastBuildDate>
+    <atom:link href="https://marketpilot.worldon.ai/zh/blog/rss.xml" rel="self" type="application/rss+xml"/>
+    <item><title>研究中的 AI 幻觉：为什么可追溯性重要</title><link>https://marketpilot.worldon.ai/zh/blog/ai-hallucination-research</link><guid isPermaLink="true">https://marketpilot.worldon.ai/zh/blog/ai-hallucination-research</guid><pubDate>Sun, 05 Jul 2026 00:00:00 GMT</pubDate><description>AI 可以生成很有把握的研究结论，但可靠系统必须让每项主张回到证据。</description></item>
+    <item><title>用于市场研究的社交聆听：核心用途与边界</title><link>https://marketpilot.worldon.ai/zh/blog/social-listening-guide</link><guid isPermaLink="true">https://marketpilot.worldon.ai/zh/blog/social-listening-guide</guid><pubDate>Wed, 01 Jul 2026 00:00:00 GMT</pubDate><description>了解社交聆听如何发现主题、情绪和受众语言，以及哪些结论仍需验证。</description></item>
+    <item><title>研究中的合成 Persona：用途、局限与验证</title><link>https://marketpilot.worldon.ai/zh/blog/synthetic-personas-guide</link><guid isPermaLink="true">https://marketpilot.worldon.ai/zh/blog/synthetic-personas-guide</guid><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate><description>了解合成 Persona 适合哪些任务、有哪些局限，以及何时必须保留真人验证。</description></item>
+    <item><title>2026 年如何选择 AI 市场研究工具</title><link>https://marketpilot.worldon.ai/zh/blog/ai-research-tools-compared</link><guid isPermaLink="true">https://marketpilot.worldon.ai/zh/blog/ai-research-tools-compared</guid><pubDate>Sat, 20 Jun 2026 00:00:00 GMT</pubDate><description>从使用场景、证据模型、工作流和验证需求比较 AI 市场研究工具。</description></item>
+    <item><title>2026 年，AI 市场研究如何运作</title><link>https://marketpilot.worldon.ai/zh/blog/ai-market-research-guide</link><guid isPermaLink="true">https://marketpilot.worldon.ai/zh/blog/ai-market-research-guide</guid><pubDate>Mon, 15 Jun 2026 00:00:00 GMT</pubDate><description>了解 AI 市场研究如何结合社交聆听、受访者模型实验与证据驱动分析。</description></item>
+  </channel>
+</rss>

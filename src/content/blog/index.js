@@ -4,6 +4,7 @@ import SyntheticPersonasGuide from './articles/synthetic-personas-guide.jsx'
 import SocialListeningGuide from './articles/social-listening-guide.jsx'
 import AiHallucinationResearch from './articles/ai-hallucination-research.jsx'
 import blogReadingTimes from 'virtual:blog-reading-times'
+import { ZH_ARTICLES } from './zh.js'
 
 export const BLOG_AUTHOR = {
   name: 'Market Pilot Editorial Team',
@@ -18,7 +19,7 @@ const articles = [
     seoTitle: 'How AI Market Research Works in 2026 | Market Pilot',
     seoDescription: 'See how AI market research uses social listening, respondent models, and evidence-backed analysis, including where human validation still matters.',
     date: '2026-06-15',
-    dateModified: '2026-07-14',
+    dateModified: '2026-07-21',
     readTime: blogReadingTimes['ai-market-research-guide'],
     author: BLOG_AUTHOR,
     category: 'AI Market Research',
@@ -56,7 +57,7 @@ const articles = [
     seoTitle: 'How to Choose an AI Market Research Tool | Market Pilot',
     seoDescription: 'Compare AI market research tools by use case, evidence model, workflow, and validation needs to narrow your shortlist in 2026.',
     date: '2026-06-20',
-    dateModified: '2026-07-14',
+    dateModified: '2026-07-21',
     readTime: blogReadingTimes['ai-research-tools-compared'],
     author: BLOG_AUTHOR,
     category: 'AI Market Research',
@@ -94,7 +95,7 @@ const articles = [
     seoTitle: 'Synthetic Personas for Research | Market Pilot',
     seoDescription: 'See how synthetic personas simulate research respondents, where they help, and when human validation still matters for focus-group work.',
     date: '2026-06-25',
-    dateModified: '2026-07-14',
+    dateModified: '2026-07-21',
     readTime: blogReadingTimes['synthetic-personas-guide'],
     author: BLOG_AUTHOR,
     category: 'Synthetic Respondents',
@@ -132,7 +133,7 @@ const articles = [
     seoTitle: 'Social Media Listening for Market Research | Market Pilot',
     seoDescription: 'See how market researchers use social listening to track themes, sentiment, and audience language—and where deeper validation is needed.',
     date: '2026-07-01',
-    dateModified: '2026-07-14',
+    dateModified: '2026-07-21',
     readTime: blogReadingTimes['social-listening-guide'],
     author: BLOG_AUTHOR,
     category: 'Social Listening',
@@ -165,7 +166,7 @@ const articles = [
     seoTitle: 'AI Hallucination in Research | Market Pilot',
     seoDescription: 'Learn why traceable evidence matters in AI research and how to reduce hallucination risk in market insights.',
     date: '2026-07-05',
-    dateModified: '2026-07-14',
+    dateModified: '2026-07-21',
     readTime: blogReadingTimes['ai-hallucination-research'],
     author: BLOG_AUTHOR,
     category: 'Research Quality',
@@ -190,8 +191,16 @@ const articles = [
 
 export default articles
 
-export function getArticle(slug) {
-  return articles.find(a => a.slug === slug)
+export function getArticles(locale = 'en') {
+  if (locale !== 'zh-CN') return articles
+  return ZH_ARTICLES.map(zh => {
+    const source = articles.find(article => article.slug === zh.slug)
+    return { ...source, ...zh, readTime: `${source?.readTime || ''}`.replace(/min read/i, '分钟阅读') }
+  })
+}
+
+export function getArticle(slug, locale = 'en') {
+  return getArticles(locale).find(a => a.slug === slug)
 }
 
 export function getAllSlugs() {

@@ -13,6 +13,7 @@
 """
 import os, json, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import display_i18n
 
 HERE = os.path.dirname(__file__)
 DS_URL = "https://api.deepseek.com/chat/completions"
@@ -24,7 +25,7 @@ def _key():
     return load_ds_key()
 
 
-PERSONA_SYS = """You are the real REDnote user described below. Answer as this person, using only their profile, stance, and source language.
+PERSONA_SYS_EN = """You are the real REDnote user described below. Answer as this person, using only their profile, stance, and source language.
 
 # Who you are
 {card}
@@ -44,7 +45,26 @@ PERSONA_SYS = """You are the real REDnote user described below. Answer as this p
 {{"态度":"正面/负面/中性/无相关经验","表态":"one concise English first-person opinion","证据":"English evidence phrase grounded in the source language, or empty string","置信":"high/mid/low"}}"""
 
 
-CONTEXTUAL_SYS_SUFFIX = """
+PERSONA_SYS_ZH = """你是下方资料所描述的真实小红书用户。请只依据画像、立场信号和真实源文，以这个人的口吻回答。
+
+# 你的资料
+{card}
+
+# 真实源文（这是你所知信息的边界）
+{grounding}
+
+# 规则
+1. 只能根据上方画像和源文推断态度。
+2. 不得编造收入、家庭状况、购买历史、预算等源文不存在的具体事实。
+3. 证据字段必须扎根于真实源文，可以做克制的中文概括，但不得增加事实。
+4. 画像太薄或确实无关时，把态度设为“无相关经验”并简短作答。
+5. 表态使用自然中文，像简洁的社交媒体个人观点，不要企业腔或 AI 腔。
+
+# 只返回严格 JSON。JSON 键保持不变，所有用户可见值使用自然中文。
+{{"态度":"正面/负面/中性/无相关经验","表态":"一句简洁的中文第一人称观点","证据":"基于真实源文的中文证据短句，或空字符串","置信":"high/mid/low"}}"""
+
+
+CONTEXTUAL_SYS_SUFFIX_EN = """
 
 # Panel fill mode
 match_level=contextual
@@ -54,6 +74,17 @@ Always answer the user's query directly with a plausible concrete opinion in the
 For contextual panel-fill users, do not say "I have not paid attention", "no relevant experience", "I do not know much", or similar no-interest escape lines.
 Do not invent new life facts. The evidence field should summarize the real profile/history basis used for the inference.
 Prefer a concrete stance when the profile gives enough signal; use low confidence when the signal is weak.
+"""
+
+
+CONTEXTUAL_SYS_SUFFIX_ZH = """
+
+# 补足样本模式
+match_level=contextual
+该用户进入 200 人样本，但没有直接命中这道具体问题。
+只能基于其真实画像、历史表达、关注点和决策阶段做低置信度推断。
+应直接回答研究问题；有足够画像信号时给出具体但克制的立场，信号弱时使用 low 置信度。
+不得编造新的生活事实。证据字段应概括本次推断实际使用的画像或历史依据。
 """
 
 
@@ -76,12 +107,16 @@ def _render_card(agent):
     return "\n".join(L)
 
 
-def build_messages(agent, query):
+def build_messages(agent, query, output_locale="en"):
+    locale = display_i18n.normalize_locale(output_locale)
     grounding = agent.get("grounding") or "(none)"
-    sys_p = PERSONA_SYS.format(card=_render_card(agent), grounding=grounding[:1200])
+    template = PERSONA_SYS_ZH if locale == "zh-CN" else PERSONA_SYS_EN
+    sys_p = template.format(card=_render_card(agent), grounding=grounding[:1200])
     if agent.get("match_level") == "contextual":
-        sys_p += CONTEXTUAL_SYS_SUFFIX
-    user_p = f"A researcher wants a real consumer perspective. Answer in your own voice, in English: {query}"
+        sys_p += CONTEXTUAL_SYS_SUFFIX_ZH if locale == "zh-CN" else CONTEXTUAL_SYS_SUFFIX_EN
+    user_p = (f"研究者希望了解真实消费者观点。请用你自己的口吻，以自然中文回答：{query}"
+              if locale == "zh-CN" else
+              f"A researcher wants a real consumer perspective. Answer in your own voice, in English: {query}")
     return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
 
 
@@ -124,22 +159,22 @@ _IDENTITY = ("user_id", "nickname", "gender", "ip", "account", "occupation",
              "is_practitioner", "focus_points", "decision_stage", "richness", "match_level", "persona_id")
 
 
-def answer_one(agent, query, call_fn=None):
+def answer_one(agent, query, call_fn=None, output_locale="en"):
     """单个 agent 作答。call_fn 可注入（测试用）。返回 态度/表态/证据/置信 + 透传身份字段。"""
-    content = (call_fn or _call_ds)(build_messages(agent, query))
+    content = (call_fn or _call_ds)(build_messages(agent, query, output_locale))
     parsed = parse_answer(content) or {"态度": "无相关经验", "表态": "", "证据": "", "置信": "NA"}
     out = {k: agent.get(k) for k in _IDENTITY if k in agent}
     out.update(parsed)
     return out
 
 
-def answer_all(query, agents, max_workers=12, call_fn=None, on_done=None):
+def answer_all(query, agents, max_workers=12, call_fn=None, on_done=None, output_locale="en"):
     """并行作答（复用动作1 写法：worker 纯函数、主线程收集）。
     on_done(result, done_count, total) 每答完一个回调一次，供前端流式看真实作答。"""
     results = []
     total = len(agents)
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        futs = [ex.submit(answer_one, a, query, call_fn) for a in agents]
+        futs = [ex.submit(answer_one, a, query, call_fn, output_locale) for a in agents]
         for fut in as_completed(futs):
             r = fut.result()
             results.append(r)

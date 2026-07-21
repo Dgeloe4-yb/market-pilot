@@ -63,7 +63,7 @@ def _name_stems(nick):
     return [s for s in stems if len(s) >= 2]
 
 
-def mask_agent(agent):
+def mask_agent(agent, locale="en"):
     """把一条 gov_agents 记录转成用户面脱敏卡。
     维度（值）全保留——它们是"总结"，安全；证据与原话掩码；身份用去标识描述符 + 掩码昵称。
     agent: dict，键同 gov_agents 列；stance_signals/focus_points 可为已解析对象或 JSON 串。
@@ -80,37 +80,44 @@ def mask_agent(agent):
     if isinstance(focus, str):
         focus = json.loads(focus or "[]")
 
+    locale = display_i18n.normalize_locale(locale)
     masked_stance = {}                         # 维度值保留，逐条证据掩码
+    source_evidence = []
     for k, cell in stance.items():
-        display_key = display_i18n.FIELD_LABELS.get(k, display_i18n.translate_value(k))
+        evidence = mask_text(cell.get("证据", ""), nick)
+        if locale == "zh-CN" and evidence and evidence not in source_evidence:
+            source_evidence.append(evidence)
+        display_key = display_i18n.field_label(k, locale)
         masked_stance[display_key] = {
-            "value": display_i18n.translate_value(cell.get("值")),
-            "confidence": cell.get("置信度", ""),
-            "evidence": display_i18n.evidence_label(cell.get("证据", "")),
+            "value": display_i18n.display_value(cell.get("值"), locale),
+            "confidence": display_i18n.confidence_label(cell.get("置信度", ""), locale),
+            "evidence": evidence if locale == "zh-CN" else display_i18n.evidence_label(evidence, locale),
         }
 
     return {
-        "label": deident_label(ip, decision, prac),   # 用户面主身份
+        "label": deident_label(ip, decision, prac, locale),   # 用户面主身份
         "masked_nick": mask_nickname(nick),            # 质感点缀
-        "role": display_i18n.translate_value(agent.get("role", "")),
+        "role": display_i18n.display_value(agent.get("role", ""), locale),
         "ip": ip,
         "is_practitioner": prac,
         "richness": agent.get("richness", 0),
-        "focus_points": display_i18n.translate_values(focus),  # 维度·全展
-        "decision_stage": display_i18n.translate_value(decision),  # 维度·全展
+        "focus_points": display_i18n.display_values(focus, locale),  # 维度·全展
+        "decision_stage": display_i18n.display_value(decision, locale),  # 维度·全展
         "stance": masked_stance,                       # 维度值全展，证据已掩
-        "grounding": display_i18n.source_basis_from_stance(stance),  # 用户面英文证据摘要
+        "grounding": ("；".join(source_evidence[:4]) if source_evidence else display_i18n.source_basis_from_stance(stance, locale))
+        if locale == "zh-CN" else display_i18n.source_basis_from_stance(stance, locale),
     }
 
 
-def deident_label(ip, decision_stage, is_practitioner):
-    """User-facing identity label: no region/IP, English only."""
+def deident_label(ip, decision_stage, is_practitioner, locale="en"):
+    """User-facing identity label: no region/IP, projected to the run locale."""
     parts = []
     if decision_stage and decision_stage != "NA":
-        parts.append(display_i18n.translate_value(decision_stage))
+        parts.append(display_i18n.display_value(decision_stage, locale))
     if is_practitioner:
-        parts.append("Practitioner")
-    return " · ".join([p for p in parts if p and p != "NA"]) or "Respondent"
+        parts.append("从业者" if display_i18n.normalize_locale(locale) == "zh-CN" else "Practitioner")
+    fallback = "受访者" if display_i18n.normalize_locale(locale) == "zh-CN" else "Respondent"
+    return " · ".join([p for p in parts if p and p != "NA"]) or fallback
 
 
 def mask_nickname(nick):

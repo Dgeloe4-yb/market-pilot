@@ -1,21 +1,26 @@
 import Reveal from '../components/Reveal.jsx'
-import { INDUSTRIES } from './data.js'
+import { getIndustries } from './data.js'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
 
 export default function IndustryGrid() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const industries = getIndustries(locale)
   return (
     <section id="ch-industries" className="relative mx-auto max-w-6xl px-5 py-20 sm:px-8">
       <Reveal className="mx-auto max-w-2xl text-center">
-        <div className="font-mono text-[12px] font-600 uppercase tracking-[0.28em] text-blue-400">14 industries</div>
+        <div className="font-mono text-[12px] font-600 uppercase tracking-[0.28em] text-blue-400">{zh ? '14 个行业' : '14 industries'}</div>
         <h2 className="mt-3 font-display text-[30px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[38px]">
-          Who can you simulate?
+          {zh ? '你可以模拟谁？' : 'Who can you simulate?'}
         </h2>
         <p className="mt-3 text-[14.5px] leading-relaxed text-ink-500">
-          Find your category. Highlighted tiles have especially rich English UGC and clear buyer signals.
+          {zh ? '找到你的品类。高亮行业拥有更丰富的公开讨论和更清晰的购买信号。' : 'Find your category. Highlighted tiles have especially rich English UGC and clear buyer signals.'}
         </p>
       </Reveal>
 
       <Reveal className="mt-10 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-7">
-        {INDUSTRIES.map((ind) => (
+        {industries.map((ind) => (
           <div
             key={ind.name}
             className={`group relative overflow-hidden rounded-2xl border p-4 text-left transition-all duration-300 ${

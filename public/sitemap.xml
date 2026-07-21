@@ -1,75 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://marketpilot.worldon.ai/</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/solutions</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.9</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/tech</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.9</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/blog</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.9</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/faq</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/privacy</loc>
-    <lastmod>2026-07-11</lastmod>
-    <changefreq>yearly</changefreq>
-    <priority>0.5</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/terms</loc>
-    <lastmod>2026-07-11</lastmod>
-    <changefreq>yearly</changefreq>
-    <priority>0.5</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/blog/ai-market-research-guide</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/blog/ai-research-tools-compared</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/blog/synthetic-personas-guide</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/blog/social-listening-guide</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://marketpilot.worldon.ai/blog/ai-hallucination-research</loc>
-    <lastmod>2026-07-14</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url><loc>https://marketpilot.worldon.ai/</loc><lastmod>2026-07-21</lastmod><changefreq>weekly</changefreq><priority>1.0</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh</loc><lastmod>2026-07-21</lastmod><changefreq>weekly</changefreq><priority>1.0</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh"/></url>
+  <url><loc>https://marketpilot.worldon.ai/solutions</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.9</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/solutions"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/solutions"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/solutions</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.9</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/solutions"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/solutions"/></url>
+  <url><loc>https://marketpilot.worldon.ai/tech</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.9</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/tech"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/tech"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/tech</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.9</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/tech"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/tech"/></url>
+  <url><loc>https://marketpilot.worldon.ai/faq</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/faq"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/faq"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/faq</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/faq"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/faq"/></url>
+  <url><loc>https://marketpilot.worldon.ai/blog</loc><lastmod>2026-07-21</lastmod><changefreq>weekly</changefreq><priority>0.9</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/blog</loc><lastmod>2026-07-21</lastmod><changefreq>weekly</changefreq><priority>0.9</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog"/></url>
+  <url><loc>https://marketpilot.worldon.ai/privacy</loc><lastmod>2026-07-21</lastmod><changefreq>yearly</changefreq><priority>0.5</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/privacy"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/privacy"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/privacy</loc><lastmod>2026-07-21</lastmod><changefreq>yearly</changefreq><priority>0.5</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/privacy"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/privacy"/></url>
+  <url><loc>https://marketpilot.worldon.ai/terms</loc><lastmod>2026-07-21</lastmod><changefreq>yearly</changefreq><priority>0.5</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/terms"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/terms"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/terms</loc><lastmod>2026-07-21</lastmod><changefreq>yearly</changefreq><priority>0.5</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/terms"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/terms"/></url>
+  <url><loc>https://marketpilot.worldon.ai/blog/ai-market-research-guide</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/ai-market-research-guide"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/ai-market-research-guide"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/blog/ai-market-research-guide</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/ai-market-research-guide"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/ai-market-research-guide"/></url>
+  <url><loc>https://marketpilot.worldon.ai/blog/ai-research-tools-compared</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/ai-research-tools-compared"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/ai-research-tools-compared"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/blog/ai-research-tools-compared</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/ai-research-tools-compared"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/ai-research-tools-compared"/></url>
+  <url><loc>https://marketpilot.worldon.ai/blog/synthetic-personas-guide</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/synthetic-personas-guide"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/synthetic-personas-guide"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/blog/synthetic-personas-guide</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/synthetic-personas-guide"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/synthetic-personas-guide"/></url>
+  <url><loc>https://marketpilot.worldon.ai/blog/social-listening-guide</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/social-listening-guide"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/social-listening-guide"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/blog/social-listening-guide</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/social-listening-guide"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/social-listening-guide"/></url>
+  <url><loc>https://marketpilot.worldon.ai/blog/ai-hallucination-research</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/ai-hallucination-research"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/ai-hallucination-research"/></url>
+  <url><loc>https://marketpilot.worldon.ai/zh/blog/ai-hallucination-research</loc><lastmod>2026-07-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority><xhtml:link rel="alternate" hreflang="en" href="https://marketpilot.worldon.ai/blog/ai-hallucination-research"/><xhtml:link rel="alternate" hreflang="zh-CN" href="https://marketpilot.worldon.ai/zh/blog/ai-hallucination-research"/></url>
 </urlset>

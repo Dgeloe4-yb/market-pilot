@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { chunkRows } from './respondentLayout.js'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
 
 function getCardStatus(card, index, answeredCount) {
   if (card?.answered) return 'Answered'
@@ -8,9 +10,10 @@ function getCardStatus(card, index, answeredCount) {
   return 'Profile ready'
 }
 
-function PersonaCard({ card, index, answeredCount, active, onSelect }) {
-  const status = getCardStatus(card, index, answeredCount)
-  const answered = status === 'Answered'
+function PersonaCard({ card, index, answeredCount, active, onSelect, zh }) {
+  const rawStatus = getCardStatus(card, index, answeredCount)
+  const answered = rawStatus === 'Answered'
+  const status = zh ? (answered ? '已回答' : '画像就绪') : rawStatus
   return (
     <button
       type="button"
@@ -50,7 +53,7 @@ function PersonaCard({ card, index, answeredCount, active, onSelect }) {
   )
 }
 
-function Detail({ card, onClose }) {
+function Detail({ card, onClose, zh }) {
   if (!card) return null
   const stance = card.stance || {}
   return (
@@ -64,9 +67,9 @@ function Detail({ card, onClose }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-[13px] font-800 text-ink-800">{card.title}</div>
-          <div className="mt-0.5 text-[11.5px] text-ink-400">{card.persona_id} · {card.masked_nick || 'anonymous'}</div>
+          <div className="mt-0.5 text-[11.5px] text-ink-400">{card.persona_id} · {card.masked_nick || (zh ? '匿名' : 'anonymous')}</div>
         </div>
-        <button onClick={onClose} className="rounded-full border border-ink-200 px-2 py-0.5 text-[11px] text-ink-500 hover:border-blue-200 hover:text-blue-600">Collapse</button>
+        <button onClick={onClose} className="rounded-full border border-ink-200 px-2 py-0.5 text-[11px] text-ink-500 hover:border-blue-200 hover:text-blue-600">{zh ? '收起' : 'Collapse'}</button>
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {Object.entries(stance).slice(0, 6).map(([key, cell]) => {
@@ -81,7 +84,7 @@ function Detail({ card, onClose }) {
           )
         })}
       </div>
-      {card.grounding && <div className="mt-3 rounded-xl bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-500">Evidence: {card.grounding}</div>}
+      {card.grounding && <div className="mt-3 rounded-xl bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-500">{zh ? '证据' : 'Evidence'}: {card.grounding}</div>}
     </motion.div>
   )
 }
@@ -111,6 +114,8 @@ function useResponsiveColumns() {
 }
 
 export default function PersonaCluster({ cards = [], answeredCount = 0, compact = false }) {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
   const [selectedId, setSelectedId] = useState(null)
   const [gridRef, columns] = useResponsiveColumns()
   const visible = useMemo(() => cards.slice(0, compact ? 12 : 200), [cards, compact])
@@ -123,8 +128,8 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
       <div className="shrink-0 border-b border-ink-200 px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="text-[13px] font-800 text-ink-800">{cards.length} respondents ready</div>
-            <div className="mt-0.5 text-[12px] text-ink-400">Profiles appear after matching; response status updates during analysis.</div>
+            <div className="text-[13px] font-800 text-ink-800">{zh ? `${cards.length} 位受访者已就绪` : `${cards.length} respondents ready`}</div>
+            <div className="mt-0.5 text-[12px] text-ink-400">{zh ? '匹配后显示画像；分析过程中实时更新回答状态。' : 'Profiles appear after matching; response status updates during analysis.'}</div>
           </div>
           <div className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-700 text-blue-700">{Math.min(answeredCount, cards.length)} / {cards.length}</div>
         </div>
@@ -145,12 +150,13 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
                       answeredCount={answeredCount}
                       active={card.persona_id === selectedId}
                       onSelect={(next) => setSelectedId((old) => old === next.persona_id ? null : next.persona_id)}
+                      zh={zh}
                     />
                   )
                 })}
               </motion.div>
               {row.some((card) => card.persona_id === selectedId) && (
-                <Detail card={row.find((card) => card.persona_id === selectedId)} onClose={() => setSelectedId(null)} />
+                <Detail card={row.find((card) => card.persona_id === selectedId)} onClose={() => setSelectedId(null)} zh={zh} />
               )}
             </div>
           ))}

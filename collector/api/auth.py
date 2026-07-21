@@ -33,11 +33,11 @@ def _check_send_limits(email: str, ip: str, purpose: str):
     if not ratelimit.check(f"cd:{email}:{purpose}", 1, CODE_COOLDOWN):
         raise HTTPException(status_code=429, detail="A code was just sent. Please wait before requesting another one.")
 
-def _issue_code(email: str, user_id: int, purpose: str):
+def _issue_code(email: str, user_id: int, purpose: str, locale: str = "en"):
     """生成码 → 作废旧码存新码 → 发邮件。调用前应已过 _check_send_limits。"""
     code = sec.gen_code()
-    db.create_code(user_id, code, purpose, sec.future_iso(CODE_TTL_MIN / 60.0))
-    (mailer.send_verify if purpose == "verify" else mailer.send_reset)(email, code)
+    db.create_code(user_id, code, purpose, sec.future_iso(CODE_TTL_MIN / 60.0), locale)
+    (mailer.send_verify if purpose == "verify" else mailer.send_reset)(email, code, locale)
 
 def _check_code(user_id: int, code: str, purpose: str):
     """返回 (ok, errmsg)。"""
@@ -66,7 +66,7 @@ def register(body: models.RegisterIn, request: Request):
         db.update_password(uid, sec.hash_password(body.password))  # 未激活账号允许重注册覆盖密码
     else:
         uid = db.create_user(email, sec.hash_password(body.password), sec.now_iso())
-    _issue_code(email, uid, "verify")
+    _issue_code(email, uid, "verify", body.locale)
     return {"ok": True, "needCode": True, "message": "Code sent. Please check your email."}
 
 @router.post("/send-code")
@@ -81,7 +81,7 @@ def send_code(body: models.SendCodeIn, request: Request):
     if body.purpose == "verify" and u["is_verified"]:
         raise HTTPException(status_code=409, detail="This email is already verified. Please sign in.")
     _check_send_limits(email, ip, body.purpose)
-    _issue_code(email, u["id"], body.purpose)
+    _issue_code(email, u["id"], body.purpose, body.locale)
     return {"ok": True, "message": "Code sent"}
 
 @router.post("/verify-code")
@@ -116,7 +116,7 @@ def login(body: models.LoginIn, resp: Response, request: Request):
     if not user["is_verified"]:
         try:
             _check_send_limits(email, ip, "verify")
-            _issue_code(email, user["id"], "verify")
+            _issue_code(email, user["id"], "verify", body.locale)
         except HTTPException:
             pass  # 近期已发码/限流：仍引导用户去输码（旧码可能仍有效）
         return {"ok": True, "needCode": True, "message": "Account not activated. Enter the code to activate it."}
@@ -150,7 +150,12 @@ def logout(request: Request, resp: Response):
 
 @router.get("/me")
 def me(user=Depends(current_user)):
-    return {"email": user["email"], "is_verified": bool(user["is_verified"]), "created_at": user["created_at"]}
+    return {"email": user["email"], "is_verified": bool(user["is_verified"]), "created_at": user["created_at"], "preferred_locale": user["preferred_locale"]}
+
+@router.put('/locale')
+def update_locale(body: models.LocaleIn, user=Depends(current_user)):
+    db.update_preferred_locale(user['id'], body.locale)
+    return {'locale': body.locale}
 
 @router.post("/change-password")
 def change_password(body: models.ChangePasswordIn, user=Depends(current_user)):

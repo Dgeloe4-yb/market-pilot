@@ -1,10 +1,14 @@
 import { useState } from 'react'
 import Reveal from '../components/Reveal.jsx'
 import Breadcrumb from '../components/Breadcrumb.jsx'
-import { FAQS } from '../content/faq.js'
+import { getFaqs } from '../content/faq.js'
+import { useLocale } from '../i18n/LocaleContext.jsx'
 
 export default function Faq() {
   const [open, setOpen] = useState(null)
+  const { locale } = useLocale()
+  const faqs = getFaqs(locale)
+  const zh = locale === 'zh-CN'
 
   return (
     <div className="relative overflow-hidden">
@@ -13,19 +17,19 @@ export default function Faq() {
         <Reveal>
           <div className="text-center">
             <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">
-              Frequently Asked Questions
+              {zh ? '常见问题' : 'Frequently Asked Questions'}
             </div>
             <h1 className="mt-5 font-display text-[36px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[48px]">
-              Answers to common questions
+              {zh ? '关于 Market Pilot 的常见问题' : 'Answers to common questions'}
             </h1>
             <p className="mx-auto mt-4 max-w-lg text-[15px] leading-relaxed text-ink-500">
-              Everything you need to know about how Market Pilot works, where the data comes from, and why traceability matters.
+              {zh ? '了解 Market Pilot 如何工作、数据来自哪里，以及为什么证据可追溯很重要。' : 'Everything you need to know about how Market Pilot works, where the data comes from, and why traceability matters.'}
             </p>
           </div>
         </Reveal>
 
         <div className="mt-12 space-y-3">
-          {FAQS.map((faq, i) => {
+          {faqs.map((faq, i) => {
             const isOpen = open === i
             return (
               <Reveal key={faq.q} delay={i * 0.04}>
