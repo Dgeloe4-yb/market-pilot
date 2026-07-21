@@ -409,3 +409,13 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 浏览器验收同时发现私有中文页正文虽为中文，`<html lang>` 仍被 SSG hydration 重置为 `en`。首绘 resolver 现在在解析 locale 时同步设置文档语言，LocaleProvider 在下一帧再次固化并在手动切换时即时更新；重新验证 `lang=zh-CN`。
 - 验收截图仅保存在被忽略的 `D:\market pilot\bilingual.local\.local\report-39-zh.png`，不进入 Git，也未记录 Cookie、token、原始昵称、源评论或报告正文。
 - 下一步仅剩最终全量测试、`git diff --check`、工作树与本地服务状态核对。
+
+### 13.16 最终收口状态
+
+- 功能分支 `codex/bilingual-language-switch` 的中英文切换及研究管线 locale 修正已完成；按用户既有授权选择“保留本地分支与隔离工作树”，未推送、未创建 MR、未部署，也未修改父工作树。
+- 最终后端验证：指定 36 项 unittest 全部通过；`test_mask.py` 26/26、`test_answer.py` 10/10、`test_induce.py` 15/15、`test_persona_titles.py` 全部通过、`test_auth.py` 68/68。
+- 最终前端验证：`npm.cmd test` 完整通过并生成/检查 26 个 SSG 页面；独立 `npm.cmd run build` 通过。构建只有既有的 Three.js 大 chunk 警告，未做无关拆包或依赖升级。
+- 最终浏览器验证：`http://localhost:5173/report/39` 为中文报告，文档 `lang=zh-CN`，五个用户可见研究区域的已知英文泄漏词为 0，报告页控制台错误为 0。
+- local 服务保持可用：Vite 在 `http://localhost:5173`，FastAPI 在 `http://127.0.0.1:8001`，`GET /api/health` 返回 200。测试账号与真实 API key 仍只存在本地被忽略文件/数据库中。
+
+仍需如实保留的外部发布门槛没有变化：Blog、FAQ、Privacy、Terms 和相关中文 SEO 待真人编辑/法律审校；生产 CDN/Nginx 的可信 `X-MP-Country` 注入与未知路由 HTTP 404 必须在真实边缘链路验证。本地实现和测试不能替代这两项生产验收。
