@@ -28,7 +28,7 @@ for (const protectedPath of [
   assert.match(gitignore, new RegExp(`^${protectedPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'))
 }
 
-assert.equal(count('try_files $uri.html $uri $uri/ =404;'), 2)
+assert.equal(count('try_files $uri.html $uri $uri/ =404;'), 4)
 assert.equal(count('location ^~ /api/ {'), 2)
 assert.equal(count('proxy_pass http://127.0.0.1:8001;'), 2)
 assert.equal(count('location ~ ^(?<canonical_path>.+)/$ {'), 2)

@@ -31,10 +31,10 @@
 - Produces `resolve_locale(request, user) -> {locale, source}`, `GET /api/locale/resolve`, `PUT /api/auth/locale`, and `app_users.preferred_locale` constrained to `en | zh-CN | NULL`.
 - Consumes trusted `X-MP-Country` only; all missing/invalid/timeout cases return `en`.
 
-- [ ] Write failing unit tests for account-over-cookie precedence, cookie adoption only when account preference is null, browser-over-country precedence, rejection of client forwarding headers, and `Cache-Control: private, no-store`.
-- [ ] Run `python -m unittest test_locale test_auth -v` and confirm failures name the missing resolver/API.
-- [ ] Implement the migration-safe SQLite column addition, strict locale parser, resolver route, and authenticated preference update route; include preferred locale in `/api/auth/me`.
-- [ ] Rerun the focused tests and commit only these backend locale files: `feat(locale): resolve and persist user language`.
+- [x] Write failing unit tests for account-over-cookie precedence, cookie adoption only when account preference is null, browser-over-country precedence, rejection of client forwarding headers, and `Cache-Control: private, no-store`.
+- [x] Run the focused locale/auth tests and confirm failures name the missing resolver/API.
+- [x] Implement the migration-safe SQLite column addition, strict locale parser, resolver route, and authenticated preference update route; include preferred locale in `/api/auth/me`.
+- [x] Rerun the focused tests and commit only these backend locale files: `feat(locale): resolve and persist user language`.
 
 ### Task 2: Add client locale state, manual selection, and pre-paint public redirect
 
@@ -46,10 +46,10 @@
 - `normalizeLocale(value) -> 'en' | 'zh-CN'`, `publicPathForLocale(pathname, locale) -> string`, and `LocaleProvider` exposes `{ locale, setLocale, saveState }`.
 - `setLocale` applies immediately, writes `mp_locale` only for explicit interaction, and calls `PUT /api/auth/locale` for an authenticated user without blocking the UI.
 
-- [ ] Write Node tests that prove `/blog/x` maps to `/zh/blog/x`, `/zh/blog/x` maps to `/blog/x`, private paths are never prefixed, and automatic resolution does not write a cookie.
-- [ ] Run `node src/i18n/locale.test.mjs` and confirm RED.
-- [ ] Implement pre-mount resolver with a bounded timeout and neutral loading state; redirect an unprefixed public URL to its Chinese equivalent before React paints when the resolver chooses Chinese.
-- [ ] Add accessible desktop/mobile/AuthShell language controls with preserved form/input state, then rerun tests and commit: `feat(locale): add client language state and switcher`.
+- [x] Write Node tests that prove `/blog/x` maps to `/zh/blog/x`, `/zh/blog/x` maps to `/blog/x`, private paths are never prefixed, and automatic resolution does not write a cookie.
+- [x] Run `node src/i18n/locale.test.mjs` and confirm RED.
+- [x] Implement pre-mount resolver with a bounded timeout and neutral loading state; redirect an unprefixed public URL to its Chinese equivalent before React paints when the resolver chooses Chinese.
+- [x] Add accessible desktop/mobile/AuthShell language controls with preserved form/input state, then rerun tests and commit: `feat(locale): add client language state and switcher`.
 
 ### Task 3: Create curated bilingual content modules and migrate legacy Chinese copy
 
@@ -61,10 +61,11 @@
 - `t(locale, key)` returns a reviewed string, and `getArticle(locale, slug)`/`getFaqs(locale)` return complete locale-specific data.
 - Chinese Blog, FAQ, Privacy and Terms have exactly five article records and eighteen FAQ records with no silent English fallback.
 
-- [ ] Write tests for both content catalogs, five matching article slugs, eighteen localized FAQ pairs, and required Chinese legal metadata.
-- [ ] Run the content test and confirm it fails because the Chinese catalog is absent.
-- [ ] Extract matching legacy UI/process/report wording from `market-pilot-chinese-final` and `D:\market pilot chinese` into the new content modules; manually review and author only pages absent there (Blog, FAQ, legal, 404, SEO).
-- [ ] Rerun the content tests, update the handoff mapping/progress, and commit: `feat(i18n): add reviewed Chinese content catalogs`.
+- [x] Write tests for both content catalogs, five matching article slugs, eighteen localized FAQ pairs, and required Chinese legal metadata.
+- [x] Run the content test and confirm it fails because the Chinese catalog is absent.
+- [x] Extract matching legacy UI/process/report wording from `market-pilot-chinese-final` and `D:\market pilot chinese` into the new content modules; author only pages absent there (Blog, FAQ, legal, 404, SEO).
+- [ ] Obtain independent human editorial/legal approval for Blog, FAQ, Privacy, Terms, 404, and Chinese SEO copy before production publication.
+- [x] Rerun the content tests, update the handoff mapping/progress, and commit the Chinese content catalogs. Publication remains gated on independent human editorial/legal review.
 
 ### Task 4: Localize public routes, metadata, and SSG artifacts
 
@@ -75,11 +76,11 @@
 - Public route records are emitted for all English and `/zh` public routes; `RouteSeo` emits locale-specific canonical, `hreflang=en`, `hreflang=zh-CN`, and `x-default` links.
 - Build emits 26 public pages including `dist/404.html` and `dist/zh/404.html`; RSS/sitemap carry both language variants.
 
-- [ ] Rewrite the existing English-only SEO assertions into failing bilingual route, canonical, hreflang, JSON-LD, RSS, sitemap, and Chinese 404 assertions.
-- [ ] Run `node scripts/language-seo.test.mjs` after build and confirm the expected bilingual assertions fail.
-- [ ] Implement locale-aware routing/content and SSG metadata while retaining every English URL and the existing semantic schema types.
-- [ ] Update the Nginx configuration documentation for `/zh/*` 404 routing but do not claim the production proxy behavior is locally verified.
-- [ ] Run all relevant SEO tests plus `npm.cmd run build`, commit: `feat(ssg): publish bilingual public pages and SEO`.
+- [x] Rewrite the existing English-only SEO assertions into failing bilingual route, canonical, hreflang, JSON-LD, RSS, sitemap, and Chinese 404 assertions.
+- [x] Run `node scripts/language-seo.test.mjs` after build and confirm the expected bilingual assertions fail.
+- [x] Implement locale-aware routing/content and SSG metadata while retaining every English URL and the existing semantic schema types.
+- [x] Update the Nginx configuration documentation for `/zh/*` 404 routing but do not claim the production proxy behavior is locally verified.
+- [x] Run all relevant SEO tests plus `npm.cmd run build`, commit: `feat(ssg): publish bilingual public pages and SEO`.
 
 ### Task 5: Localize auth, account, settings, and research workbench chrome
 
@@ -90,10 +91,10 @@
 - Auth requests include optional validated `locale`; mail functions are `send_verify(to, code, locale)` and `send_reset(to, code, locale)`.
 - Research launch binds `locale` to that job; UI locale changes while a job runs cannot mutate the bound source locale.
 
-- [ ] Add failing frontend/API tests for translated validation/error strings, mail subject/body selection for verify/reset, and preserving auth/settings/research state on a locale change.
-- [ ] Run focused tests and confirm RED.
-- [ ] Implement locale-aware UI strings and bilingual email templates, passing the active locale through auth flows and research launch.
-- [ ] Rerun focused tests and commit: `feat(i18n): localize private workflow and email`.
+- [x] Add failing frontend/API tests for translated validation/error strings, mail subject/body selection for verify/reset, and preserving auth/settings/research state on a locale change.
+- [x] Run focused tests and confirm RED.
+- [x] Implement locale-aware UI strings and bilingual email templates, passing the active locale through auth flows and research launch.
+- [x] Rerun focused tests and commit: `feat(i18n): localize private workflow and email`.
 
 ### Task 6: Persist report source locale before publishing completed jobs
 
@@ -144,6 +145,6 @@
 **Files:**
 - Modify: `docs/features/bilingual-language-switch/handoff.md`, `deploy/DEPLOY.md`
 
-- [ ] Run backend focused suites, `npm.cmd test`, `npm.cmd run build`, and `git diff --check`; inspect generated English and Chinese 404/SEO/RSS/sitemap files.
-- [ ] Record exact pass/fail commands and state the unresolved production-only gate: the controlled CDN/Nginx layer must overwrite and test `X-MP-Country`; local tests intentionally do not trust forwarded headers.
-- [ ] Update handoff progress, risks, next steps, and source mapping after each phase; stage only listed files and commit the final verification documentation.
+- [x] Run backend focused suites, `npm.cmd test`, `npm.cmd run build`, and `git diff --check`; inspect generated English and Chinese 404/SEO/RSS/sitemap files.
+- [x] Record exact pass/fail commands and state the unresolved production-only gate: the controlled CDN/Nginx layer must overwrite and test `X-MP-Country`; local tests intentionally do not trust forwarded headers.
+- [x] Update handoff progress, risks, next steps, and source mapping after each phase; stage only listed files and commit the final verification documentation.

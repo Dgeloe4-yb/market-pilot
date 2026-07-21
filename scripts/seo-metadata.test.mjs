@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const failures = []
 const expectedLastBuildDate = 'Tue, 14 Jul 2026 00:00:00 GMT'
-const expectedCoreLastmod = '2026-07-14'
+const expectedCoreLastmod = '2026-07-21'
 const coreSitemapUrls = new Set([
   'https://marketpilot.worldon.ai/',
   'https://marketpilot.worldon.ai/solutions',
@@ -189,7 +189,7 @@ function assertSitemapCoreLastmod(relativePath) {
 }
 
 function assertQualifiedComplianceStatus(relativePath) {
-  const footer = read(relativePath)
+  const footer = `${read(relativePath)}\n${read('src/i18n/copy.js')}`
 
   check(
     footer.includes('SOC 2 readiness in progress'),

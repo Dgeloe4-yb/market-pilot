@@ -76,9 +76,9 @@ HEAD: 179f6ac8acaedc297f4646b3a512ecbd9c8d088e
 
 ### 6.1 已完成
 
-- 用户已于 2026-07-21 书面批准最终 Spec，并授权在提交文档状态更新、编写实施计划后直接进入编码；当前状态为“已批准 / 实施中”。
+- 用户已于 2026-07-21 书面批准最终 Spec，并授权在提交文档状态更新、编写实施计划后直接进入编码；当前状态为“已批准 / 代码实施完成 / 待外部发布验收”。
 - 阶段 1（语言解析与账户偏好基础层）：已实现独立 `/api/locale/resolve`、受控 `X-MP-Country` 回退、账户 `preferred_locale` SQLite 迁移和认证偏好写入接口；`collector/test_locale.py` 通过。生产代理覆盖国家头仍待真实环境验证。
-- 阶段 2（前端 locale 状态与导航入口）：已建立 `LocaleProvider`、匿名 `mp_locale` 写入和导航桌面/移动切换控件；路径映射单元测试与构建通过。尚未完成 public `/zh` 路由和逐页文案迁移，不能视为全站切换完成。
+- 阶段 2（前端 locale 状态与导航入口）：已建立 `LocaleProvider`、匿名 `mp_locale` 写入和导航桌面/移动/AuthShell/研究/报告切换控件；public `/zh` 路由、逐页正文迁移、路径映射测试与构建均已完成。
 - 阶段 3（报告持久化不变量）：`user_reports` 增加 `source_locale`，运行绑定 `en`/`zh-CN`，并保证仅在 `save_report()` 成功后发布携带 `report_id` 的 `done`；持久化失败发布安全错误。`collector/test_report_persistence.py` 通过。
 - 阶段 4（`report-localization-v1`）：已实现路径白名单 DTO、敏感字段结构化断言、逐叶语言检测、数字/ID/URL/数组/NA 不变量校验、独立 SQLite 缓存、原子 single-flight、失败重试、stale pending 恢复、translator version 选择和旧 `ready` 回退。报告读取与创建翻译 API 均执行所有权校验；翻译器只接收 DTO。`collector/test_report_localization.py` 通过。
 - 阶段 5（实时/历史报告切换）：Report API 已按目标 locale 读取，ReportView 与实时完成态会请求/轮询缓存版本；准备或失败时保留原始报告，失败提供重试。运行开始时冻结 source locale，运行中切换不会重启研究。`src/workbench/reportLocale.test.mjs` 与构建通过。
@@ -99,24 +99,25 @@ HEAD: 179f6ac8acaedc297f4646b3a512ecbd9c8d088e
 ### 6.2 当前验证证据
 
 ```text
-npm.cmd ci: PASS
-npm.cmd test: PASS
-SSG build through npm test pretest: PASS
-Static pages rendered: 13
-Blog posts rendered: 5
-FAQ test: PASS, 18 questions and answers
+npm.cmd test: PASS (includes fresh SSG pretest build and the complete frontend regression chain)
+npm.cmd run build: PASS (26 static pages)
+python test_auth.py: PASS (68/68)
+python -m unittest test_locale test_report_localization test_report_persistence -v: PASS (19/19)
+git diff --check: PASS
+Generated sitemap: 24 indexable URLs
+Generated RSS: 5 English items + 5 Chinese items
+Generated 404: dist/404.html + dist/zh/404.html
 GitLab baseline: origin/main@179f6ac8acae
-Product/business code changed: No
 Deployment performed: No
+Push/MR performed: No
 ```
 
 依赖安装同时报告 3 个既有漏洞：1 个 moderate、2 个 high。未运行 `npm audit fix`，因为自动升级不属于本功能范围。
 
-### 6.3 未完成
+### 6.3 代码外尚未完成的发布门槛
 
 - 尚未完成 Blog/FAQ/法律内容的中文人工审校。
 - 尚未选择并验证生产环境可信国家代码来源。
-- 尚未完成全站中文内容、双语 SSG/SEO 与邮件本地化。
 - 尚未推送、创建 MR、部署。
 
 ### 6.4 中文内容来源映射（迁移前建立）
@@ -140,35 +141,35 @@ Deployment performed: No
 - `src/main.jsx` 使用 `vite-react-ssg`。
 - `src/content/blog/index.js` 定义 5 篇文章。
 - `src/content/faq.js` 定义 18 组 FAQ。
-- `scripts/language-seo.test.mjs` 当前要求全部静态 HTML 为英文并禁止 `hreflang`，实施时必须扩展为双语断言。
-- 当前英文公开 URL 必须保留，中文公开 URL 设计为 `/zh` 前缀。
+- `scripts/language-seo.test.mjs` 已覆盖 26 个双语静态页面、locale 正文、canonical、hreflang、sitemap、RSS 与中文 404。
+- 英文公开 URL 保持无前缀，中文公开 URL 使用 `/zh` 前缀。
 
 ### 7.2 认证与偏好
 
 - 登录 Cookie 是 `mp_session`，HttpOnly；不得复用。
-- `app_users` 当前没有 `preferred_locale`。
-- `/api/auth/me` 当前只返回 email、验证状态和创建时间。
-- `AuthContext` 当前只管理 user/loading/login/logout/refresh。
-- 邮件模板当前只有英文。
+- `app_users.preferred_locale` 已以迁移安全方式加入；账户偏好优先于遗留 `mp_locale`，空偏好才一次性采纳匿名人工 Cookie。
+- `/api/auth/me` 返回账户 locale 信息；`PUT /api/auth/locale` 保存登录用户偏好。
+- `AuthContext` 与 `LocaleProvider` 协同处理首次解析、即时切换和跨设备保存状态。
+- 验证码与密码重置邮件均按发起时固化的 locale 发送中英文模板。
 
 ### 7.3 报告
 
 - 报告持久化表是 `user_reports`，主体字段为 `report_json`。
-- 当前无 source locale、翻译状态、翻译缓存或 translator version。
+- `user_reports.source_locale`、独立本地化缓存状态、translator version 与 `report-localization-v1` 已实现。
 - `/api/reports/{report_id}` 已按当前用户校验报告所有权。
 - 报告渲染主要位于 `src/workbench/Result.jsx`。
 - 实时研究与历史回放分别位于 `src/pages/Research.jsx` 与 `src/pages/ReportView.jsx`。
 - 当前历史数据库可能包含中文、英文或混合报告，禁止把所有旧记录统一回填成英文。
 - 当前持久化的是完整运行快照；用户可见文本不仅在 `report`，还分布于 `summary`、`dimensions`、`voices`、`all_voices`、`persona_cards`、`process`、`honesty` 和 `aspects_uncovered`。
 - 当前展示链会把部分中文源文替换为英文 fallback，旧报告不能据此恢复未保存原文。
-- 当前后台 job 先标记 `done` 再保存报告，且未返回 `save_report()` 的 ID；实施时必须改为先持久化成功再发布带 Report ID 的完成状态。
+- 后台 job 仅在报告持久化成功后发布带有效 Report ID 的 `done`；保存失败发布 `error`。
 
 ### 7.4 IP
 
 - `collector/api/ratelimit.py` 已有 `client_ip()`，优先读取 `X-Forwarded-For`、再读取 `X-Real-IP`。
 - 这只证明当前代码可获得请求 IP，不等于已具备可信 GeoIP 国家判断。
-- 当前 `X-Forwarded-For` 链可能保留客户端输入，不能直接用于语言 GeoIP。
-- 实施时必须由受控边缘层丢弃客户端同名头，并覆盖写入内部 `X-MP-Country`；不能直接相信客户端传入值。
+- locale resolver 不读取客户端 `X-Forwarded-For`；Nginx 示例清空访客传入的 `X-MP-Country`。
+- 生产仍必须由受控边缘层丢弃客户端同名头并覆盖写入内部 `X-MP-Country`；该链路尚未在真实环境验证。
 
 ## 8. 风险与技术门
 
@@ -260,7 +261,7 @@ git -C "D:\market pilot\bilingual.local" log -1 --oneline
 
 ## 12. 当前交接结论
 
-Spec 已获用户书面批准，功能处于“实施中”状态。Locale 基础、报告持久化不变量和后端 `report-localization-v1` 已实现；前端报告切换、全站内容、双语 SSG/SEO 与邮件仍在实施。禁止把当前阶段误报为全站完成。
+Spec 已获用户书面批准，功能代码与本地自动验证已完成。全站内容、双语 SSG/SEO、认证与邮件、账户/匿名偏好、首绘 resolver、实时/历史报告切换及 `report-localization-v1` 均已落地。发布仍受两项外部验收约束：中文编辑/法律人工审校，以及生产受控 CDN/Nginx 对 `X-MP-Country` 的覆盖注入与真实 404 状态验证；不得把这两项误报为本地已通过。
 
 ## 13. 2026-07-21 实施进度续记
 
@@ -313,4 +314,21 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 
 本阶段验证：`python test_auth.py` 68/68、`python -m unittest test_locale test_report_localization test_report_persistence -v` 19 项通过、`node scripts/private-locale.test.mjs`、`node scripts/locale-prepaint.test.mjs` 与 `npm.cmd run build` 通过。
 
-剩余工作：运行完整 `npm.cmd test`、最终 build 与所有后端回归，修复任何旧断言，执行 `git diff --check`，更新最终风险和生产环境验证门槛。
+本阶段已由 13.6 的最终回归与交付状态取代。
+
+### 13.6 最终回归与交付状态
+
+- `npm.cmd test` 完整通过；其 pretest 重新生成 26 个静态页面，并覆盖双语正文、路由、首绘 locale、SEO、FAQ 18 组、5 篇文章、性能与现有动画/滚动回归。
+- `npm.cmd run build` 独立通过；产物包含英文无前缀页、对应 `/zh` 页、`dist/404.html` 与 `dist/zh/404.html`。
+- `python test_auth.py` 为 68/68；`python -m unittest test_locale test_report_localization test_report_persistence -v` 为 19/19。
+- 生成物人工结构检查通过：sitemap 为 24 条可索引 URL，英文与中文 RSS 各 5 篇，中文首页和中文 404 均具有 `lang=zh-CN`、en/zh-CN/x-default hreflang；中文 404 正文为“页面不存在”。
+- `git diff --check` 通过。构建仍报告既有的大 chunk 警告，未进行与本功能无关的拆包、重构或依赖升级。
+- 报告语言切换只读取或生成缓存本地化版本，不重新爬取或研究；历史报告只翻译数据库实际保存的白名单文本，不声称恢复未保存的中文原文。
+- 翻译边界仍由测试保证：不会发送完整 `report_json`、完整 `process`、IP、原始昵称、Cookie、token、邮箱或任何未白名单字段。
+
+代码实施完成后仍有两个真实外部门槛：
+
+1. Blog、FAQ、Privacy、Terms 及相关中文 SEO 文案须由真人编辑/法律人员完成发布前审校；当前仓库提供完整待审稿，自动测试不代表人工批准。
+2. 生产 CDN/受控边缘层须丢弃访客同名头并覆盖注入可信 `X-MP-Country`，同时在真实 Nginx/CDN 链路验证未知 `/zh/*` 与其他未知路径均返回 HTTP 404。该链路无法在本地工作树证明。
+
+未经用户新增授权，下一步不得推送、创建 MR 或部署；本分支无 upstream，禁止无参数 `git push`。
