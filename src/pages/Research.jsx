@@ -6,6 +6,10 @@ import Result from '../workbench/Result.jsx'
 import PersonaCluster from '../workbench/PersonaCluster.jsx'
 import { resolveRightPaneView } from '../workbench/rightPaneView.js'
 import { IconCheck, IconSparkle, IconChevronRight } from '../components/Icons.jsx'
+import LocaleSwitch from '../i18n/LocaleSwitch.jsx'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { useLocalizedReport } from '../workbench/useLocalizedReport.js'
+import { localizationCopy } from '../workbench/reportLocale.js'
 
 const API = ''
 const RANK = { start: 0, corpus: 1, denoise: 2, match: 3, answer: 4, aggregate: 5, done: 6 }
@@ -225,9 +229,10 @@ function RightPaneSwitcher({ value, onChange, hasPersonas, hasReport }) {
   )
 }
 
-export default function Research({ replay }) {
+export default function Research({ replay, localization = null, onRetryLocalization = null }) {
   const navigate = useNavigate()
   const { state } = useLocation()
+  const { locale } = useLocale()
   const prompt = replay?.query || state?.prompt
 
   const [phase, setPhase] = useState(replay ? 'done' : 'running')
@@ -240,13 +245,16 @@ export default function Research({ replay }) {
   const [repOpen, setRepOpen] = useState(true)
   const [rightView, setRightView] = useState('report')
   const pollRef = useRef(null)
+  const runLocaleRef = useRef(locale)
+  const [liveReportId, setLiveReportId] = useState(null)
+  const localized = useLocalizedReport(replay ? null : liveReportId, locale)
 
   useEffect(() => {
     if (replay) return
     if (!prompt) { navigate('/'); return }
     let alive = true
     setPhase('running'); setProgress({ stage: 'start' }); setResult(null); setMessage(''); setError(''); setActive(0); setManual({})
-    fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}`, { credentials: 'include' }).then((r) => r.json()).then((j) => {
+    fetch(`${API}/api/run?q=${encodeURIComponent(prompt)}&locale=${encodeURIComponent(runLocaleRef.current)}`, { credentials: 'include' }).then((r) => r.json()).then((j) => {
       if (!alive) return
       if (j.kind === 'chat') { setMessage(j.message); setPhase('chat') }
       else if (j.kind === 'reject') { setMessage(j.message); setPhase('reject') }
@@ -255,7 +263,7 @@ export default function Research({ replay }) {
           fetch(`${API}/api/job?id=${j.job_id}`, { credentials: 'include' }).then((r) => r.json()).then((job) => {
             if (!alive) return
             if (job.status === 'running') setProgress(job.progress || { stage: 'start' })
-            else if (job.status === 'done') { clearInterval(pollRef.current); setResult(job.result); setProgress(job.result?.provenance ? { stage: 'done', ...job.result.provenance } : { stage: 'done' }); setPhase('done') }
+            else if (job.status === 'done') { clearInterval(pollRef.current); setResult(job.result); setLiveReportId(job.report_id || null); setProgress(job.result?.provenance ? { stage: 'done', ...job.result.provenance } : { stage: 'done' }); setPhase('done') }
             else if (job.status === 'error') { clearInterval(pollRef.current); setError(job.error || 'Run failed'); setPhase('error') }
           }).catch(() => {})
         }, 1100)
@@ -278,14 +286,18 @@ export default function Research({ replay }) {
     }
   }, [phase, result])
 
+  const displayResult = replay || localized.detail?.report || result
+  const localizationState = replay ? localization : localized.detail?.localization
+  const retryLocalization = replay ? onRetryLocalization : localized.retry
+  const localizationMessage = localizationCopy(localizationState?.status, locale)
   const isPass = phase === 'running' || phase === 'done'
   const isOpen = (i) => (phase === 'done' ? !!manual[i] : i === active)
   const toggle = (i) => setManual((m) => ({ ...m, [i]: !m[i] }))
-  const personaCards = progress?.persona_cards || result?.persona_cards || []
+  const personaCards = progress?.persona_cards || displayResult?.persona_cards || []
   const answeredCount = phase === 'done'
-    ? (result?.all_voices?.length || result?.provenance?.answered || 0)
+    ? (displayResult?.all_voices?.length || displayResult?.provenance?.answered || 0)
     : (progress?.done || 0)
-  const hasReport = phase === 'done' && !!result?.report
+  const hasReport = phase === 'done' && !!displayResult?.report
   const hasPersonas = personaCards.length > 0
   const activeRightView = resolveRightPaneView({ requestedView: rightView, hasReport, hasPersonas })
 
@@ -293,8 +305,20 @@ export default function Research({ replay }) {
     <div className="flex h-screen flex-col bg-canvas">
       <header className="flex h-14 items-center justify-between border-b border-ink-200 bg-surface/80 px-4 backdrop-blur-xl sm:px-6">
         <Logo />
-        <button onClick={() => navigate('/')} className="rounded-full border border-ink-200 px-3 py-1.5 text-[13px] font-600 text-ink-700 hover:border-blue-200 hover:text-blue-600">Back to Home</button>
+        <div className="flex items-center gap-2">
+          <LocaleSwitch className="rounded-full border border-ink-200 px-3 py-1.5 text-[13px] font-600 text-ink-700 hover:border-blue-200 hover:text-blue-600" />
+          <button onClick={() => navigate('/')} className="rounded-full border border-ink-200 px-3 py-1.5 text-[13px] font-600 text-ink-700 hover:border-blue-200 hover:text-blue-600">Back to Home</button>
+        </div>
       </header>
+
+      {localizationMessage && (
+        <div className="flex items-center justify-center gap-3 border-b border-blue-100 bg-blue-50 px-4 py-2 text-[12.5px] text-blue-700">
+          <span>{localizationMessage}</span>
+          {localizationState?.status === 'failed' && retryLocalization && (
+            <button type="button" onClick={retryLocalization} className="font-700 underline underline-offset-2">{locale === 'zh-CN' ? '重试' : 'Retry'}</button>
+          )}
+        </div>
+      )}
 
       <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
         <div className="flex min-h-0 flex-col overflow-y-auto border-r border-ink-200 px-5 py-6 sm:px-7">
@@ -335,11 +359,11 @@ export default function Research({ replay }) {
                             </button>
                           ) : running && <span className="shrink-0"><Dots /></span>}
                         </div>
-                        <div className="mt-0.5 text-[12.5px] leading-snug text-ink-500">{STEP_DESC[i](progress, result)}</div>
+                        <div className="mt-0.5 text-[12.5px] leading-snug text-ink-500">{STEP_DESC[i](progress, displayResult)}</div>
                         <AnimatePresence>
                           {opened && (
                             <motion.div layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="mt-2.5 overflow-hidden">
-                              <StepBody i={i} p={progress} r={result} />
+                              <StepBody i={i} p={progress} r={displayResult} />
                             </motion.div>
                           )}
                         </AnimatePresence>
@@ -348,7 +372,7 @@ export default function Research({ replay }) {
                   </motion.div>
                 )
               })}
-              {phase === 'done' && result?.report && (
+              {phase === 'done' && displayResult?.report && (
                 <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
                   className="rounded-2xl border-2 border-blue-200 bg-blue-50/30 px-4 py-3 shadow-[0_0_0_4px_rgba(0, 0, 0,0.04)]">
                   <div className="flex items-start gap-3">
@@ -363,7 +387,7 @@ export default function Research({ replay }) {
                       <AnimatePresence>
                         {repOpen && (
                           <motion.div layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="mt-2.5 overflow-hidden">
-                            <CompactReport rep={result.report} />
+                            <CompactReport rep={displayResult.report} />
                           </motion.div>
                         )}
                       </AnimatePresence>
@@ -388,7 +412,7 @@ export default function Research({ replay }) {
           <div className="min-h-0 flex-1">
             {hasReport && (
               <div className={`h-full ${activeRightView === 'report' ? 'block' : 'hidden'}`}>
-                <Result data={result} />
+                <Result data={displayResult} />
               </div>
             )}
             {hasPersonas && (

@@ -38,7 +38,10 @@ export const authApi = {
   logout: () => call('/api/auth/logout', { method: 'POST' }),
   me: () => call('/api/auth/me'),
   reports: () => call('/api/reports'),
-  report: (id) => call('/api/reports/' + id),
+  report: (id, locale = 'en') => call(`/api/reports/${id}?locale=${encodeURIComponent(locale)}`),
+  localizeReport: (id, locale) => call(`/api/reports/${id}/localizations`, {
+    method: 'POST', body: JSON.stringify({ locale }),
+  }),
   changePassword: (current_password, new_password) =>
     call('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) }),
 }

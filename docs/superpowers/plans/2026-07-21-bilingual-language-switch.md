@@ -134,10 +134,10 @@
 **Interfaces:**
 - Report GET accepts `locale`; client handles `ready`, `pending`, and `failed` localization states and retains the readable source report during pending/failed states.
 
-- [ ] Write failing tests that model source-locale mismatch, pending translation, retryable failure, and a completed cache hit; assert no research launch API is called during a switch.
-- [ ] Run the test and confirm RED.
-- [ ] Render localized text in place while preserving numeric charts, respondent counts, evidence identifiers and report layout; format dates only at presentation boundaries.
-- [ ] Rerun focused tests and commit: `feat(reports): switch report language in place`.
+- [x] Write failing tests that model source-locale mismatch, pending translation, retryable failure, and a completed cache hit; assert no research launch API is called during a switch.
+- [x] Run the test and confirm RED.
+- [x] Render localized text in place while preserving numeric charts, respondent counts, evidence identifiers and report layout; format dates only at presentation boundaries.
+- [x] Rerun focused tests and commit: `feat(reports): switch report language in place`.
 
 ### Task 9: Full regression, documented deployment gate, and handoff closeout
 
