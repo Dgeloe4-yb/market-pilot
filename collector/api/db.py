@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS app_users (
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   is_verified INTEGER NOT NULL DEFAULT 0,
+  preferred_locale TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS email_tokens (
@@ -50,6 +51,9 @@ def init_db():
     cols = [r[1] for r in con.execute("PRAGMA table_info(email_tokens)")]
     if "attempts" not in cols:
         con.execute("ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    user_cols = [r[1] for r in con.execute("PRAGMA table_info(app_users)")]
+    if "preferred_locale" not in user_cols:
+        con.execute("ALTER TABLE app_users ADD COLUMN preferred_locale TEXT")
     con.commit()
     con.close()
 
@@ -84,6 +88,11 @@ def set_verified(uid):
 def update_password(uid, password_hash):
     con = connect()
     con.execute("UPDATE app_users SET password_hash=? WHERE id=?", (password_hash, uid))
+    con.commit(); con.close()
+
+def update_preferred_locale(uid, locale):
+    con = connect()
+    con.execute("UPDATE app_users SET preferred_locale=? WHERE id=?", (locale, uid))
     con.commit(); con.close()
 
 # ---- email_tokens ----

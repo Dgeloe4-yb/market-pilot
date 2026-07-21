@@ -27,3 +27,6 @@ class ResetIn(BaseModel):
 class ChangePasswordIn(BaseModel):
     current_password: str
     new_password: constr(min_length=8)
+
+class LocaleIn(BaseModel):
+    locale: Literal['en', 'zh-CN']

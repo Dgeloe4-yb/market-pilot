@@ -150,7 +150,12 @@ def logout(request: Request, resp: Response):
 
 @router.get("/me")
 def me(user=Depends(current_user)):
-    return {"email": user["email"], "is_verified": bool(user["is_verified"]), "created_at": user["created_at"]}
+    return {"email": user["email"], "is_verified": bool(user["is_verified"]), "created_at": user["created_at"], "preferred_locale": user["preferred_locale"]}
+
+@router.put('/locale')
+def update_locale(body: models.LocaleIn, user=Depends(current_user)):
+    db.update_preferred_locale(user['id'], body.locale)
+    return {'locale': body.locale}
 
 @router.post("/change-password")
 def change_password(body: models.ChangePasswordIn, user=Depends(current_user)):
