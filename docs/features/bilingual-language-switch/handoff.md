@@ -465,3 +465,10 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 已显式推送 GitHub 特性分支并创建 PR [#3](https://github.com/Dgeloe4-yb/market-pilot/pull/3)。push 与 pull_request 两组 GitHub Actions 的 frontend/backend 共 4 个检查全部通过。
 - PR #3 已 squash 合并；公开 GitHub `main` 当前提交为 `2513ad2dbd611c210606a71dbce8534211fedac5`，远端 main tree 与经过本地测试和敏感信息门禁的公开发布 tree 完全一致。
 - 下一步仅剩本地工作树归类。公开 GitHub 工作树属于外部路径命名 worktree，按完成分支规则保留，不自动删除；父工作树的所有未跟踪用户内容保持不动。
+
+### 13.22 已完成：本地工作树安全收拢
+
+- 已分别核对每个 worktree 的已跟踪差异、折叠未跟踪条目与展开后的未跟踪文件数。父工作树 `D:\market pilot` 的真实状态为：1 个已跟踪差异、46 个折叠未跟踪条目、105 个未跟踪文件；不得再把 46/47 个状态行误称为代码改动。
+- 已移除两个状态干净、路径位于 `.claude/worktrees/` 且 HEAD 已被 GitLab `main` 包含的旧 worktree：`fervent-banzai-a86f18` 与 `solutions-page`；随后执行 `git worktree prune`，清理已不存在的临时 worktree 登记。对应提交和分支仍可从 Git 恢复。
+- 继续保留五个有明确用途或不具备自动删除授权的工作目录：父工作树、`bilingual.local` 发布源、`market pilot chinese` 历史中文来源、GitHub 公开发布 worktree、GitLab 旧热修 worktree。后四者状态均干净；外部命名 worktree 按完成分支规则不自动删除。
+- `bilingual.local` 仍含被 Git 忽略的本地 API key、测试数据库与运行产物；父工作树仍含用户未提交内容。若未来要真正收敛为单一物理目录，必须先逐项迁移并核验这些非 Git 数据，再由用户确认具体删除目标，不能把本次安全归类等同于已经删除全部重复目录。
