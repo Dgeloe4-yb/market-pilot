@@ -446,3 +446,14 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 合并前再次通过 `git ls-remote` 确认远端 `main` 仍是获批基线 `179f6ac8`，且该提交是功能分支祖先；随后显式 fast-forward `codex/bilingual-language-switch:main`。
 - 合并后 GitLab `main` 与功能分支均指向 `283fd61`，未使用 rebase、force push 或未验证的合并提交。
 - 下一步：只读盘点生产服务与代理配置，建立数据库、Web、后端和 Nginx 可恢复备份，再从该 GitLab main 提交部署并做真实边缘链路验收。
+
+### 13.20 已完成：生产部署与真实边缘回归
+
+- 生产部署来源为 GitLab `main@9ae90728ae0937c275fac069c54440b9dae22246`。本地生成的 Web、collector 与 deploy 三份归档在上传前后分别核验 SHA-256，一致后才进入候选目录。
+- 切换前已在服务器本地建立仅 `intern` 可访问的完整备份：`/home/intern/marketpilot-backups/pre-9ae9072`，包含旧 Web、旧 collector（含生产数据库与本地密钥）、`.env`、Nginx 配置和两个 systemd unit；旧活动目录另保留为 `/home/intern/marketpilot/web.pre-9ae9072` 与 `/home/intern/marketpilot/collector.pre-9ae9072`。
+- 部署脚本先停止 `marketpilot-api.service` 与 `marketpilot.service`，再最终同步生产 `data/`、数据库和本地密钥，原子切换 Web/collector；任何失败都会恢复旧目录、旧 Nginx 配置并重启服务。实际切换成功，`marketpilot-api.service`、`marketpilot.service` 与 `nginx.service` 均为 active，`GET http://127.0.0.1:8001/api/health` 返回 200。
+- 真实 HTTPS 回归：`/`、`/zh`、`/api/health`、`/sitemap.xml`、英文 RSS 与中文 RSS 均返回 200；英文未知路由和 `/zh/*` 未知路由均返回真实 404，中文 404 的 `<html lang>` 为 `zh-CN`。
+- SEO/静态产物回归：英文与中文首页均包含 en、zh-CN、x-default hreflang；sitemap、英文 RSS、中文 RSS 均可按 XML 解析。24 个公开页面与 Login、Register、Forgot、Account、Settings、Research、Report 壳层共 31 个入口逐页请求，失败数为 0；未登录 `/api/auth/me` 按预期返回 401。
+- locale 安全边界已在真实 Nginx 链路验证：访客伪造 `X-MP-Country: CN` 且使用不支持的浏览器语言时，resolver 返回 `en/default`；同时伪造 `X-Forwarded-For` 也不会参与 locale 决策。自动判断请求没有写入 `mp_locale` Cookie。
+- 仍需如实保留的生产能力边界：当前受控 Nginx 已清空访客传入的 `X-MP-Country`，但服务器前方没有已确认的可信 CDN/GeoIP 国家信号可供覆盖注入，因此“按可信 IP 国家自动判断”目前安全降级为英文默认值，不能宣称国家判断已启用。Blog、FAQ、Privacy、Terms 与中文 SEO 已由用户完成功能层面的手工检查，但正式编辑/法律批准仍属于产品发布流程之外的人工责任。
+- 下一步：把已经单独构建和验证的公开脱敏提交推送至 GitHub 特性分支，经 GitHub CI/PR 后合并公开 `main`；随后只做只读本地工作树归类，不删除父工作树的用户文件、数据库、密钥或其他未跟踪内容。
