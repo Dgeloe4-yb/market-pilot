@@ -5,7 +5,7 @@
 把逐 agent 的态度聚合成宏观结论。模型：flash 思考（综合需推理；且它只基于已聚合的事实，编不起来）。
 诚实空结论落地在这里：覆盖不足/多数无经验 → 如实说，绝不硬凑。
 """
-import os, json, urllib.request
+import os, json, urllib.error, urllib.request
 import mask
 import display_i18n
 
@@ -13,6 +13,13 @@ HERE = os.path.dirname(__file__)
 DS_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-flash"
 _SENT = ["正面", "负面", "中性", "无相关经验"]
+
+
+class DeepSeekAPIError(RuntimeError):
+    def __init__(self, status_code):
+        self.status_code = status_code
+        hint = " Check API balance or billing." if status_code == 402 else ""
+        super().__init__(f"DeepSeek API request failed (HTTP {status_code}).{hint}")
 
 
 def tally_sentiment(answers):
@@ -126,6 +133,8 @@ def _call_report(messages, model, thinking):
             with urllib.request.urlopen(req, timeout=180) as r:
                 j = json.loads(r.read().decode("utf-8"))
             return j["choices"][0]["message"].get("content", "")
+        except urllib.error.HTTPError as exc:
+            raise DeepSeekAPIError(exc.code) from exc
         except Exception:
             pass
     return ""

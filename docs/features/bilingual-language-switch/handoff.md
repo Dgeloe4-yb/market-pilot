@@ -332,3 +332,14 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 2. 生产 CDN/受控边缘层须丢弃访客同名头并覆盖注入可信 `X-MP-Country`，同时在真实 Nginx/CDN 链路验证未知 `/zh/*` 与其他未知路径均返回 HTTP 404。该链路无法在本地工作树证明。
 
 未经用户新增授权，下一步不得推送、创建 MR 或部署；本分支无 upstream，禁止无参数 `git push`。
+
+### 13.7 本地 case 生成失败排查与修复
+
+- 2026-07-21 对本地失败 case 进行了端到端排查。`collector/aggregate.py` 与 `collector/gov3_run.py` 相对指定 GitLab 基线未被双语功能改写；失败不来自报告本地化、JSON 解析或语言切换。
+- `deepseek_key.txt` 当前为单行、无占位符、无内部空白；隔离工作树与父项目使用同一把 key。诊断请求不记录 key、报告正文、Cookie、token、邮箱或其他敏感值。
+- 使用与生产报告相同的模型、prompt 结构和请求参数连续验证三次，DeepSeek 均返回 HTTP 402。现有实现此前吞掉该 HTTP 异常并返回空字符串，随后错误地保存 `Report generation failed. Showing statistical fallback only.`，因此页面把计费/额度问题伪装成了报告生成问题。
+- `collector/aggregate.py` 现会把报告调用的 HTTP 错误提升为安全的 `DeepSeekAPIError`；HTTP 402 明确提示检查 API balance/billing，不读取或回显供应商错误正文。后台 job 已有统一异常边界，会把任务置为 `error`，不再把空 fallback 当成成功报告持久化。
+- 新增 `collector/test_aggregate_provider_error.py`；已按 TDD 先观察旧代码失败，再验证修复后通过。当前本地后端已从 `D:\market pilot\bilingual.local\collector` 重启，`GET /api/health` 返回 HTTP 200 与 `{"ok":true}`。
+- 修复后验证：`python -m unittest test_locale test_report_localization test_report_persistence test_aggregate_provider_error -v` 为 20/20，`python test_auth.py` 为 68/68，`npm.cmd test`、`npm.cmd run build` 与 `git diff --check` 均通过；构建仍只有既有大 chunk 警告。
+
+当前真实阻塞：同一把 DeepSeek key 仍返回 HTTP 402，代码无法在本地绕过外部额度/计费限制。要恢复真实 case，需为该 key 补充可用额度，或把 `collector/deepseek_key.txt` 替换为另一把有额度的 DeepSeek key，然后重启 8001 后端。不得把这一外部阻塞误报为已验证通过。
