@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const read = path => readFileSync(join(root, ...path.split('/')), 'utf8')
+const api = read('src/auth/api.js')
+const research = read('src/pages/Research.jsx')
+const settings = read('src/pages/Settings.jsx')
+const report = read('src/workbench/Result.jsx')
+
+for (const operation of ['register', 'login', 'sendCode']) assert.match(api, new RegExp(`${operation}:[\\s\\S]*locale`))
+assert.match(research, /runLocaleRef\.current/)
+assert.match(research, /最终报告/)
+assert.match(settings, /已保存到账户/)
+assert.match(report, /代表性声音/)
+for (const path of ['src/pages/Login.jsx', 'src/pages/Register.jsx', 'src/pages/Forgot.jsx', 'src/pages/Account.jsx', 'src/pages/Settings.jsx', 'src/pages/Research.jsx', 'src/pages/ReportView.jsx']) {
+  assert.match(read(path), /useLocale/)
+}
+
+console.log('private workflow locale assertions passed')

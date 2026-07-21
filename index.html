@@ -20,7 +20,7 @@
         const privatePrefixes = ['/login', '/register', '/forgot', '/account', '/settings', '/research', '/report']
         const isPrivate = privatePrefixes.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
         const isChinese = pathname === '/zh' || pathname.startsWith('/zh/')
-        if (isPrivate || isChinese) return
+        if (isChinese) return
 
         document.documentElement.dataset.localeResolving = 'true'
         const controller = new AbortController()
@@ -31,15 +31,20 @@
         })
           .then(response => response.ok ? response.json() : null)
           .then(result => {
-            if (String(result?.locale || '').toLowerCase().startsWith('zh')) {
+            const resolvedLocale = String(result?.locale || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
+            window.__MP_RESOLVED_LOCALE__ = resolvedLocale
+            if (!isPrivate && resolvedLocale === 'zh-CN') {
               window.location.replace(`/zh${pathname === '/' ? '' : pathname}${search}${hash}`)
               return true
             }
             return false
           })
-          .catch(() => false)
+          .catch(() => {
+            window.__MP_RESOLVED_LOCALE__ = 'en'
+            return false
+          })
           .then(redirecting => {
-            if (!redirecting) delete document.documentElement.dataset.localeResolving
+            if (!redirecting && !isPrivate) delete document.documentElement.dataset.localeResolving
           })
           .finally(() => clearTimeout(timeout))
       })()

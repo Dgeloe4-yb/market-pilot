@@ -13,6 +13,8 @@ assert.match(html, /window\.location\.replace/)
 assert.match(html, /setTimeout\([^,]+,\s*700\)/)
 assert.match(html, /['"]\/login['"]/)
 assert.match(html, /pathname\s*===\s*['"]\/zh['"]/)
+assert.match(html, /__MP_RESOLVED_LOCALE__/)
+assert.match(html, /!isPrivate\s*&&\s*resolvedLocale/)
 assert.doesNotMatch(html, /document\.cookie\s*=/)
 
 console.log('Pre-paint locale resolver assertions passed')

@@ -8,7 +8,7 @@ export function LocaleProvider({ children }) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const explicitChinese = isChinesePublicPath(pathname)
-  const [locale, setLocaleState] = useState(() => explicitChinese ? 'zh-CN' : normalizeLocale(readLocaleCookie() || (typeof navigator !== 'undefined' ? navigator.language : 'en')))
+  const [locale, setLocaleState] = useState(() => explicitChinese ? 'zh-CN' : normalizeLocale((typeof window !== 'undefined' ? window.__MP_RESOLVED_LOCALE__ : null) || readLocaleCookie() || (typeof navigator !== 'undefined' ? navigator.language : 'en')))
   const [saveState, setSaveState] = useState('idle')
   const renderedLocale = import.meta.env.SSR && isPublicPath(pathname)
     ? (explicitChinese ? 'zh-CN' : 'en')
@@ -17,6 +17,11 @@ export function LocaleProvider({ children }) {
   useEffect(() => {
     if (explicitChinese) {
       setLocaleState('zh-CN')
+      return
+    }
+    if (typeof window !== 'undefined' && window.__MP_RESOLVED_LOCALE__) {
+      setLocaleState(normalizeLocale(window.__MP_RESOLVED_LOCALE__))
+      requestAnimationFrame(() => delete document.documentElement.dataset.localeResolving)
       return
     }
     const controller = new AbortController()
@@ -32,7 +37,10 @@ export function LocaleProvider({ children }) {
         }
       })
       .catch(() => {})
-      .finally(() => clearTimeout(timeout))
+      .finally(() => {
+        clearTimeout(timeout)
+        if (typeof document !== 'undefined') requestAnimationFrame(() => delete document.documentElement.dataset.localeResolving)
+      })
     return () => { controller.abort(); clearTimeout(timeout) }
   }, [explicitChinese, navigate, pathname])
 

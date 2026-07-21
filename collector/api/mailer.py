@@ -35,12 +35,22 @@ def set_sender(fn):
     global _sender
     _sender = fn
 
-def send_verify(to, code):
+def send_verify(to, code, locale="en"):
+    if locale == "zh-CN":
+        _sender(to, "您的 Market Pilot 验证码",
+                f'<p>您的验证码是 <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
+                '<p>验证码将在 10 分钟后失效。如果不是您本人操作，请忽略此邮件。</p>')
+        return
     _sender(to, "Your Market Pilot verification code",
             f'<p>Your verification code is <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
-            f'<p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p>')
+            '<p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p>')
 
-def send_reset(to, code):
+def send_reset(to, code, locale="en"):
+    if locale == "zh-CN":
+        _sender(to, "您的 Market Pilot 密码重置验证码",
+                f'<p>您的密码重置验证码是 <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
+                '<p>验证码将在 10 分钟后失效。如果不是您本人操作，请忽略此邮件。</p>')
+        return
     _sender(to, "Your Market Pilot password reset code",
             f'<p>Your password reset code is <b style="font-size:20px;letter-spacing:3px">{code}</b></p>'
-            f'<p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p>')
+            '<p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p>')

@@ -33,8 +33,9 @@ check("置验证后 is_verified=1", db.get_user_by_id(uid)["is_verified"], 1)
 from api import security as sec
 
 # ---- 验证码数据层(OTP) ----
-db.create_code(uid, "123456", "verify", sec.future_iso(1))
+db.create_code(uid, "123456", "verify", sec.future_iso(1), "zh-CN")
 _c = db.get_active_code(uid, "verify")
+check("email token locale", _c["locale"], "zh-CN")
 check("取到有效码", _c["token"], "123456")
 check("新码 attempts=0", _c["attempts"], 0)
 db.incr_code_attempt(_c["id"])
@@ -61,10 +62,12 @@ from api import mailer
 # ---- mailer 层(注入假发信)----
 _sent = []
 mailer.set_sender(lambda to, subj, html: _sent.append((to, subj, html)))
-mailer.send_verify("a@x.com", "123456")
+mailer.send_verify("a@x.com", "123456", "zh-CN")
 check("verify 邮件发给正确收件人", _sent[-1][0], "a@x.com")
 check("verify 邮件含验证码", "123456" in _sent[-1][2], True)
-mailer.send_reset("a@x.com", "654321")
+check("Chinese verify subject", _sent[-1][1], "您的 Market Pilot 验证码")
+check("Chinese verify body", "验证码将在 10 分钟后失效" in _sent[-1][2], True)
+mailer.send_reset("a@x.com", "654321", "en")
 check("reset 邮件含验证码", "654321" in _sent[-1][2], True)
 
 from fastapi.testclient import TestClient
@@ -82,7 +85,8 @@ client = TestClient(app_mod.app)
 
 # 注册 → 发激活码 + needCode
 ratelimit.reset()
-r = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678"})
+r = client.post("/api/auth/register", json={"email": "u@test.com", "password": "pw12345678", "locale": "zh-CN"})
+check("register token locale", db.get_active_code(db.get_user_by_email("u@test.com")["id"], "verify")["locale"], "zh-CN")
 check("注册 200", r.status_code, 200)
 check("注册返回 needCode", r.json().get("needCode"), True)
 check("注册发了激活码", bool(_codes.get("u@test.com")), True)

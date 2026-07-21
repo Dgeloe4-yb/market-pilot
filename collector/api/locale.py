@@ -52,6 +52,11 @@ def resolve_locale(request, user=None):
 
 @router.get('/resolve')
 def resolve(request: Request, response: Response):
-    locale, source = resolve_locale(request, optional_user(request))
+    user = optional_user(request)
+    locale, source = resolve_locale(request, user)
+    has_account_preference = bool(user and user['preferred_locale'] in SUPPORTED_LOCALES)
+    if user and not has_account_preference and source == 'cookie':
+        db.update_preferred_locale(user['id'], locale)
+        has_account_preference = True
     response.headers['Cache-Control'] = 'private, no-store'
-    return {'locale': locale, 'source': source}
+    return {'locale': locale, 'source': source, 'has_account_preference': has_account_preference}

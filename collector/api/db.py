@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS email_tokens (
   user_id INTEGER NOT NULL,
   token TEXT NOT NULL,
   purpose TEXT NOT NULL,
+  locale TEXT NOT NULL DEFAULT 'en',
   expires_at TEXT NOT NULL,
   used_at TEXT,
   attempts INTEGER NOT NULL DEFAULT 0
@@ -69,6 +70,8 @@ def init_db():
     cols = [r[1] for r in con.execute("PRAGMA table_info(email_tokens)")]
     if "attempts" not in cols:
         con.execute("ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+    if "locale" not in cols:
+        con.execute("ALTER TABLE email_tokens ADD COLUMN locale TEXT NOT NULL DEFAULT 'en'")
     user_cols = [r[1] for r in con.execute("PRAGMA table_info(app_users)")]
     if "preferred_locale" not in user_cols:
         con.execute("ALTER TABLE app_users ADD COLUMN preferred_locale TEXT")
@@ -121,12 +124,12 @@ def update_preferred_locale(uid, locale):
     con.commit(); con.close()
 
 # ---- email_tokens ----
-def create_code(user_id, code, purpose, expires_at):
+def create_code(user_id, code, purpose, expires_at, locale="en"):
     con = connect()
     con.execute("DELETE FROM email_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL",
                 (user_id, purpose))
-    con.execute("INSERT INTO email_tokens(user_id,token,purpose,expires_at,attempts) VALUES(?,?,?,?,0)",
-                (user_id, code, purpose, expires_at))
+    con.execute("INSERT INTO email_tokens(user_id,token,purpose,locale,expires_at,attempts) VALUES(?,?,?,?,?,0)",
+                (user_id, code, purpose, locale, expires_at))
     con.commit(); con.close()
 
 def get_active_code(user_id, purpose):

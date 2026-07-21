@@ -301,3 +301,16 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 本阶段验证：`node src/i18n/copy.test.mjs`、`npm.cmd run build`、`node scripts/language-seo.test.mjs` 均通过，SSG 仍为 26 页。
 
 下一步：认证、账户、设置、研究工作台、结果外壳与邮件 locale；随后全量回归和文档收口。
+
+### 13.5 已完成：认证、私有工作流与邮件
+
+- Register、Login、未激活账户重发、Forgot/Reset 请求会携带当前 locale；`email_tokens.locale` 固化发起时语言，验证码与密码重置邮件均有中英文主题和正文。
+- Login、Register、Forgot、AuthShell、CodeInput、Account、Settings、Research、ReportView、Result、PersonaCluster 已接入同一 locale；切换语言不会重置表单输入或重启研究。
+- Research 启动时用 `runLocaleRef` 冻结 source locale；运行中切换只改变 UI 和读取目标报告语言，不会再次调用 `/api/run`。
+- Settings 提供账户语言偏好控件与保存状态；历史报告日期按当前显示语言格式化。
+- 首绘 resolver 现在也覆盖私有页面：页面保持隐藏直到账户、Cookie、Accept-Language 与可信国家信号的统一后端决策可用；私有页不改 URL，公开中文页仍跳转 `/zh`。
+- 登录账户已有偏好时覆盖浏览器遗留 Cookie；账户偏好为空且存在人工选择 Cookie 时，一次性采纳并写入账户。
+
+本阶段验证：`python test_auth.py` 68/68、`python -m unittest test_locale test_report_localization test_report_persistence -v` 19 项通过、`node scripts/private-locale.test.mjs`、`node scripts/locale-prepaint.test.mjs` 与 `npm.cmd run build` 通过。
+
+剩余工作：运行完整 `npm.cmd test`、最终 build 与所有后端回归，修复任何旧断言，执行 `git diff --check`，更新最终风险和生产环境验证门槛。

@@ -30,9 +30,9 @@ async function call(path, opts = {}) {
 }
 
 export const authApi = {
-  register: (email, password) => call('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  login: (email, password) => call('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  sendCode: (email, purpose) => call('/api/auth/send-code', { method: 'POST', body: JSON.stringify({ email, purpose }) }),
+  register: (email, password, locale = 'en') => call('/api/auth/register', { method: 'POST', body: JSON.stringify({ email, password, locale }) }),
+  login: (email, password, locale = 'en') => call('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password, locale }) }),
+  sendCode: (email, purpose, locale = 'en') => call('/api/auth/send-code', { method: 'POST', body: JSON.stringify({ email, purpose, locale }) }),
   verifyCode: (email, code) => call('/api/auth/verify-code', { method: 'POST', body: JSON.stringify({ email, code }) }),
   reset: (email, code, password) => call('/api/auth/reset', { method: 'POST', body: JSON.stringify({ email, code, password }) }),
   logout: () => call('/api/auth/logout', { method: 'POST' }),

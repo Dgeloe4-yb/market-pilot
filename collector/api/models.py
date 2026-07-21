@@ -6,14 +6,17 @@ from pydantic import BaseModel, EmailStr, constr
 class RegisterIn(BaseModel):
     email: EmailStr
     password: constr(min_length=8)
+    locale: Literal['en', 'zh-CN'] = 'en'
 
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+    locale: Literal['en', 'zh-CN'] = 'en'
 
 class SendCodeIn(BaseModel):
     email: EmailStr
     purpose: Literal["verify", "reset"]
+    locale: Literal['en', 'zh-CN'] = 'en'
 
 class VerifyCodeIn(BaseModel):
     email: EmailStr
