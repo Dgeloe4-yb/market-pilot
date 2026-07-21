@@ -384,3 +384,11 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 新增 `collector/test_research_pipeline_locale.py`，先验证旧实现的 4 项失败，再覆盖 API locale 传递、中文受访者卡、中文回答卡和中文采集/匹配明细。
 - 本阶段回归：`python -m unittest test_research_pipeline_locale -v` 4/4；`test_mask.py` 26/26、`test_answer.py` 10/10、`test_induce.py` 15/15、`test_persona_titles.py` 全部通过；研究展示、prompt 和报告持久化 unittest 13/13。
 - 下一步修正历史报告错误 `source_locale` 元数据的兼容判定，然后进行全量回归、重启本地服务并跑真实中文 case。
+
+### 13.13 已完成：历史报告语言错标兼容
+
+- `report_localization` 新增只读取 `report-localization-v1` 白名单文本叶子的主语言判定；包含 `FSD` 等英文产品词的中文叶子仍按中文计算，平票返回 `unknown`，不会武断覆盖元数据。
+- 对具备新元数据但 `source_locale` 与实际白名单内容主语言相反的历史快照，读取层改用实际主语言；不修改历史数据库行，也不声称恢复数据库未保存的中文原文。
+- 该兼容使此前“标记为 `zh-CN`、实际主要为英文”的成功报告按英文原稿处理，用户切到中文时会进入既有白名单翻译缓存状态机，不会重新爬取或研究。
+- 新增两项回归：中文内容混有产品英文词仍识别为中文；英文历史快照即使被错标 `zh-CN` 仍识别为英文。`test_report_localization` 13/13，`test_locale` 与 `test_report_persistence` 合计 8/8。
+- 下一步执行前后端全量回归、重启 local 8001 服务，并真实生成一条中文 case 验证五个用户可见面。

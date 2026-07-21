@@ -14,6 +14,7 @@ from api.report_localization import (
     TRANSLATOR_VERSION,
     apply_translations,
     build_localization_dto,
+    detect_dominant_report_locale,
     detect_report_locale,
     source_hash,
     validate_localized_report,
@@ -103,6 +104,24 @@ class LocalizationDtoTests(unittest.TestCase):
         report = sample_report()
         report['summary'] = '用户重视续航。'
         self.assertEqual(detect_report_locale(report), 'mixed')
+
+    def test_dominant_locale_treats_chinese_with_product_terms_as_chinese(self):
+        report = {
+            'summary': '小红书用户谨慎看待 FSD。',
+            'report': {
+                '执行摘要': '用户更关注实际路况与价格。',
+                '关键发现': ['多数受访者保持观望。'],
+            },
+        }
+        self.assertEqual(detect_dominant_report_locale(report), 'zh-CN')
+
+    def test_effective_source_locale_corrects_mislabeled_historical_snapshot(self):
+        row = {
+            'source_hash': source_hash(sample_report()),
+            'localization_schema': 'report-localization-v1',
+            'source_locale': 'zh-CN',
+        }
+        self.assertEqual(product._effective_source_locale(row, sample_report()), 'en')
 
 
 class LocalizationCacheTests(unittest.TestCase):

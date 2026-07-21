@@ -209,6 +209,25 @@ def detect_report_locale(report):
     return 'mixed'
 
 
+def detect_dominant_report_locale(report):
+    """Infer the actual primary language from localization-whitelisted leaves.
+
+    A Chinese leaf may legitimately contain Latin product terms such as FSD,
+    so mixed leaves with Han characters count as Chinese. Ties stay unknown
+    rather than overriding stored metadata without a clear signal.
+    """
+    counts = {'en': 0, 'zh-CN': 0}
+    for item in build_localization_dto(report, 'en')['items']:
+        text = item.get('text') or ''
+        if _HAN.search(text):
+            counts['zh-CN'] += 1
+        elif _LATIN.search(text):
+            counts['en'] += 1
+    if counts['en'] == counts['zh-CN']:
+        return 'unknown'
+    return 'zh-CN' if counts['zh-CN'] > counts['en'] else 'en'
+
+
 def source_hash(report):
     payload = json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()

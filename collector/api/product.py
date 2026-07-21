@@ -24,7 +24,12 @@ def _effective_source_locale(row, report):
     if not row.get('source_hash') or not row.get('localization_schema'):
         return localization.detect_report_locale(report)
     value = row.get('source_locale')
-    return value if value in ('en', 'zh-CN', 'mixed', 'unknown') else localization.detect_report_locale(report)
+    if value in ('en', 'zh-CN'):
+        dominant = localization.detect_dominant_report_locale(report)
+        if dominant in ('en', 'zh-CN') and dominant != value:
+            return dominant
+        return value
+    return value if value in ('mixed', 'unknown') else localization.detect_report_locale(report)
 
 def _report_source_hash(row, report):
     return row.get('source_hash') or localization.source_hash(report)
