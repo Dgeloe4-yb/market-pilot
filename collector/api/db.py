@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS user_reports (
   user_id INTEGER NOT NULL,
   query TEXT NOT NULL,
   report_json TEXT NOT NULL,
+  source_locale TEXT NOT NULL DEFAULT 'en',
   created_at TEXT NOT NULL
 );
 """
@@ -54,6 +55,9 @@ def init_db():
     user_cols = [r[1] for r in con.execute("PRAGMA table_info(app_users)")]
     if "preferred_locale" not in user_cols:
         con.execute("ALTER TABLE app_users ADD COLUMN preferred_locale TEXT")
+    report_cols = [r[1] for r in con.execute("PRAGMA table_info(user_reports)")]
+    if "source_locale" not in report_cols:
+        con.execute("ALTER TABLE user_reports ADD COLUMN source_locale TEXT NOT NULL DEFAULT 'en'")
     con.commit()
     con.close()
 
@@ -146,11 +150,11 @@ def delete_user_sessions(user_id):
     con.commit(); con.close()
 
 # ---- user_reports ----
-def save_report(user_id, query, report_json, created_at):
+def save_report(user_id, query, report_json, source_locale, created_at):
     con = connect()
     cur = con.execute(
-        "INSERT INTO user_reports(user_id,query,report_json,created_at) VALUES(?,?,?,?)",
-        (user_id, query, report_json, created_at))
+        "INSERT INTO user_reports(user_id,query,report_json,source_locale,created_at) VALUES(?,?,?,?,?)",
+        (user_id, query, report_json, source_locale, created_at))
     con.commit()
     rid = cur.lastrowid
     con.close()

@@ -10,15 +10,24 @@ import gov3_run
 router = APIRouter(prefix="/api")
 JOBS = {}  # job_id -> {status, progress, result, user_id}
 
+def finish_job(job_id, user_id, query, result, source_locale):
+    try:
+        report_id = db.save_report(user_id, query, json.dumps(result, ensure_ascii=False), source_locale, sec.now_iso())
+    except Exception:
+        JOBS[job_id] = {'status': 'error', 'error': 'Report could not be saved.', 'user_id': user_id}
+        return
+    JOBS[job_id] = {'status': 'done', 'result': result, 'user_id': user_id, 'report_id': report_id, 'source_locale': source_locale}
+
 @router.get("/run")
-def run(q: str, user=Depends(current_user)):
+def run(q: str, locale: str = 'en', user=Depends(current_user)):
     import gate
     r = gate.route(q)
     if r["kind"] != "pass":
         return {"kind": r["kind"], "message": r["message"]}
     jid = uuid.uuid4().hex[:12]
-    JOBS[jid] = {"status": "running", "progress": {"stage": "start"}, "user_id": user["id"], "query": q}
-    def work(jid=jid, q=q, uid=user["id"]):
+    source_locale = locale if locale in ('en', 'zh-CN') else 'en'
+    JOBS[jid] = {"status": "running", "progress": {"stage": "start"}, "user_id": user["id"], "query": q, 'source_locale': source_locale}
+    def work(jid=jid, q=q, uid=user["id"], source_locale=source_locale):
         state = {"stage": "start"}
         def prog(stage, kw):
             state.update(kw); state["stage"] = stage
@@ -26,8 +35,7 @@ def run(q: str, user=Depends(current_user)):
                 JOBS[jid]["progress"] = dict(state)
         try:
             res = gov3_run.run_with_progress(q, progress=prog)
-            JOBS[jid] = {"status": "done", "result": res, "user_id": uid}
-            db.save_report(uid, q, json.dumps(res, ensure_ascii=False), sec.now_iso())
+            finish_job(jid, uid, q, res, source_locale)
         except Exception as e:
             JOBS[jid] = {"status": "error", "error": str(e)[:200], "user_id": uid}
     threading.Thread(target=work, daemon=True).start()
