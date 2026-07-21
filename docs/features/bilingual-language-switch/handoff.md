@@ -419,3 +419,12 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - local 服务保持可用：Vite 在 `http://localhost:5173`，FastAPI 在 `http://127.0.0.1:8001`，`GET /api/health` 返回 200。测试账号与真实 API key 仍只存在本地被忽略文件/数据库中。
 
 仍需如实保留的外部发布门槛没有变化：Blog、FAQ、Privacy、Terms 和相关中文 SEO 待真人编辑/法律审校；生产 CDN/Nginx 的可信 `X-MP-Country` 注入与未知路由 HTTP 404 必须在真实边缘链路验证。本地实现和测试不能替代这两项生产验收。
+
+### 13.17 已完成：已打开页面的全站语言同步
+
+- 用户实测指出：在 A 页面切换语言时，其他已打开页面也应同步，而不是只更新当前 document。复现确认原实现只更新当前 `LocaleContext`；共享 `mp_locale` Cookie 不会向其他标签页触发事件，因此 B 页面保持旧 URL 和旧语言。
+- 手动切换现在仍以 `mp_locale` Cookie（以及登录账户偏好）为真源，同时通过 `mp_locale_sync` 发送一次性 `storage` 事件；发送后立即删除该 localStorage 键，不把 localStorage 变成新的长期偏好存储。
+- 其他已打开页面收到事件后会同步 React locale、`window.__MP_RESOLVED_LOCALE__`、文档 `lang` 和公开页 `/zh` 路由；私有页保持原 URL，只同步整页界面语言。事件不会再次广播，不会形成循环，也不会重新运行研究。
+- TDD：`scripts/private-locale.test.mjs` 先因缺少跨页监听而失败，修复后通过，并约束 storage 监听、公开路由同步、resolver 更新与同步键即时删除。
+- Playwright 双页验证：`/zh/solutions + /zh/tech` 可一起切到 `/solutions + /tech` 和 `lang=en`，再一起切回 `/zh/* + lang=zh-CN`；公开页与已打开的 `/login` 私有页也可双向同步，私有 URL 保持不变。
+- 最终验证：`npm.cmd test` 完整通过并检查 26 个 SSG 页面，独立 `npm.cmd run build` 通过；仍只有既有 Three.js 大 chunk 警告。浏览器双页与公私页双向同步回归通过。下一步提交本修复并保持 local 服务，不推送、不建 MR、不部署。

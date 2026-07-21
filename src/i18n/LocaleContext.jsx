@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { isChinesePublicPath, isPublicPath, normalizeLocale, publicPathForLocale, readLocaleCookie, writeLocaleCookie } from './locale.js'
 
 const LocaleContext = createContext(null)
+const LOCALE_SYNC_KEY = 'mp_locale_sync'
 
 export function LocaleProvider({ children }) {
   const { pathname } = useLocation()
@@ -52,11 +53,38 @@ export function LocaleProvider({ children }) {
     return () => { controller.abort(); clearTimeout(timeout) }
   }, [explicitChinese, navigate, pathname])
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const synchronizeLocale = (event) => {
+      if (event.key !== LOCALE_SYNC_KEY || !event.newValue) return
+      const synchronizedLocale = normalizeLocale(event.newValue)
+      window.__MP_RESOLVED_LOCALE__ = synchronizedLocale
+      setLocaleState(synchronizedLocale)
+      writeLocaleCookie(synchronizedLocale)
+      document.documentElement.lang = synchronizedLocale
+      if (isPublicPath(pathname)) {
+        const destination = publicPathForLocale(pathname, synchronizedLocale)
+        if (destination !== pathname) navigate(destination, { replace: true })
+      }
+    }
+    window.addEventListener('storage', synchronizeLocale)
+    return () => window.removeEventListener('storage', synchronizeLocale)
+  }, [navigate, pathname])
+
   async function setLocale(next) {
     const normalized = normalizeLocale(next)
     setLocaleState(normalized)
+    if (typeof window !== 'undefined') window.__MP_RESOLVED_LOCALE__ = normalized
     if (typeof document !== 'undefined') document.documentElement.lang = normalized
     writeLocaleCookie(normalized)
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(LOCALE_SYNC_KEY, normalized)
+        window.localStorage.removeItem(LOCALE_SYNC_KEY)
+      } catch {
+        // Cookie remains the source of truth if storage is unavailable.
+      }
+    }
     if (isPublicPath(pathname)) {
       const destination = publicPathForLocale(pathname, normalized)
       if (destination !== pathname) navigate(destination)
