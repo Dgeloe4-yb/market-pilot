@@ -1,6 +1,7 @@
 import { useLocation, Outlet } from 'react-router-dom'
 import { useEffect } from 'react'
 import { AuthProvider } from './auth/AuthContext.jsx'
+import { LocaleProvider } from './i18n/LocaleContext.jsx'
 import NavBar from './components/NavBar.jsx'
 import Footer from './components/Footer.jsx'
 import Home from './pages/Home.jsx'
@@ -246,11 +247,11 @@ function RouteSeo() {
  */
 function RootLayout() {
   return (
-    <AuthProvider>
+    <AuthProvider><LocaleProvider>
       <ScrollTop />
       <RouteSeo />
       <Outlet />
-    </AuthProvider>
+    </LocaleProvider></AuthProvider>
   )
 }
 

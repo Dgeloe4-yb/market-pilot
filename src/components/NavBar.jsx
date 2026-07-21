@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import Logo from './Logo.jsx'
+import LocaleSwitch from '../i18n/LocaleSwitch.jsx'
 import { IconMenu } from './Icons.jsx'
 import { useAuth } from '../auth/AuthContext.jsx'
 import UserMenu from './UserMenu.jsx'
@@ -39,6 +40,7 @@ export default function NavBar() {
         </div>
 
         <div className="flex items-center gap-2">
+          <LocaleSwitch className="inline-flex items-center rounded-full px-3 py-2 text-[14px] font-600 text-ink-700 hover:text-ink-900" />
           {!loading && !user && (
             <Link
               to="/login"
@@ -67,6 +69,7 @@ export default function NavBar() {
       {/* Mobile menu dropdown */}
       {mobileOpen && (
         <nav className="border-t border-ink-200 bg-canvas px-5 pb-4 pt-2 md:hidden">
+          <LocaleSwitch className="mb-2 block w-full rounded-xl px-4 py-3 text-left text-[15px] font-600 text-ink-700 hover:bg-ink-100" />
           {NAV.map((n) => (
             <NavLink
               key={n.to}

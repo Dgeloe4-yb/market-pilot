@@ -78,6 +78,7 @@ HEAD: 179f6ac8acaedc297f4646b3a512ecbd9c8d088e
 
 - 用户已于 2026-07-21 书面批准最终 Spec，并授权在提交文档状态更新、编写实施计划后直接进入编码；当前状态为“已批准 / 实施中”。
 - 阶段 1（语言解析与账户偏好基础层）：已实现独立 `/api/locale/resolve`、受控 `X-MP-Country` 回退、账户 `preferred_locale` SQLite 迁移和认证偏好写入接口；`collector/test_locale.py` 通过。生产代理覆盖国家头仍待真实环境验证。
+- 阶段 2（前端 locale 状态与导航入口）：已建立 `LocaleProvider`、匿名 `mp_locale` 写入和导航桌面/移动切换控件；路径映射单元测试与构建通过。尚未完成 public `/zh` 路由和逐页文案迁移，不能视为全站切换完成。
 - 使用 `grilling` 逐项确认了语言判断、持久化、切换位置、报告、邮件、输入语言和失败处理。
 - 找到早期中文版本和英文迁移提交链，可作为现有中文文案来源。
 - 确认 Blog/FAQ 并非缺失：它们存在于 GitLab main 和线上产品。
