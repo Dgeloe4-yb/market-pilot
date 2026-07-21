@@ -343,3 +343,11 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 修复后验证：`python -m unittest test_locale test_report_localization test_report_persistence test_aggregate_provider_error -v` 为 20/20，`python test_auth.py` 为 68/68，`npm.cmd test`、`npm.cmd run build` 与 `git diff --check` 均通过；构建仍只有既有大 chunk 警告。
 
 当前真实阻塞：同一把 DeepSeek key 仍返回 HTTP 402，代码无法在本地绕过外部额度/计费限制。要恢复真实 case，需为该 key 补充可用额度，或把 `collector/deepseek_key.txt` 替换为另一把有额度的 DeepSeek key，然后重启 8001 后端。不得把这一外部阻塞误报为已验证通过。
+
+### 13.8 已批准：研究管线 locale 贯穿修正
+
+- 用户实测确认中文研究中的最终报告、受访者、分析回答、匹配受访者和采集来源仍泄漏英文，并于 2026-07-21 批准按单管线 locale 分流方案修正。
+- 根因已定位：`collector/api/product.py` 只保存 `source_locale`，调用 `gov3_run.run_with_progress()` 时未传 locale；下游 `display_i18n`、`answer`、`induce`、`aggregate`、`persona_titles` 和过程明细均固定输出英文。
+- 最新本地成功报告存在 `source_locale=zh-CN`、实际主要内容英文的错配。历史兼容必须检测实际白名单叶子语言，不能盲信错误元数据，也不能伪造未保存的中文原文。
+- 本地 `bilingual.local` 研究库是英文占位库；旧中文目录的同名库保留 269 条中文 kept comment。用户已授权先备份 local 占位库，再把旧中文库只读复制到 local 被忽略的数据目录；数据库不得提交 Git。
+- 已批准修正设计：`docs/superpowers/specs/2026-07-21-bilingual-research-pipeline-locale-correction-design.md`。下一步是写实施计划并直接按 TDD 执行，不再等待计划审批。
