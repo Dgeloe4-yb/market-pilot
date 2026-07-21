@@ -351,3 +351,4 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 最新本地成功报告存在 `source_locale=zh-CN`、实际主要内容英文的错配。历史兼容必须检测实际白名单叶子语言，不能盲信错误元数据，也不能伪造未保存的中文原文。
 - 本地 `bilingual.local` 研究库是英文占位库；旧中文目录的同名库保留 269 条中文 kept comment。用户已授权先备份 local 占位库，再把旧中文库只读复制到 local 被忽略的数据目录；数据库不得提交 Git。
 - 已批准修正设计：`docs/superpowers/specs/2026-07-21-bilingual-research-pipeline-locale-correction-design.md`。下一步是写实施计划并直接按 TDD 执行，不再等待计划审批。
+- 实施计划已写入 `docs/superpowers/plans/2026-07-21-bilingual-research-pipeline-locale-correction.md`；按用户既有授权选择当前会话内联执行，不调度子代理。计划顺序为本地中文库恢复、确定性展示投影、模型 prompt、单管线 locale 贯穿、历史错标兼容和全量验收。
