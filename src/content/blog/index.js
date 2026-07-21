@@ -4,6 +4,7 @@ import SyntheticPersonasGuide from './articles/synthetic-personas-guide.jsx'
 import SocialListeningGuide from './articles/social-listening-guide.jsx'
 import AiHallucinationResearch from './articles/ai-hallucination-research.jsx'
 import blogReadingTimes from 'virtual:blog-reading-times'
+import { ZH_ARTICLES } from './zh.js'
 
 export const BLOG_AUTHOR = {
   name: 'Market Pilot Editorial Team',
@@ -190,8 +191,16 @@ const articles = [
 
 export default articles
 
-export function getArticle(slug) {
-  return articles.find(a => a.slug === slug)
+export function getArticles(locale = 'en') {
+  if (locale !== 'zh-CN') return articles
+  return ZH_ARTICLES.map(zh => {
+    const source = articles.find(article => article.slug === zh.slug)
+    return { ...source, ...zh, readTime: `${source?.readTime || ''}`.replace(/min read/i, '分钟阅读') }
+  })
+}
+
+export function getArticle(slug, locale = 'en') {
+  return getArticles(locale).find(a => a.slug === slug)
 }
 
 export function getAllSlugs() {

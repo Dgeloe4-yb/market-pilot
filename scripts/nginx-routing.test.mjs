@@ -22,7 +22,7 @@ const indexesOf = (text) => {
   return indexes
 }
 
-assert.equal(count('try_files $uri.html $uri $uri/ =404;'), 2)
+assert.equal(count('try_files $uri.html $uri $uri/ =404;'), 4)
 assert.equal(count('location ^~ /api/ {'), 2)
 assert.equal(count('location ~ ^(?<canonical_path>.+)/$ {'), 2)
 assert.equal(count('return 301 $canonical_path$is_args$args;'), 2)
@@ -31,6 +31,11 @@ assert.equal(count('location ^~ /report/ {'), 2)
 assert.equal(count('add_header X-Robots-Tag "noindex, nofollow" always;'), 4)
 assert.equal(count('location = /404 { return 404; }'), 2)
 assert.equal(count('location = /404.html { internal; }'), 2)
+assert.equal(count('location = /zh/404 {'), 2)
+assert.equal(count('location = /zh/404.html { internal; }'), 2)
+assert.equal(count('location ^~ /zh/ {'), 2)
+assert.equal(count('error_page 404 /zh/404.html;'), 4)
+assert.equal(count('proxy_set_header X-MP-Country     "";'), 2)
 assert.equal(count('try_files $uri $uri/ /index.html;'), 0)
 assert.equal(count('root /home/intern/marketpilot/web;'), 2)
 assert.equal(count('proxy_pass http://127.0.0.1:8001;'), 2)
@@ -64,6 +69,15 @@ for (const page of [
   'faq.html',
   'blog.html',
   join('blog', 'ai-market-research-guide.html'),
+  'zh.html',
+  join('zh', 'solutions.html'),
+  join('zh', 'tech.html'),
+  join('zh', 'faq.html'),
+  join('zh', 'blog.html'),
+  join('zh', 'blog', 'ai-market-research-guide.html'),
+  join('zh', 'privacy.html'),
+  join('zh', 'terms.html'),
+  join('zh', '404.html'),
   'privacy.html',
   'terms.html',
   '404.html',

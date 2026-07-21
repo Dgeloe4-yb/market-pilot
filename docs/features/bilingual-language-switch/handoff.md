@@ -261,3 +261,31 @@ git -C "D:\market pilot\bilingual.local" log -1 --oneline
 ## 12. 当前交接结论
 
 Spec 已获用户书面批准，功能处于“实施中”状态。Locale 基础、报告持久化不变量和后端 `report-localization-v1` 已实现；前端报告切换、全站内容、双语 SSG/SEO 与邮件仍在实施。禁止把当前阶段误报为全站完成。
+
+## 13. 2026-07-21 实施进度续记
+
+### 13.1 已完成：编辑内容与公开路由骨架
+
+- 已建立 18 组中英文 FAQ、5 篇相同 slug 的中文文章、Privacy、Terms 与 404 中文内容目录；当前代码位置为 `src/content/faq.zh.js`、`src/content/blog/zh.js` 与 `src/content/legal.js`。
+- 已将 FAQ、Blog、文章页、Privacy、Terms、404、Breadcrumb 接入 locale，并为全部英文公开 URL 建立 `/zh` 对应路由。
+- SSG 当前生成 26 个静态页面，包括 `dist/404.html` 与 `dist/zh/404.html`；canonical、`hreflang=en`、`hreflang=zh-CN`、`x-default` 与 `og:locale` 已由自动测试覆盖。
+- `public/sitemap.xml` 已包含 12 对英文/中文可索引 URL；`public/blog/rss.xml` 与 `public/zh/blog/rss.xml` 各包含 5 篇文章。
+- Nginx 示例配置已加入独立中文 404 路由，并清空访客传入的 `X-MP-Country`。生产受控 CDN/边缘层如何覆盖注入该头仍是无法在本地证明的部署门槛。
+- 无前缀公开页在 React 首次绘制前调用 `/api/locale/resolve`；700ms 超时后回退英文。自动判断不写 `mp_locale`，显式 `/zh` 与私有页不执行自动改路由。
+
+### 13.2 本阶段验证
+
+```text
+node src/content/content.test.mjs: PASS
+node src/i18n/locale.test.mjs: PASS
+node scripts/locale-prepaint.test.mjs: PASS
+node scripts/nginx-routing.test.mjs: PASS
+node scripts/language-seo.test.mjs: PASS (26 static pages)
+```
+
+### 13.3 尚未完成与下一步
+
+- Home、Nav、Footer、Solutions、Tech 及其展示组件的完整正文仍需逐项接入已映射的旧中文真实文案。
+- Login、Register、Forgot、Account、Settings、Research、ReportView、Result/Persona 界面与验证错误仍需本地化。
+- 验证码和密码重置邮件仍需绑定发起时 locale；账户偏好为空时采纳匿名手动 Cookie 的数据库行为仍需补充回归。
+- Blog、FAQ、Privacy、Terms 属于旧中文版本缺失或不完整内容；代码已具备完整中文稿，但发布所要求的真人编辑/法律审校是外部审批，不能由自动测试冒充完成。

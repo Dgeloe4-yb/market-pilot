@@ -60,6 +60,13 @@ export default defineConfig({
         '/blog/synthetic-personas-guide',
         '/blog/social-listening-guide',
         '/blog/ai-hallucination-research',
+        '/zh', '/zh/solutions', '/zh/tech', '/zh/faq', '/zh/blog', '/zh/privacy', '/zh/terms',
+        '/zh/404',
+        '/zh/blog/ai-market-research-guide',
+        '/zh/blog/ai-research-tools-compared',
+        '/zh/blog/synthetic-personas-guide',
+        '/zh/blog/social-listening-guide',
+        '/zh/blog/ai-hallucination-research',
       ])
       return paths.filter(p => pages.has(p) || pages.has('/' + p))
     },

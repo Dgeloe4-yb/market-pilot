@@ -13,6 +13,37 @@
     <meta property="og:image:height" content="630" />
 
     <link rel="preload" href="/fonts/Inter-latin.var.woff2" as="font" type="font/woff2" crossorigin />
+    <style>html[data-locale-resolving] body { visibility: hidden; }</style>
+    <script>
+      (() => {
+        const { pathname, search, hash } = window.location
+        const privatePrefixes = ['/login', '/register', '/forgot', '/account', '/settings', '/research', '/report']
+        const isPrivate = privatePrefixes.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
+        const isChinese = pathname === '/zh' || pathname.startsWith('/zh/')
+        if (isPrivate || isChinese) return
+
+        document.documentElement.dataset.localeResolving = 'true'
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 700)
+        window.__MP_LOCALE_READY__ = fetch('/api/locale/resolve', {
+          credentials: 'include',
+          signal: controller.signal,
+        })
+          .then(response => response.ok ? response.json() : null)
+          .then(result => {
+            if (String(result?.locale || '').toLowerCase().startsWith('zh')) {
+              window.location.replace(`/zh${pathname === '/' ? '' : pathname}${search}${hash}`)
+              return true
+            }
+            return false
+          })
+          .catch(() => false)
+          .then(redirecting => {
+            if (!redirecting) delete document.documentElement.dataset.localeResolving
+          })
+          .finally(() => clearTimeout(timeout))
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

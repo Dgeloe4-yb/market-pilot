@@ -1,27 +1,49 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { normalizeLocale, readLocaleCookie, writeLocaleCookie } from './locale.js'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { isChinesePublicPath, isPublicPath, normalizeLocale, publicPathForLocale, readLocaleCookie, writeLocaleCookie } from './locale.js'
 
 const LocaleContext = createContext(null)
 
 export function LocaleProvider({ children }) {
-  const [locale, setLocaleState] = useState(() => normalizeLocale(readLocaleCookie() || navigator.language))
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const explicitChinese = isChinesePublicPath(pathname)
+  const [locale, setLocaleState] = useState(() => explicitChinese ? 'zh-CN' : normalizeLocale(readLocaleCookie() || (typeof navigator !== 'undefined' ? navigator.language : 'en')))
   const [saveState, setSaveState] = useState('idle')
+  const renderedLocale = import.meta.env.SSR && isPublicPath(pathname)
+    ? (explicitChinese ? 'zh-CN' : 'en')
+    : (explicitChinese ? 'zh-CN' : locale)
 
   useEffect(() => {
+    if (explicitChinese) {
+      setLocaleState('zh-CN')
+      return
+    }
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 700)
     fetch('/api/locale/resolve', { credentials: 'include', signal: controller.signal })
       .then(response => response.ok ? response.json() : null)
-      .then(result => result?.locale && setLocaleState(normalizeLocale(result.locale)))
+      .then(result => {
+        if (!result?.locale) return
+        const resolved = normalizeLocale(result.locale)
+        setLocaleState(resolved)
+        if (resolved === 'zh-CN' && isPublicPath(pathname)) {
+          navigate(publicPathForLocale(pathname, resolved), { replace: true })
+        }
+      })
       .catch(() => {})
       .finally(() => clearTimeout(timeout))
     return () => { controller.abort(); clearTimeout(timeout) }
-  }, [])
+  }, [explicitChinese, navigate, pathname])
 
   async function setLocale(next) {
     const normalized = normalizeLocale(next)
     setLocaleState(normalized)
     writeLocaleCookie(normalized)
+    if (isPublicPath(pathname)) {
+      const destination = publicPathForLocale(pathname, normalized)
+      if (destination !== pathname) navigate(destination)
+    }
     setSaveState('saving')
     try {
       const response = await fetch('/api/auth/locale', { method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ locale: normalized }) })
@@ -30,7 +52,7 @@ export function LocaleProvider({ children }) {
       setSaveState('local')
     }
   }
-  return <LocaleContext.Provider value={{ locale, setLocale, saveState }}>{children}</LocaleContext.Provider>
+  return <LocaleContext.Provider value={{ locale: renderedLocale, setLocale, saveState }}>{children}</LocaleContext.Provider>
 }
 
 export function useLocale() {
