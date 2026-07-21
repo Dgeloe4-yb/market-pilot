@@ -438,3 +438,11 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 新鲜前端验证：`npm.cmd test` 完整通过并重新生成/检查 26 个 SSG 页面；独立 `npm.cmd run build` 通过，仍只有既有 Three.js 大 chunk 警告。
 - 当前跟踪树以及 `origin/main..HEAD` 提交历史的严格密钥模式扫描均为 0；`collector/deepseek_key.txt`、`collector/resend_key.txt`、`collector/data/` 和 `collector/users.db` 均保持 Git 忽略。
 - 下一步：提交本次测试维护与门禁记录，显式推送 `codex/bilingual-language-switch` 到 GitLab 并创建 MR；远端合并前再次确认 GitLab `main` 仍为固定基线。
+
+### 13.19 已完成：GitLab 内部集成
+
+- 发布前测试维护与门禁记录已提交为 `283fd61`；首次推送显式使用 `git push -u origin codex/bilingual-language-switch`，没有执行无参数 push。
+- GitLab 已创建 MR `!16`，服务端 `refs/merge-requests/16/head` 与功能分支均为 `283fd61`；仓库没有 `.gitlab-ci.yml`，因此不存在可等待的 GitLab CI pipeline。
+- 合并前再次通过 `git ls-remote` 确认远端 `main` 仍是获批基线 `179f6ac8`，且该提交是功能分支祖先；随后显式 fast-forward `codex/bilingual-language-switch:main`。
+- 合并后 GitLab `main` 与功能分支均指向 `283fd61`，未使用 rebase、force push 或未验证的合并提交。
+- 下一步：只读盘点生产服务与代理配置，建立数据库、Web、后端和 Nginx 可恢复备份，再从该 GitLab main 提交部署并做真实边缘链路验收。
