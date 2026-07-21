@@ -375,3 +375,12 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - `collector/persona_titles.py` 已支持中文角色标题与中文 LLM 归一模板；信息不足时使用确定性中文抽象角色，不编造身份。
 - 新增 `collector/test_research_prompt_locale.py`，6 项测试先红后绿；现有 `test_answer.py` 10/10、`test_induce.py` 15/15、`test_persona_titles.py` 和 `test_aggregate_provider_error` 均通过。
 - 下一步把冻结 locale 从 `/api/run` 贯穿 `gov3_run` 的画像、过程、回答、维度和报告组装。
+
+### 13.12 已完成：单一研究管线贯穿 locale
+
+- `/api/run` 继续只有一个研究入口；冻结后的 `source_locale` 现在会显式传入 `gov3_run.run_with_progress()`，没有新建中文路由，也不会因语言切换重新采集或重新研究。
+- `gov3_run` 已把同一 locale 贯穿受访者卡片、匹配明细、作答进度、全部/代表性声音、维度、从业者提示和最终报告生成；英文默认路径保持不变。
+- 中文采集过程会展示数据库实际保存并经过联系方式/金额掩码的中文评论，不再用英文占位句替代；去噪规则、匹配依据、置信度、画像标签和人物标题均按中文投影。
+- 新增 `collector/test_research_pipeline_locale.py`，先验证旧实现的 4 项失败，再覆盖 API locale 传递、中文受访者卡、中文回答卡和中文采集/匹配明细。
+- 本阶段回归：`python -m unittest test_research_pipeline_locale -v` 4/4；`test_mask.py` 26/26、`test_answer.py` 10/10、`test_induce.py` 15/15、`test_persona_titles.py` 全部通过；研究展示、prompt 和报告持久化 unittest 13/13。
+- 下一步修正历史报告错误 `source_locale` 元数据的兼容判定，然后进行全量回归、重启本地服务并跑真实中文 case。

@@ -113,7 +113,7 @@ def run(q: str, locale: str = 'en', user=Depends(current_user)):
             if jid in JOBS:
                 JOBS[jid]["progress"] = dict(state)
         try:
-            res = gov3_run.run_with_progress(q, progress=prog)
+            res = gov3_run.run_with_progress(q, progress=prog, output_locale=source_locale)
             finish_job(jid, uid, q, res, source_locale)
         except Exception as e:
             JOBS[jid] = {"status": "error", "error": str(e)[:200], "user_id": uid}

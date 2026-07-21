@@ -30,20 +30,22 @@ def load_agents(db=DB):
     return rows
 
 
-def _dims(agents):
+def _dims(agents, output_locale="en"):
     fc, dc = Counter(), Counter()
     for a in agents:
         for x in (a.get("focus_points") or []):
-            fc[display_i18n.translate_value(x)] += 1
+            fc[display_i18n.display_value(x, output_locale)] += 1
         if a.get("decision_stage"):
-            dc[display_i18n.translate_value(a["decision_stage"])] += 1
+            dc[display_i18n.display_value(a["decision_stage"], output_locale)] += 1
     return {"关注点": fc.most_common(8), "决策阶段": dc.most_common(6)}
 
 
-def _prac_note(agents):
+def _prac_note(agents, output_locale="en"):
     n = sum(1 for a in agents if a.get("is_practitioner"))
     if not n:
         return None
+    if display_i18n.normalize_locale(output_locale) == "zh-CN":
+        return f"本样本包含 {n} 个销售或行业从业者账号，约占 {round(n/len(agents)*100)}%。其观点可能偏正面，报告中已作标记。"
     return f"This sample includes {n} sales or industry practitioner accounts, about {round(n/len(agents)*100)}%. Their views may skew positive and have been marked."
 
 
@@ -112,7 +114,7 @@ def _cell_value(cell):
     return None
 
 
-def _persona_tags(agent, limit=6):
+def _persona_tags(agent, limit=6, output_locale="en"):
     stance = agent.get("stance_signals") or {}
     if isinstance(stance, str):
         stance = json.loads(stance or "{}")
@@ -122,13 +124,13 @@ def _persona_tags(agent, limit=6):
         values = value if isinstance(value, list) else ([value] if value else [])
         for item in values:
             item = str(item).strip()
-            item = display_i18n.translate_value(item)
+            item = display_i18n.display_value(item, output_locale)
             if item and item != "NA" and item not in tags:
                 tags.append(item)
             if len(tags) >= limit:
                 return tags
     for item in agent.get("focus_points") or []:
-        item = display_i18n.translate_value(item)
+        item = display_i18n.display_value(item, output_locale)
         if item and item != "NA" and item not in tags:
             tags.append(item)
         if len(tags) >= limit:
@@ -136,9 +138,19 @@ def _persona_tags(agent, limit=6):
     return tags
 
 
-def _persona_title(agent, tags):
+def _persona_title(agent, tags, output_locale="en"):
     stage = agent.get("decision_stage") or (tags[0] if tags else "")
     focus = next((t for t in tags if t != stage), "")
+    if display_i18n.normalize_locale(output_locale) == "zh-CN":
+        if agent.get("is_practitioner"):
+            return "从业者视角"
+        if stage and focus:
+            return "聚焦决策者"
+        if focus:
+            return "重点观察者"
+        if stage:
+            return "决策阶段观察者"
+        return "真实受访者"
     if agent.get("is_practitioner"):
         return "Practitioner Perspective"
     if stage and focus:
@@ -150,14 +162,14 @@ def _persona_title(agent, tags):
     return "Grounded Respondent"
 
 
-def persona_cards(panel, title_call=None, use_llm_titles=False):
+def persona_cards(panel, title_call=None, use_llm_titles=False, output_locale="en"):
     """Build compact cards for the right-side persona cluster."""
     cards = []
     for agent in panel:
-        m = mask.mask_agent(agent)
-        tags = _persona_tags(agent)
+        m = mask.mask_agent(agent, output_locale)
+        tags = _persona_tags(agent, output_locale=output_locale)
         pid = agent.get("persona_id") or ""
-        title_raw = _persona_title(agent, tags)
+        title_raw = _persona_title(agent, tags, output_locale)
         cards.append({
             "persona_id": pid,
             "avatar": _persona_avatar(pid),
@@ -166,36 +178,47 @@ def persona_cards(panel, title_call=None, use_llm_titles=False):
             "masked_nick": m["masked_nick"],
             "is_practitioner": m["is_practitioner"],
             "tags": tags,
-            "decision_stage": display_i18n.translate_value(agent.get("decision_stage") or ""),
-            "occupation": display_i18n.translate_value(agent.get("occupation") or ""),
+            "decision_stage": display_i18n.display_value(agent.get("decision_stage") or "", output_locale),
+            "occupation": display_i18n.display_value(agent.get("occupation") or "", output_locale),
             "stance": m["stance"],
             "grounding": m["grounding"],
             "match_level": agent.get("match_level", "direct"),
             "answered": False,
         })
-    return persona_titles.normalize_titles(cards, call_fn=title_call if use_llm_titles else (lambda _messages: ""))
+    return persona_titles.normalize_titles(
+        cards,
+        call_fn=title_call if use_llm_titles else (lambda _messages: ""),
+        locale=output_locale,
+    )
 
 
-def _mask_one(a):
+def _mask_one(a, output_locale="en"):
     """一条作答 → 脱敏声音卡。表态/证据再过一遍掩码（防 LLM 回显敏感串）。"""
-    m = mask.mask_agent(a)
+    locale = display_i18n.normalize_locale(output_locale)
+    m = mask.mask_agent(a, locale)
     statement = mask.mask_text(a.get("表态", ""), a.get("nickname"))
     evidence = mask.mask_text(a.get("证据", ""), a.get("nickname"))
+    if locale == "zh-CN":
+        display_statement = statement
+        display_evidence = evidence
+    else:
+        display_statement = display_i18n.user_facing_english(statement, "Respondent view reviewed.")
+        display_evidence = display_i18n.user_facing_english(evidence, "Evidence reviewed.")
     return {
         "persona_id": a.get("persona_id"),
         "avatar": _persona_avatar(a.get("persona_id")),
         "label": m["label"], "masked_nick": m["masked_nick"],
         "is_practitioner": m["is_practitioner"],
         "focus_points": m["focus_points"], "decision_stage": m["decision_stage"],
-        "态度": a.get("态度"), "置信": a.get("置信"),
-        "表态": display_i18n.user_facing_english(statement, "Respondent view reviewed."),
-        "证据": display_i18n.user_facing_english(evidence, "Evidence reviewed."),
+        "态度": a.get("态度"), "置信": display_i18n.confidence_label(a.get("置信"), locale),
+        "表态": display_statement,
+        "证据": display_evidence,
     }
 
 
-def _voices(answers, k=8):
+def _voices(answers, k=8, output_locale="en"):
     """代表性声音（镜像分布、限从业者）→ 脱敏。给最终产品页用。"""
-    return [_mask_one(a) for a in _pick_voices(answers, k)]
+    return [_mask_one(a, output_locale) for a in _pick_voices(answers, k)]
 
 
 _ATT_RANK = {"正面": 0, "中性": 1, "负面": 2, "无相关经验": 3}
@@ -213,13 +236,13 @@ def _quote_wall(masked_voices, k=10):
     return out[:k]
 
 
-def _all_voices(answers):
+def _all_voices(answers, output_locale="en"):
     """全部作答 → 脱敏（owner 看板用），按 态度→饱满度 排序。"""
     ordered = sorted(answers, key=lambda a: (_ATT_RANK.get(a.get("态度"), 9), -(a.get("richness") or 0)))
-    return [_mask_one(a) for a in ordered]
+    return [_mask_one(a, output_locale) for a in ordered]
 
 
-def _process_detail(query, pool, db=DB):
+def _process_detail(query, pool, db=DB, output_locale="en"):
     """每步的真实数据结构（脱敏）—— 把"我们的逻辑"按真实结构摊给用户溯源。"""
     dev_seed.ensure_research_db(db)
     con = sqlite3.connect(db); con.row_factory = sqlite3.Row
@@ -228,15 +251,27 @@ def _process_detail(query, pool, db=DB):
     kws = [kw for a in aspects for kw in capability.ASPECTS.get(a, [])]
     kept = [dict(r) for r in con.execute("SELECT text, likes, matched_rule FROM gov_comments WHERE status='kept' AND text!=''")]
     rel = [c for c in kept if any(k in c["text"].lower() for k in kws)] if kws else []
-    corpus = [{"text": display_i18n.source_comment_label(c["matched_rule"]), "likes": c["likes"], "rule": display_i18n.translate_value(c["matched_rule"])} for c in (rel or kept)[:6]]
+    locale = display_i18n.normalize_locale(output_locale)
+    corpus = []
+    for comment in (rel or kept)[:6]:
+        text = (mask.mask_text(comment["text"]) if locale == "zh-CN"
+                else display_i18n.source_comment_label(comment["matched_rule"]))
+        corpus.append({
+            "text": text,
+            "likes": comment["likes"],
+            "rule": display_i18n.display_value(comment["matched_rule"], locale),
+        })
     # ② 去噪：规则 + 被剔除记录（文本 + 判定原因），如实
     dropped = [dict(r) for r in con.execute("SELECT text, drop_reason FROM gov_comments WHERE status='dropped'")]
-    denoise = {"dropped": len(dropped), "kept": 269,
-               "rules": ["empty placeholder", "punctuation or symbol only", "mention or emoji only", "zero-signal repetition"],
-               "examples": [{"text": "Low-signal source record", "reason": display_i18n.translate_value(d["drop_reason"] or "noise")} for d in dropped[:4]]}
+    rules = (["空内容占位", "仅标点或符号", "仅提及或表情", "零信号重复"] if locale == "zh-CN" else
+             ["empty placeholder", "punctuation or symbol only", "mention or emoji only", "zero-signal repetition"])
+    example_text = "低信号来源记录" if locale == "zh-CN" else "Low-signal source record"
+    denoise = {"dropped": len(dropped), "kept": len(kept),
+               "rules": rules,
+               "examples": [{"text": example_text, "reason": display_i18n.display_value(d["drop_reason"] or "noise", locale)} for d in dropped[:4]]}
     con.close()
     # ③ 命中：完整真实三元组画像（基础层 + 推断层 值/置信度/证据 + 真实原话），脱敏
-    matched = [mask.mask_agent(a) for a in pool[:8]]
+    matched = [mask.mask_agent(a, locale) for a in pool[:8]]
     return {"corpus": corpus, "denoise": denoise, "matched": matched}
 
 
@@ -271,7 +306,7 @@ def build_panel(agents, relevant, target):
 
 def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT, answer_call=None, summary_call=None,
                       title_call=None,
-                      report_model="deepseek-v4-pro", report_think=False):
+                      report_model="deepseek-v4-pro", report_think=False, output_locale="en"):
     """逐 query 真跑引擎，每一步把【真实进度】回调出去（供前端流式展示真实处理过程）。"""
     def emit(stage, **kw):
         if progress:
@@ -281,8 +316,9 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
     cap = capability.capability_gate(query, agents)
     pool = build_panel(agents, cap["relevant"], sample)
     assign_persona_ids(pool)
-    det = _process_detail(query, pool, db)        # 早算明细，随进度流逐步揭示
-    panel_cards = persona_cards(pool, title_call=title_call, use_llm_titles=True)
+    locale = display_i18n.normalize_locale(output_locale)
+    det = _process_detail(query, pool, db, locale)        # 早算明细，随进度流逐步揭示
+    panel_cards = persona_cards(pool, title_call=title_call, use_llm_titles=True, output_locale=locale)
     emit("corpus", notes=27, comments=271, samples=det["corpus"])
     emit("denoise", denoised=269, dropped=det["denoise"]["dropped"])
     emit("match", relevant=cap["n_relevant"], aspects=cap["aspects"],
@@ -290,18 +326,19 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
 
     recent = []
     def on_done(r, done, total):
-        recent.insert(0, {"label": mask.deident_label(r.get("ip"), r.get("decision_stage"), r.get("is_practitioner")), "att": r.get("态度")})
+        recent.insert(0, {"label": mask.deident_label(r.get("ip"), r.get("decision_stage"), r.get("is_practitioner"), locale), "att": r.get("态度")})
         emit("answer", done=done, total=total, recent=recent[:6], persona_cards=panel_cards)
 
-    answers = answer.answer_all(query, pool, call_fn=answer_call, on_done=on_done)
+    answers = answer.answer_all(query, pool, call_fn=answer_call, on_done=on_done, output_locale=locale)
     emit("aggregate")
-    dims = _dims(pool)                               # 决策阶段分群仍用画像
-    induced = induce.induce_aspects(query, answers)  # ★ 维度从答案归纳（对题、稳定）
+    dims = _dims(pool, locale)                               # 决策阶段分群仍用画像
+    induced = induce.induce_aspects(query, answers, output_locale=locale)  # ★ 维度从答案归纳（对题、稳定）
     asp_dims = [(a["name"], a["n"]) for a in induced["aspects"]]
     report_dims = {"关注点": asp_dims, "决策阶段": dims["决策阶段"]}  # 报告深挖答案派生维度
-    av = _all_voices(answers)
+    av = _all_voices(answers, locale)
     agg = aggregate.generate_report(query, answers, report_dims, cap,
-                                    model=report_model, thinking=report_think, call_fn=summary_call)
+                                    model=report_model, thinking=report_think, call_fn=summary_call,
+                                    output_locale=locale)
     agg["report"]["金句墙"] = _quote_wall(av)   # 确定性·真实脱敏原话集锦
     result = {
         "in_scope": True, "query": query,
@@ -315,18 +352,18 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
                        "决策阶段": [{"name": n, "count": c} for n, c in dims["决策阶段"]],
                        "倾向": agg["倾向"]},
         "aspects_uncovered": induced["uncovered"],   # ★ 诚实提示
-        "voices": _voices(answers),
+        "voices": _voices(answers, output_locale=locale),
         "all_voices": av,
         "persona_cards": panel_cards,
         "process": det,                             # 每步真实处理明细（脱敏·可溯源）
-        "practitioner_note": _prac_note(pool),
+        "practitioner_note": _prac_note(pool, locale),
         "honesty": agg["honesty"],
     }
     emit("done")
     return result
 
 
-def run_query(query, db=DB, limit=None, gate_fn=None, answer_call=None, summary_call=None):
+def run_query(query, db=DB, limit=None, gate_fn=None, answer_call=None, summary_call=None, output_locale="en"):
     g = (gate_fn or gate.scope_gate)(query)
     if not g["pass"]:                                    # 域外 → 固定话术
         return {"in_scope": False, "message": g["message"]}
@@ -335,9 +372,10 @@ def run_query(query, db=DB, limit=None, gate_fn=None, answer_call=None, summary_
     cap = capability.capability_gate(query, agents)
     relevant = cap["relevant"]
     answered_pool = relevant[:limit] if limit else relevant
-    answers = answer.answer_all(query, answered_pool, call_fn=answer_call)
-    dims = _dims(answered_pool)
-    agg = aggregate.aggregate(query, answers, dims, cap, call_fn=summary_call)
+    locale = display_i18n.normalize_locale(output_locale)
+    answers = answer.answer_all(query, answered_pool, call_fn=answer_call, output_locale=locale)
+    dims = _dims(answered_pool, locale)
+    agg = aggregate.aggregate(query, answers, dims, cap, call_fn=summary_call, output_locale=locale)
 
     return {
         "in_scope": True,
@@ -352,8 +390,8 @@ def run_query(query, db=DB, limit=None, gate_fn=None, answer_call=None, summary_
             "决策阶段": [{"name": n, "count": c} for n, c in dims["决策阶段"]],
             "倾向": agg["倾向"],
         },
-        "voices": _voices(answers),                 # 代表性精选（产品页用）
-        "all_voices": _all_voices(answers),         # 全部脱敏（owner 看板 /gov3 用）
-        "practitioner_note": _prac_note(answered_pool),
+        "voices": _voices(answers, output_locale=locale),                 # 代表性精选（产品页用）
+        "all_voices": _all_voices(answers, locale),         # 全部脱敏（owner 看板 /gov3 用）
+        "practitioner_note": _prac_note(answered_pool, locale),
         "honesty": agg["honesty"],
     }
