@@ -20,7 +20,10 @@
         const privatePrefixes = ['/login', '/register', '/forgot', '/account', '/settings', '/research', '/report']
         const isPrivate = privatePrefixes.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))
         const isChinese = pathname === '/zh' || pathname.startsWith('/zh/')
-        if (isChinese) return
+        if (isChinese) {
+          document.documentElement.lang = 'zh-CN'
+          return
+        }
 
         document.documentElement.dataset.localeResolving = 'true'
         const controller = new AbortController()
@@ -33,6 +36,7 @@
           .then(result => {
             const resolvedLocale = String(result?.locale || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
             window.__MP_RESOLVED_LOCALE__ = resolvedLocale
+            document.documentElement.lang = resolvedLocale
             if (!isPrivate && resolvedLocale === 'zh-CN') {
               window.location.replace(`/zh${pathname === '/' ? '' : pathname}${search}${hash}`)
               return true

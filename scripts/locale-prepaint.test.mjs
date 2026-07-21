@@ -14,6 +14,8 @@ assert.match(html, /setTimeout\([^,]+,\s*700\)/)
 assert.match(html, /['"]\/login['"]/)
 assert.match(html, /pathname\s*===\s*['"]\/zh['"]/)
 assert.match(html, /__MP_RESOLVED_LOCALE__/)
+assert.match(html, /document\.documentElement\.lang\s*=\s*resolvedLocale/)
+assert.match(html, /if\s*\(isChinese\)\s*\{[\s\S]*document\.documentElement\.lang\s*=\s*['"]zh-CN['"]/)
 assert.match(html, /!isPrivate\s*&&\s*resolvedLocale/)
 assert.doesNotMatch(html, /document\.cookie\s*=/)
 

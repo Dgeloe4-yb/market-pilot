@@ -15,6 +15,14 @@ export function LocaleProvider({ children }) {
     : (explicitChinese ? 'zh-CN' : locale)
 
   useEffect(() => {
+    if (typeof document === 'undefined') return undefined
+    const applyDocumentLocale = () => { document.documentElement.lang = renderedLocale }
+    applyDocumentLocale()
+    const frame = requestAnimationFrame(applyDocumentLocale)
+    return () => cancelAnimationFrame(frame)
+  }, [renderedLocale])
+
+  useEffect(() => {
     if (explicitChinese) {
       setLocaleState('zh-CN')
       return
@@ -47,6 +55,7 @@ export function LocaleProvider({ children }) {
   async function setLocale(next) {
     const normalized = normalizeLocale(next)
     setLocaleState(normalized)
+    if (typeof document !== 'undefined') document.documentElement.lang = normalized
     writeLocaleCookie(normalized)
     if (isPublicPath(pathname)) {
       const destination = publicPathForLocale(pathname, normalized)

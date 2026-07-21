@@ -400,3 +400,12 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 结构化语言检查未输出报告正文或源评论：最终报告 87/87 个文本叶子含中文且无纯英文叶子；受访者、分析回答、匹配受访者的用户可见内容均无非预期纯英文。
 - 首轮检查在采集来源发现两个 `denoise/examples/*/reason` 仍显示内部码 `zero_info`。已新增失败回归并把该确定性状态投影为“零信息”；研究管线与展示回归重新通过。
 - 下一步重启后端加载该最后修正，重新检查报告结构和浏览器页面，再执行最终全量测试与 Git 清洁度检查。
+
+### 13.15 已完成：真实中文 case 与浏览器验收
+
+- 后端加载最后修正后，第二条真实中文任务完成 200/200 作答并保存为本地报告 ID 39。API 返回 `source_locale=zh-CN`、`display_locale=zh-CN`、`localization.status=original`。
+- 按用户可见字段统计且排除 persona ID、头像路径、脱敏昵称和内部状态：最终报告检查 85 个文本叶子、受访者 3170 个、分析回答 527 个、匹配受访者 92 个、采集来源 12 个；五组的非预期纯英文计数均为 0。
+- Playwright 使用本机 Edge 访问 `http://localhost:5173/report/39`，真实登录后确认最终报告和受访者中文界面可见，已知英文泄漏词计数 0，报告页面控制台错误 0。
+- 浏览器验收同时发现私有中文页正文虽为中文，`<html lang>` 仍被 SSG hydration 重置为 `en`。首绘 resolver 现在在解析 locale 时同步设置文档语言，LocaleProvider 在下一帧再次固化并在手动切换时即时更新；重新验证 `lang=zh-CN`。
+- 验收截图仅保存在被忽略的 `D:\market pilot\bilingual.local\.local\report-39-zh.png`，不进入 Git，也未记录 Cookie、token、原始昵称、源评论或报告正文。
+- 下一步仅剩最终全量测试、`git diff --check`、工作树与本地服务状态核对。
