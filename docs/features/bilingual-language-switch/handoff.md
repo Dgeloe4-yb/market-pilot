@@ -428,3 +428,13 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - TDD：`scripts/private-locale.test.mjs` 先因缺少跨页监听而失败，修复后通过，并约束 storage 监听、公开路由同步、resolver 更新与同步键即时删除。
 - Playwright 双页验证：`/zh/solutions + /zh/tech` 可一起切到 `/solutions + /tech` 和 `lang=en`，再一起切回 `/zh/* + lang=zh-CN`；公开页与已打开的 `/login` 私有页也可双向同步，私有 URL 保持不变。
 - 最终验证：`npm.cmd test` 完整通过并检查 26 个 SSG 页面，独立 `npm.cmd run build` 通过；仍只有既有 Three.js 大 chunk 警告。浏览器双页与公私页双向同步回归通过。下一步提交本修复并保持 local 服务，不推送、不建 MR、不部署。
+
+### 13.18 2026-07-22 发布前门禁
+
+- 用户已明确授权按“GitLab 内部合并 → 生产部署与验收 → 脱敏同步 GitHub → 本地工作树收拢”的顺序自行完成外部发布；仍禁止无参数 `git push`、force push 和携带本地密钥/数据库/真实数据。
+- 发布前发现 `unittest discover` 不适用于仓库内“导入即退出”的独立测试脚本；该入口会把正常 `SystemExit(0)` 误报为导入错误并因共享模块状态产生顺序污染。改用项目实际的 unittest 模块与逐文件测试入口后，`test_gate.py` 22/22、`test_gov3_config.py` 全部通过。
+- `test_aggregate.py` 的中文报告 fixture 仍使用新增双语接口的默认 `en`，因此被英文输出 guardrail 按设计替换。已保留 24/29 的 RED 证据，并仅把中文报告和脱敏 fixture 显式标注为 `output_locale="zh-CN"`；生产代码未改动，修正后 29/29 通过。
+- 新鲜后端验证：双语核心 36/36、aggregate 29/29、mask 26/26、answer 10/10、induce 15/15、gate 22/22、auth 68/68，persona title 与 gov3 配置测试全部通过。
+- 新鲜前端验证：`npm.cmd test` 完整通过并重新生成/检查 26 个 SSG 页面；独立 `npm.cmd run build` 通过，仍只有既有 Three.js 大 chunk 警告。
+- 当前跟踪树以及 `origin/main..HEAD` 提交历史的严格密钥模式扫描均为 0；`collector/deepseek_key.txt`、`collector/resend_key.txt`、`collector/data/` 和 `collector/users.db` 均保持 Git 忽略。
+- 下一步：提交本次测试维护与门禁记录，显式推送 `codex/bilingual-language-switch` 到 GitLab 并创建 MR；远端合并前再次确认 GitLab `main` 仍为固定基线。
