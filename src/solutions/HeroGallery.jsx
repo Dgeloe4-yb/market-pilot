@@ -6,7 +6,9 @@ import {
   isFrameDue,
   readAnimationProfile,
 } from '../performance/animationPolicy.js'
-import { GALLERY_IMAGES, INDUSTRIES } from './data.js'
+import { getGalleryImages, getIndustries } from './data.js'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
 
 const CONFIG = {
   count: 34,
@@ -83,11 +85,11 @@ function fitTexture(texture, targetAspect) {
   }
 }
 
-function StaticFilm({ images, hidden }) {
+function StaticFilm({ images, hidden, zh }) {
   return (
     <div
       className={`sol-static-film${hidden ? ' is-webgl-ready' : ''}`}
-      aria-label="Featured market research categories"
+      aria-label={zh ? '精选市场研究品类' : 'Featured market research categories'}
       aria-hidden={hidden ? 'true' : undefined}
     >
       {images.slice(0, 3).map((item, index) => (
@@ -96,7 +98,7 @@ function StaticFilm({ images, hidden }) {
             <source srcSet={item.src} type="image/webp" />
             <img
               src={item.fallback}
-              alt={`${item.label} audience research`}
+              alt={zh ? `${item.label}受众研究` : `${item.label} audience research`}
               width="450"
               height="563"
               loading={index === 0 ? 'eager' : 'lazy'}
@@ -113,7 +115,7 @@ function StaticFilm({ images, hidden }) {
   )
 }
 
-function FilmSpiral({ images }) {
+function FilmSpiral({ images, zh }) {
   const hostRef = useRef(null)
   const [ready, setReady] = useState(false)
 
@@ -475,7 +477,7 @@ function FilmSpiral({ images }) {
 
   return (
     <>
-      <StaticFilm images={images} hidden={ready} />
+      <StaticFilm images={images} hidden={ready} zh={zh} />
       <div
         ref={hostRef}
         className={`sol-webgl-stage${ready ? ' is-ready' : ''}`}
@@ -485,15 +487,15 @@ function FilmSpiral({ images }) {
   )
 }
 
-function IndustryTickerRail() {
-  const repeated = [...INDUSTRIES, ...INDUSTRIES]
+function IndustryTickerRail({ industries, zh }) {
+  const repeated = [...industries, ...industries]
 
   return (
     <div className="mx-auto mt-7 max-w-5xl overflow-hidden">
       <div className="flex items-center justify-center gap-4 text-center">
         <span className="h-px w-16 bg-white/10" />
         <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">
-          14+ industries
+          {zh ? '14+ 个行业' : '14+ industries'}
         </div>
         <span className="h-px w-16 bg-white/10" />
       </div>
@@ -516,29 +518,33 @@ function IndustryTickerRail() {
 }
 
 export default function HeroGallery() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const images = getGalleryImages(locale)
+  const industries = getIndustries(locale)
   return (
     <section id="ch-hero" className="relative mx-auto max-w-6xl overflow-hidden px-5 pb-2 pt-20 text-center sm:px-8 sm:pt-24">
       <div className="pointer-events-none absolute left-1/2 top-20 -z-0 h-[260px] w-[620px] max-w-[92vw] -translate-x-1/2 rounded-full bg-blue-500/15 blur-[130px]" />
 
       <ShinyText
-        text="USE CASES"
+        text={zh ? '适用场景' : 'USE CASES'}
         speed={7}
         className="font-mono text-[12px] font-600 tracking-[0.34em]"
       />
       <h1 className="mx-auto mt-5 font-display text-[44px] font-800 leading-[1.06] tracking-tight text-ink-900 sm:text-[64px]">
-        <BlurText text="Ask real audiences first." stagger={0.09} startDelay={0.1} />
+        <BlurText text={zh ? '先问真实的人' : 'Ask real audiences first.'} stagger={0.09} startDelay={0.1} />
       </h1>
       <p className="mx-auto mt-6 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-        Turn public social voices into grounded respondent panels across <span className="text-ink-300">14+ industries and 7+ research motions</span>.
+        {zh ? <>将公开社交声音转化为有依据的受访者面板，覆盖 <span className="text-ink-300">14+ 个行业与 7+ 类研究目的</span>。</> : <>Turn public social voices into grounded respondent panels across <span className="text-ink-300">14+ industries and 7+ research motions</span>.</>}
       </p>
 
       <div className="sol-gallery-shell mx-auto mt-10">
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-24 bg-gradient-to-b from-canvas/80 to-transparent" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-28 bg-gradient-to-t from-canvas/80 to-transparent" />
-        <FilmSpiral images={GALLERY_IMAGES} />
+        <FilmSpiral images={images} zh={zh} />
       </div>
 
-      <IndustryTickerRail />
+      <IndustryTickerRail industries={industries} zh={zh} />
     </section>
   )
 }

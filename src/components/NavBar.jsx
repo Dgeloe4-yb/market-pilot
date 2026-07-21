@@ -5,16 +5,20 @@ import LocaleSwitch from '../i18n/LocaleSwitch.jsx'
 import { IconMenu } from './Icons.jsx'
 import { useAuth } from '../auth/AuthContext.jsx'
 import UserMenu from './UserMenu.jsx'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { publicPathForLocale } from '../i18n/locale.js'
+import { t } from '../i18n/copy.js'
 
 const NAV = [
-  { to: '/tech', label: 'How it works' },
-  { to: '/solutions', label: 'Use cases' },
-  { to: '/blog', label: 'Blog' },
-  { to: '/faq', label: 'FAQ' },
+  { to: '/tech', key: 'nav.tech' },
+  { to: '/solutions', key: 'nav.solutions' },
+  { to: '/blog', key: 'nav.blog' },
+  { to: '/faq', key: 'nav.faq' },
 ]
 
 export default function NavBar() {
   const { user, loading } = useAuth()
+  const { locale } = useLocale()
   const [mobileOpen, setMobileOpen] = useState(false)
 
   return (
@@ -26,14 +30,14 @@ export default function NavBar() {
             {NAV.map((n) => (
               <NavLink
                 key={n.to}
-                to={n.to}
+                to={publicPathForLocale(n.to, locale)}
                 className={({ isActive }) =>
                   `inline-flex items-center gap-1 rounded-full px-3.5 py-2 text-[14px] font-500 transition-colors ${
                     isActive ? 'text-blue-600' : 'text-ink-600 hover:text-ink-900'
                   }`
                 }
               >
-                {n.label}
+                {t(locale, n.key)}
               </NavLink>
             ))}
           </nav>
@@ -46,14 +50,14 @@ export default function NavBar() {
               to="/login"
               className="hidden items-center gap-1 rounded-full px-3.5 py-2 text-[14px] font-600 text-ink-700 transition-colors hover:text-ink-900 sm:inline-flex"
             >
-              <span aria-hidden>→]</span> Sign in
+              <span aria-hidden>→</span> {t(locale, 'nav.signIn')}
             </Link>
           )}
           {!loading && user && <UserMenu />}
           <button
             onClick={() => setMobileOpen(v => !v)}
             className="grid h-9 w-9 place-items-center rounded-full text-ink-600 hover:bg-ink-100 md:hidden"
-            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+            aria-label={t(locale, mobileOpen ? 'nav.closeMenu' : 'nav.openMenu')}
           >
             {mobileOpen ? (
               <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -73,7 +77,7 @@ export default function NavBar() {
           {NAV.map((n) => (
             <NavLink
               key={n.to}
-              to={n.to}
+              to={publicPathForLocale(n.to, locale)}
               onClick={() => setMobileOpen(false)}
               className={({ isActive }) =>
                 `block rounded-xl px-4 py-3 text-[15px] font-500 transition-colors ${
@@ -81,7 +85,7 @@ export default function NavBar() {
                 }`
               }
             >
-              {n.label}
+              {t(locale, n.key)}
             </NavLink>
           ))}
           {!loading && !user && (
@@ -90,7 +94,7 @@ export default function NavBar() {
               onClick={() => setMobileOpen(false)}
               className="mt-2 block rounded-xl bg-blue-500 px-4 py-3 text-center text-[15px] font-600 text-white"
             >
-              Sign in
+              {t(locale, 'nav.signIn')}
             </Link>
           )}
         </nav>

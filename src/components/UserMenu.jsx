@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext.jsx'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
 
 export default function UserMenu() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -44,9 +48,9 @@ export default function UserMenu() {
         <div className="absolute right-0 top-full w-56 pt-2">
           <div className="overflow-hidden rounded-2xl border border-ink-200 bg-surface shadow-lg">
             <div className="px-4 py-3 text-[13px] text-ink-500 break-all border-b border-ink-100">{user.email}</div>
-            <button onClick={() => { setOpen(false); navigate('/account') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">History</button>
-            <button onClick={() => { setOpen(false); navigate('/settings') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">Settings</button>
-            <button onClick={handleLogout} className="block w-full border-t border-ink-100 px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">Sign out</button>
+            <button onClick={() => { setOpen(false); navigate('/account') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">{zh ? '历史报告' : 'History'}</button>
+            <button onClick={() => { setOpen(false); navigate('/settings') }} className="block w-full px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">{zh ? '设置' : 'Settings'}</button>
+            <button onClick={handleLogout} className="block w-full border-t border-ink-100 px-4 py-2.5 text-left text-[14px] text-ink-700 hover:bg-ink-50">{zh ? '退出登录' : 'Sign out'}</button>
           </div>
         </div>
       )}

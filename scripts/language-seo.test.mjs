@@ -61,4 +61,14 @@ for (const [path, language, prefix] of [['public/blog/rss.xml', 'en', '/blog/'],
   assert.equal((rss.match(/<item>/g) || []).length, 5)
   for (const slug of slugs) assert.ok(rss.includes(`https://marketpilot.worldon.ai${prefix}${slug}`))
 }
+
+const localizedBodyChecks = [
+  ['/zh', ['对话即洞察', '产品内部', '技术原理']],
+  ['/zh/solutions', ['先问真实的人', 'Market Pilot 能回答什么', '开始你的研究']],
+  ['/zh/tech', ['每位受访者，都从真实声音开始', '证据不足', '证据回溯']],
+]
+for (const [path, phrases] of localizedBodyChecks) {
+  const html = readFileSync(htmlFile(path), 'utf8')
+  for (const phrase of phrases) assert.ok(html.includes(phrase), `${path}: missing localized body phrase ${phrase}`)
+}
 console.log('Bilingual language and SEO assertions passed for 26 static pages')

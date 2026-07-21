@@ -289,3 +289,15 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - Login、Register、Forgot、Account、Settings、Research、ReportView、Result/Persona 界面与验证错误仍需本地化。
 - 验证码和密码重置邮件仍需绑定发起时 locale；账户偏好为空时采纳匿名手动 Cookie 的数据库行为仍需补充回归。
 - Blog、FAQ、Privacy、Terms 属于旧中文版本缺失或不完整内容；代码已具备完整中文稿，但发布所要求的真人编辑/法律审校是外部审批，不能由自动测试冒充完成。
+
+### 13.4 已完成：公开产品页面完整正文
+
+- 已按迁移映射从 `market-pilot-chinese-final` 逐项复用 Home、Solutions 与 Tech 的中文产品表达，没有合并或覆盖旧分支代码。
+- Home、Nav、移动导航、Footer、ContactFloat、UserMenu、ProductShowcase、Comparison、StatContrast 已接入同一 locale 状态。
+- Solutions 的 7 类研究场景、14 个行业、图片标签、胶片控制文案与内部 `/zh` 链接已本地化。
+- Tech 的证据账本、数据基础、双循环、治理、NA 纪律、证据回溯与演示数据均已本地化；数值、置信度和脱敏示例保持不变。
+- `scripts/language-seo.test.mjs` 现在除 metadata 外，还断言 `/zh`、`/zh/solutions`、`/zh/tech` 的中文正文关键短语，防止只翻译 SEO 而遗漏页面主体。
+
+本阶段验证：`node src/i18n/copy.test.mjs`、`npm.cmd run build`、`node scripts/language-seo.test.mjs` 均通过，SSG 仍为 26 页。
+
+下一步：认证、账户、设置、研究工作台、结果外壳与邮件 locale；随后全量回归和文档收口。
