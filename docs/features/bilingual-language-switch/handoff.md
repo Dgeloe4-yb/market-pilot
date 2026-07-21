@@ -457,3 +457,11 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - locale 安全边界已在真实 Nginx 链路验证：访客伪造 `X-MP-Country: CN` 且使用不支持的浏览器语言时，resolver 返回 `en/default`；同时伪造 `X-Forwarded-For` 也不会参与 locale 决策。自动判断请求没有写入 `mp_locale` Cookie。
 - 仍需如实保留的生产能力边界：当前受控 Nginx 已清空访客传入的 `X-MP-Country`，但服务器前方没有已确认的可信 CDN/GeoIP 国家信号可供覆盖注入，因此“按可信 IP 国家自动判断”目前安全降级为英文默认值，不能宣称国家判断已启用。Blog、FAQ、Privacy、Terms 与中文 SEO 已由用户完成功能层面的手工检查，但正式编辑/法律批准仍属于产品发布流程之外的人工责任。
 - 下一步：把已经单独构建和验证的公开脱敏提交推送至 GitHub 特性分支，经 GitHub CI/PR 后合并公开 `main`；随后只做只读本地工作树归类，不删除父工作树的用户文件、数据库、密钥或其他未跟踪内容。
+
+### 13.21 已完成：GitHub 脱敏公开发布
+
+- 公开发布从 GitHub `main@3ed77546ed598ba88f2b7cefb44443f6e0ae47ab` 建立 `codex/public-bilingual-release`，只迁移双语产品代码、公开测试与公开文档；没有携带 GitLab 地址、生产 IP、部署目录、内部 Spec/Handoff、`AGENTS.md`、数据库、密钥或本地运行产物。
+- 发布前重新通过 `npm.cmd test`（26 个 SSG 页面）以及公开仓库全部 `collector/test_*.py`；92 个变更文件的禁止路径计数为 0，严格敏感模式命中为 0，`git diff --check` 通过。
+- 已显式推送 GitHub 特性分支并创建 PR [#3](https://github.com/Dgeloe4-yb/market-pilot/pull/3)。push 与 pull_request 两组 GitHub Actions 的 frontend/backend 共 4 个检查全部通过。
+- PR #3 已 squash 合并；公开 GitHub `main` 当前提交为 `2513ad2dbd611c210606a71dbce8534211fedac5`，远端 main tree 与经过本地测试和敏感信息门禁的公开发布 tree 完全一致。
+- 下一步仅剩本地工作树归类。公开 GitHub 工作树属于外部路径命名 worktree，按完成分支规则保留，不自动删除；父工作树的所有未跟踪用户内容保持不动。
