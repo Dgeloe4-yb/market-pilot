@@ -382,6 +382,7 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - `gov3_run` 已把同一 locale 贯穿受访者卡片、匹配明细、作答进度、全部/代表性声音、维度、从业者提示和最终报告生成；英文默认路径保持不变。
 - 中文采集过程会展示数据库实际保存并经过联系方式/金额掩码的中文评论，不再用英文占位句替代；去噪规则、匹配依据、置信度、画像标签和人物标题均按中文投影。
 - 新增 `collector/test_research_pipeline_locale.py`，先验证旧实现的 4 项失败，再覆盖 API locale 传递、中文受访者卡、中文回答卡和中文采集/匹配明细。
+- `test_auth.py` 的研究任务替身已同步新 `output_locale` 参数；首次全量回归准确暴露该替身签名不兼容，修正后重新验证为 68/68。
 - 本阶段回归：`python -m unittest test_research_pipeline_locale -v` 4/4；`test_mask.py` 26/26、`test_answer.py` 10/10、`test_induce.py` 15/15、`test_persona_titles.py` 全部通过；研究展示、prompt 和报告持久化 unittest 13/13。
 - 下一步修正历史报告错误 `source_locale` 元数据的兼容判定，然后进行全量回归、重启本地服务并跑真实中文 case。
 

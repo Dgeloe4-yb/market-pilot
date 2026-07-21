@@ -166,7 +166,7 @@ check("旧密码失效 401", r.status_code, 401)
 import gov3_run, gate
 # 打桩：route 直接放行 + run 立即返回假报告（不调 LLM）
 gate.route = lambda q: {"kind": "pass", "message": ""}
-gov3_run.run_with_progress = lambda q, progress=None: {"执行摘要": "假报告", "query": q}
+gov3_run.run_with_progress = lambda q, progress=None, output_locale="en": {"执行摘要": "假报告", "query": q}
 
 # 未登录调 run → 401
 fresh = TestClient(app_mod.app)
