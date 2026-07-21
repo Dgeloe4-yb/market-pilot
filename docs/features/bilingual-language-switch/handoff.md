@@ -352,3 +352,10 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 本地 `bilingual.local` 研究库是英文占位库；旧中文目录的同名库保留 269 条中文 kept comment。用户已授权先备份 local 占位库，再把旧中文库只读复制到 local 被忽略的数据目录；数据库不得提交 Git。
 - 已批准修正设计：`docs/superpowers/specs/2026-07-21-bilingual-research-pipeline-locale-correction-design.md`。下一步是写实施计划并直接按 TDD 执行，不再等待计划审批。
 - 实施计划已写入 `docs/superpowers/plans/2026-07-21-bilingual-research-pipeline-locale-correction.md`；按用户既有授权选择当前会话内联执行，不调度子代理。计划顺序为本地中文库恢复、确定性展示投影、模型 prompt、单管线 locale 贯穿、历史错标兼容和全量验收。
+
+### 13.9 已完成：本地真实中文研究库恢复
+
+- 已把原 local 英文占位库备份到 `D:\market pilot\bilingual.local\.local\research-db-backups\tesla-before-locale-correction.db`；备份 SHA-256 与覆盖前目标一致。
+- 已将 `D:\market pilot chinese\collector\data\tesla\tesla.db` 只读复制到 local 被忽略的 `collector/data/tesla/tesla.db`；复制后目标 SHA-256 与源一致，源文件哈希未改变。
+- 恢复后的研究库包含 `notes`、`users`、`gov_comments`、`gov_profiles` 和 `gov_agents`；269/269 条 kept comment 检测到中文。数据库未进入 Git status，也不得在后续提交中 stage。
+- 下一步按 TDD 实现 locale-aware 确定性展示投影，再贯穿模型 prompt 与单一研究管线。
