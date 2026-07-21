@@ -36,7 +36,24 @@ CREATE TABLE IF NOT EXISTS user_reports (
   query TEXT NOT NULL,
   report_json TEXT NOT NULL,
   source_locale TEXT NOT NULL DEFAULT 'en',
+  source_hash TEXT,
+  localization_schema TEXT,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS report_localizations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_id INTEGER NOT NULL,
+  target_locale TEXT NOT NULL,
+  status TEXT NOT NULL,
+  content_json TEXT,
+  source_hash TEXT NOT NULL,
+  translator_version TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 1,
+  claimed_at TEXT,
+  error_code TEXT,
+  UNIQUE(report_id,target_locale,source_hash,translator_version)
 );
 """
 
@@ -58,6 +75,10 @@ def init_db():
     report_cols = [r[1] for r in con.execute("PRAGMA table_info(user_reports)")]
     if "source_locale" not in report_cols:
         con.execute("ALTER TABLE user_reports ADD COLUMN source_locale TEXT NOT NULL DEFAULT 'en'")
+    if "source_hash" not in report_cols:
+        con.execute("ALTER TABLE user_reports ADD COLUMN source_hash TEXT")
+    if "localization_schema" not in report_cols:
+        con.execute("ALTER TABLE user_reports ADD COLUMN localization_schema TEXT")
     con.commit()
     con.close()
 
@@ -151,10 +172,12 @@ def delete_user_sessions(user_id):
 
 # ---- user_reports ----
 def save_report(user_id, query, report_json, source_locale, created_at):
+    import hashlib
+    digest = hashlib.sha256(report_json.encode("utf-8")).hexdigest()
     con = connect()
     cur = con.execute(
-        "INSERT INTO user_reports(user_id,query,report_json,source_locale,created_at) VALUES(?,?,?,?,?)",
-        (user_id, query, report_json, source_locale, created_at))
+        "INSERT INTO user_reports(user_id,query,report_json,source_locale,source_hash,localization_schema,created_at) VALUES(?,?,?,?,?,?,?)",
+        (user_id, query, report_json, source_locale, digest, "report-localization-v1", created_at))
     con.commit()
     rid = cur.lastrowid
     con.close()
@@ -172,5 +195,67 @@ def get_report(report_id, user_id):
     con = connect()
     row = con.execute("SELECT * FROM user_reports WHERE id=? AND user_id=?",
                       (report_id, user_id)).fetchone()
+    con.close()
+    return dict(row) if row else None
+
+def claim_report_localization(report_id, target_locale, source_hash, translator_version,
+                              now, retry_failed=False, stale_before=None):
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT * FROM report_localizations WHERE report_id=? AND target_locale=? AND source_hash=? AND translator_version=?",
+            (report_id, target_locale, source_hash, translator_version)).fetchone()
+        claimed = False
+        if row is None:
+            cur = con.execute(
+                "INSERT INTO report_localizations(report_id,target_locale,status,source_hash,translator_version,created_at,updated_at,attempt_count,claimed_at) VALUES(?,?,'pending',?,?,?,?,1,?)",
+                (report_id, target_locale, source_hash, translator_version, now, now, now))
+            row = con.execute("SELECT * FROM report_localizations WHERE id=?", (cur.lastrowid,)).fetchone()
+            claimed = True
+        elif (row["status"] == "failed" and retry_failed) or (
+                row["status"] == "pending" and stale_before and row["claimed_at"] and row["claimed_at"] < stale_before):
+            con.execute(
+                "UPDATE report_localizations SET status='pending',content_json=NULL,error_code=NULL,updated_at=?,claimed_at=?,attempt_count=attempt_count+1 WHERE id=?",
+                (now, now, row["id"]))
+            row = con.execute("SELECT * FROM report_localizations WHERE id=?", (row["id"],)).fetchone()
+            claimed = True
+        con.commit()
+        result = dict(row)
+        result["claimed"] = claimed
+        return result
+    finally:
+        con.close()
+
+def complete_report_localization(localization_id, content_json, now):
+    con = connect()
+    con.execute("UPDATE report_localizations SET status='ready',content_json=?,updated_at=?,error_code=NULL WHERE id=?",
+                (content_json, now, localization_id))
+    con.commit(); con.close()
+
+def fail_report_localization(localization_id, error_code, now):
+    con = connect()
+    con.execute("UPDATE report_localizations SET status='failed',content_json=NULL,updated_at=?,error_code=? WHERE id=?",
+                (now, error_code, localization_id))
+    con.commit(); con.close()
+
+def get_report_localization(report_id, target_locale, source_hash, translator_version):
+    con = connect()
+    row = con.execute(
+        "SELECT * FROM report_localizations WHERE report_id=? AND target_locale=? AND source_hash=? AND translator_version=?",
+        (report_id, target_locale, source_hash, translator_version)).fetchone()
+    con.close()
+    return dict(row) if row else None
+
+def get_latest_ready_report_localization(report_id, target_locale, source_hash, exclude_version=None):
+    con = connect()
+    if exclude_version:
+        row = con.execute(
+            "SELECT * FROM report_localizations WHERE report_id=? AND target_locale=? AND source_hash=? AND status='ready' AND translator_version<>? ORDER BY updated_at DESC,id DESC LIMIT 1",
+            (report_id, target_locale, source_hash, exclude_version)).fetchone()
+    else:
+        row = con.execute(
+            "SELECT * FROM report_localizations WHERE report_id=? AND target_locale=? AND source_hash=? AND status='ready' ORDER BY updated_at DESC,id DESC LIMIT 1",
+            (report_id, target_locale, source_hash)).fetchone()
     con.close()
     return dict(row) if row else None

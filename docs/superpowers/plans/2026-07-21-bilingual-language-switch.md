@@ -104,10 +104,10 @@
 **Interfaces:**
 - `save_report(user_id, query, report_json, source_locale, created_at) -> report_id`; `GET /api/job` exposes `report_id` only after persistence succeeds.
 
-- [ ] Write failing tests that simulate save failure and success: failure must publish `error`, success must publish `done` with a valid report ID and source locale.
-- [ ] Run `python -m unittest test_report_persistence -v` and confirm RED.
-- [ ] Add schema migration and change the job sequence to persist first; preserve old-client fallback source locale `en`.
-- [ ] Rerun focused tests and commit: `fix(reports): persist report before job completion`.
+- [x] Write failing tests that simulate save failure and success: failure must publish `error`, success must publish `done` with a valid report ID and source locale.
+- [x] Run `python -m unittest test_report_persistence -v` and confirm RED.
+- [x] Add schema migration and change the job sequence to persist first; preserve old-client fallback source locale `en`.
+- [x] Rerun focused tests and commit: `fix(reports): persist report before job completion`.
 
 ### Task 7: Implement safe report-localization-v1 DTO, validator, and cache state machine
 
@@ -119,11 +119,11 @@
 - `build_localization_dto(report) -> dict`, `assert_safe_payload(dto)`, `validate_localized_report(source, localized)`, and `request_localization(report_id, locale, user_id)`.
 - SQLite cache is keyed by `(report_id, target_locale, source_hash, translator_version)` and has `pending | ready | failed`, atomic claim, stale pending recovery, and retry behavior.
 
-- [ ] Write failing tests with synthetic mixed/en/zh/unknown reports: the DTO excludes `process`, IP, emails, cookies, tokens and raw nicknames; invariant changes to numbers, IDs, URLs, order, array lengths, NA, or limits are rejected.
-- [ ] Add concurrent claim, stale pending, retry, ownership, and translator-version tests; run them and confirm RED.
-- [ ] Implement only the whitelist adapter and deterministic validator first; wire a translator adapter that accepts only the asserted DTO and returns a structured failure on unavailable/bad output.
-- [ ] Add cache persistence/single-flight endpoints and run `python -m unittest test_report_localization test_report_persistence -v`.
-- [ ] Commit: `feat(reports): cache validated bilingual localizations`.
+- [x] Write failing tests with synthetic mixed/en/zh/unknown reports: the DTO excludes `process`, IP, emails, cookies, tokens and raw nicknames; invariant changes to numbers, IDs, URLs, order, array lengths, NA, or limits are rejected.
+- [x] Add concurrent claim, stale pending, retry, ownership, and translator-version tests; run them and confirm RED.
+- [x] Implement only the whitelist adapter and deterministic validator first; wire a translator adapter that accepts only the asserted DTO and returns a structured failure on unavailable/bad output.
+- [x] Add cache persistence/single-flight endpoints and run `python -m unittest test_report_localization test_report_persistence -v`.
+- [x] Commit: `feat(reports): cache validated bilingual localizations`.
 
 ### Task 8: Render localized live and historical reports without rerunning research
 

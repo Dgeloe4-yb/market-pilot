@@ -80,6 +80,7 @@ HEAD: 179f6ac8acaedc297f4646b3a512ecbd9c8d088e
 - 阶段 1（语言解析与账户偏好基础层）：已实现独立 `/api/locale/resolve`、受控 `X-MP-Country` 回退、账户 `preferred_locale` SQLite 迁移和认证偏好写入接口；`collector/test_locale.py` 通过。生产代理覆盖国家头仍待真实环境验证。
 - 阶段 2（前端 locale 状态与导航入口）：已建立 `LocaleProvider`、匿名 `mp_locale` 写入和导航桌面/移动切换控件；路径映射单元测试与构建通过。尚未完成 public `/zh` 路由和逐页文案迁移，不能视为全站切换完成。
 - 阶段 3（报告持久化不变量）：`user_reports` 增加 `source_locale`，运行绑定 `en`/`zh-CN`，并保证仅在 `save_report()` 成功后发布携带 `report_id` 的 `done`；持久化失败发布安全错误。`collector/test_report_persistence.py` 通过。
+- 阶段 4（`report-localization-v1`）：已实现路径白名单 DTO、敏感字段结构化断言、逐叶语言检测、数字/ID/URL/数组/NA 不变量校验、独立 SQLite 缓存、原子 single-flight、失败重试、stale pending 恢复、translator version 选择和旧 `ready` 回退。报告读取与创建翻译 API 均执行所有权校验；翻译器只接收 DTO。`collector/test_report_localization.py` 通过。
 - 使用 `grilling` 逐项确认了语言判断、持久化、切换位置、报告、邮件、输入语言和失败处理。
 - 找到早期中文版本和英文迁移提交链，可作为现有中文文案来源。
 - 确认 Blog/FAQ 并非缺失：它们存在于 GitLab main 和线上产品。
@@ -112,11 +113,9 @@ Deployment performed: No
 
 ### 6.3 未完成
 
-- 尚未为实施编写 `superpowers:writing-plans` 计划。
-- 尚未修改任何产品代码、数据库、测试或部署配置。
 - 尚未完成 Blog/FAQ/法律内容的中文人工审校。
 - 尚未选择并验证生产环境可信国家代码来源。
-- 尚未实现报告翻译器、结构不变量校验、缓存或历史报告语言适配。
+- 尚未完成前端报告切换状态、全站中文内容、双语 SSG/SEO 与邮件本地化。
 - 尚未推送、创建 MR、部署。
 
 ### 6.4 中文内容来源映射（迁移前建立）
@@ -260,4 +259,4 @@ git -C "D:\market pilot\bilingual.local" log -1 --oneline
 
 ## 12. 当前交接结论
 
-Spec 已获用户书面批准，功能处于“实施中”状态。正确 GitLab main 基线、隔离工作树和产品决策已经明确，基线测试已通过；产品代码尚未开始。当前执行者先提交本次文档状态更新，再编写实施计划并按用户授权直接进入编码。
+Spec 已获用户书面批准，功能处于“实施中”状态。Locale 基础、报告持久化不变量和后端 `report-localization-v1` 已实现；前端报告切换、全站内容、双语 SSG/SEO 与邮件仍在实施。禁止把当前阶段误报为全站完成。
