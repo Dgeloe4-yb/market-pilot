@@ -6,6 +6,7 @@
 import json
 import re
 import urllib.request
+import display_i18n
 
 DS_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-flash"
@@ -13,7 +14,7 @@ MAX_TITLE_LEN = 28
 BAD_SUFFIXES = ("用户", "关注者", "人群", "样本", "user", "follower", "sample")
 ACTION_WORDS = ("解释", "分享", "评价", "反驳", "指出", "认为", "提供", "询问", "表达", "讨论", "吐槽")
 
-SYS = """You are an information architect for a market research product. Compress respondent material into short English role titles.
+SYS_EN = """You are an information architect for a market research product. Compress respondent material into short English role titles.
 
 Rules:
 1. The title must be an abstract role, not a restatement of a specific action.
@@ -32,6 +33,19 @@ Few-shot:
 - 产品经理用户 -> Product-Led Observer
 """
 
+
+SYS_ZH = """你是市场研究产品的信息架构师。把受访者材料压缩成简短的中文角色标题。
+
+规则：
+1. 标题必须是抽象角色，不得复述某个具体动作。
+2. 优先 4-8 个汉字，最长 14 个汉字。
+3. 不使用“用户”“关注者”“人群”“样本”或“画像”。
+4. 不得编造输入没有支持的身份、职业、人生阶段或经历。
+5. 优先使用“关注点 + 角色”结构，例如“价格敏感决策者”。
+6. 信息较弱时使用“话题观察者”“经验分享者”或“选择比较者”等宽泛标题。
+7. 只返回严格 JSON：{"titles":[{"persona_id":"P001","title":"简短中文标题"}]}。
+"""
+
 TOPIC_RULES = [
     ("Rules risk", ("违法", "不合法", "合法", "限行", "规则", "政策", "风险")),
     ("Used-car experience", ("二手", "置换", "卖车", "保值", "残值")),
@@ -44,6 +58,20 @@ TOPIC_RULES = [
     ("Choice comparison", ("对比", "选择", "纠结", "推荐", "比较")),
     ("Experience sharing", ("分享", "经历", "经验", "车主")),
 ]
+
+
+ZH_TOPIC_ROLES = {
+    "Rules risk": "规则风险观察者",
+    "Used-car experience": "二手车经验分享者",
+    "Trim choice": "车型选择观察者",
+    "Price sensitivity": "价格敏感决策者",
+    "Real-use feedback": "真实体验分享者",
+    "Design taste": "设计导向买家",
+    "Driver-assist caution": "智驾谨慎观察者",
+    "Practicality": "实用需求关注者",
+    "Choice comparison": "选择比较者",
+    "Experience sharing": "经验分享者",
+}
 
 
 def _key():
@@ -68,10 +96,17 @@ def _topic(text):
     return ""
 
 
-def _role_for(topic, material):
+def _role_for(topic, material, locale="en"):
     text = _first_text(material)
     stage = str(material.get("decision_stage") or "")
     occupation = str(material.get("occupation") or "")
+    if display_i18n.normalize_locale(locale) == "zh-CN":
+        if topic in ZH_TOPIC_ROLES:
+            return ZH_TOPIC_ROLES[topic]
+        occupation = display_i18n.display_value(occupation, locale)
+        if occupation and len(occupation) <= 6:
+            return f"{occupation}观察者"
+        return "话题观察者"
     if topic == "Rules risk":
         return "Rules Risk Watcher"
     if topic == "Used-car experience":
@@ -106,9 +141,9 @@ def _clean_title(title):
     return title[:MAX_TITLE_LEN] if len(title) > MAX_TITLE_LEN else title
 
 
-def rule_title(material):
+def rule_title(material, locale="en"):
     text = _first_text(material)
-    title = _role_for(_topic(text), material)
+    title = _role_for(_topic(text), material, locale)
     return _clean_title(title)
 
 
@@ -126,7 +161,7 @@ def needs_llm_title(title, tags=None):
     return False
 
 
-def _messages(materials):
+def _messages(materials, locale="en"):
     payload = []
     for m in materials:
         payload.append({
@@ -135,9 +170,10 @@ def _messages(materials):
             "tags": m.get("tags") or [],
             "decision_stage": m.get("decision_stage") or "",
             "occupation": m.get("occupation") or "",
-            "rule_title": rule_title(m),
+            "rule_title": rule_title(m, locale),
         })
-    return [{"role": "system", "content": SYS},
+    system = SYS_ZH if display_i18n.normalize_locale(locale) == "zh-CN" else SYS_EN
+    return [{"role": "system", "content": system},
             {"role": "user", "content": json.dumps({"items": payload}, ensure_ascii=False)}]
 
 
@@ -174,7 +210,7 @@ def _parse(content):
     return out
 
 
-def normalize_titles(cards, call_fn=None):
+def normalize_titles(cards, call_fn=None, locale="en"):
     """Return copied cards with normalized display titles.
 
     LLM only handles ugly titles. Rule fallback always gives a usable title.
@@ -190,7 +226,7 @@ def normalize_titles(cards, call_fn=None):
             "decision_stage": next_card.get("decision_stage") or "",
             "occupation": next_card.get("occupation") or "",
         }
-        fallback = rule_title(material)
+        fallback = rule_title(material, locale)
         if needs_llm_title(next_card.get("title"), next_card.get("tags")):
             next_card["title"] = fallback
             next_card["title_source"] = "rule_fallback"
@@ -203,7 +239,7 @@ def normalize_titles(cards, call_fn=None):
     if not dirty:
         return out
 
-    titles = _parse((call_fn or _call_ds)(_messages(dirty)))
+    titles = _parse((call_fn or _call_ds)(_messages(dirty, locale)))
     for card in out:
         title = titles.get(card.get("persona_id"))
         if title and not needs_llm_title(title, card.get("tags")):

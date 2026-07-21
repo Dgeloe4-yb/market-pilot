@@ -4,7 +4,9 @@ import {
   IconSparkle, IconCoin, IconUsers, IconBolt, IconCompass, IconChart, IconDoc, IconArrowRight,
 } from '../components/Icons.jsx'
 import { canRunAnimation, readAnimationProfile } from '../performance/animationPolicy.js'
-import { SCENARIO_CATEGORIES } from './data.js'
+import { getScenarioCategories } from './data.js'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
 
 const ICONS = {
   sparkle: IconSparkle, coin: IconCoin, users: IconUsers, bolt: IconBolt,
@@ -20,10 +22,13 @@ const FRAME_LABELS = [
   ['Channel map', 'Trust source', 'Sentiment baseline'],
   ['Audience brief', 'Assumption check', 'Pitch evidence'],
 ]
+const ZH_FRAME_LABELS = [
+  ['Hook 排序', '卖点证据', 'A/B 改写'], ['价格阈值', '风险话术', '订阅阻力'], ['人群地图', '定位证据', '顾虑地图'], ['概念匹配', '需求证据', '功能优先级'], ['转换触发', '流失原因', '机会缺口'], ['渠道地图', '信任来源', '情绪基线'], ['受众简报', '假设检查', '提案证据'],
+]
 
-function BriefFrame({ cat, idx, activeIndex }) {
+function BriefFrame({ cat, idx, activeIndex, zh }) {
   const Icon = ICONS[cat.icon]
-  const labels = FRAME_LABELS[idx] || []
+  const labels = (zh ? ZH_FRAME_LABELS : FRAME_LABELS)[idx] || []
   const distance = Math.abs(activeIndex - idx)
   const active = distance < 0.5
 
@@ -41,7 +46,7 @@ function BriefFrame({ cat, idx, activeIndex }) {
           </span>
             <div className="text-left">
               <div className="font-mono text-[10px] uppercase tracking-[0.2em] text-blue-300">
-              frame {String(idx + 1).padStart(2, '0')} / 7+
+              {zh ? '场景' : 'frame'} {String(idx + 1).padStart(2, '0')} / 7+
               </div>
             <h3 className="mt-2 font-display text-[26px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[34px]">
               {cat.title}
@@ -70,7 +75,7 @@ function BriefFrame({ cat, idx, activeIndex }) {
             </div>
             <div className="flex flex-wrap gap-2 sm:justify-end">
               <span className="rounded-full border border-blue-300/15 bg-blue-500/[0.07] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-blue-300">
-                {labels[itemIdx] || 'Evidence brief'}
+                {labels[itemIdx] || (zh ? '证据简报' : 'Evidence brief')}
               </span>
             </div>
           </div>
@@ -79,7 +84,7 @@ function BriefFrame({ cat, idx, activeIndex }) {
 
       <div className="mt-7 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
         <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
-          demo · privacy-safe · evidence-linked
+          {zh ? '演示 · 隐私安全 · 证据可追溯' : 'demo · privacy-safe · evidence-linked'}
         </div>
         <div className="flex gap-1.5">
           {cat.items.map((_, itemIdx) => (
@@ -96,6 +101,9 @@ function BriefFrame({ cat, idx, activeIndex }) {
 }
 
 export default function ScenarioCatalog() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const categories = getScenarioCategories(locale)
   const filmRef = useRef(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [pinned, setPinned] = useState(false)
@@ -105,7 +113,7 @@ export default function ScenarioCatalog() {
     if (!el) return
     const maxScroll = Math.max(1, el.scrollWidth - el.clientWidth)
     const progress = el.scrollLeft / maxScroll
-    setActiveIndex(Math.round(progress * (SCENARIO_CATEGORIES.length - 1)))
+    setActiveIndex(Math.round(progress * (categories.length - 1)))
   }
 
   function scrollByFrame(direction) {
@@ -210,16 +218,16 @@ export default function ScenarioCatalog() {
   return (
     <section id="ch-catalog" className="relative mx-auto max-w-6xl px-5 pb-20 pt-8 sm:px-8">
       <Reveal className="mx-auto max-w-2xl text-center">
-        <div className="font-mono text-[12px] font-600 uppercase tracking-[0.28em] text-blue-400">7+ research motions</div>
+        <div className="font-mono text-[12px] font-600 uppercase tracking-[0.28em] text-blue-400">{zh ? '7+ 类研究目的' : '7+ research motions'}</div>
         <h2 className="mt-3 font-display text-[30px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[38px]">
-          What can Market Pilot answer?
+          {zh ? 'Market Pilot 能回答什么？' : 'What can Market Pilot answer?'}
         </h2>
       </Reveal>
 
       <div className="mt-10">
         <div className="flex items-center justify-between border-b border-white/[0.08] pb-5">
           <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-400">
-            Research film strip
+            {zh ? '研究场景胶片' : 'Research film strip'}
           </div>
           <div className="flex items-center gap-3">
             <div className="font-mono text-[10px] uppercase tracking-[0.22em] text-blue-300">
@@ -233,7 +241,7 @@ export default function ScenarioCatalog() {
                   ? 'border-blue-300/35 bg-blue-500/12'
                   : 'border-white/10 bg-white/[0.03] hover:border-blue-300/30'
               }`}
-              aria-label={pinned ? 'Resume auto scroll' : 'Pin film strip'}
+              aria-label={pinned ? (zh ? '恢复自动滚动' : 'Resume auto scroll') : (zh ? '固定场景胶片' : 'Pin film strip')}
             >
               <span className={`h-2 w-2 rounded-full ${pinned ? 'bg-blue-300' : 'bg-ink-400'}`} />
             </button>
@@ -247,7 +255,7 @@ export default function ScenarioCatalog() {
             type="button"
             onClick={() => scrollByFrame(-1)}
             className="sol-film-nav sol-film-nav-left"
-            aria-label="Previous scenario"
+            aria-label={zh ? '上一个场景' : 'Previous scenario'}
           >
             <IconArrowRight className="rotate-180" />
           </button>
@@ -255,7 +263,7 @@ export default function ScenarioCatalog() {
             type="button"
             onClick={() => scrollByFrame(1)}
             className="sol-film-nav sol-film-nav-right"
-            aria-label="Next scenario"
+            aria-label={zh ? '下一个场景' : 'Next scenario'}
           >
             <IconArrowRight />
           </button>
@@ -268,14 +276,14 @@ export default function ScenarioCatalog() {
             }}
             className="sol-film-viewport"
           >
-            {SCENARIO_CATEGORIES.map((cat, idx) => (
-              <BriefFrame key={cat.key} cat={cat} idx={idx} activeIndex={activeIndex} />
+            {categories.map((cat, idx) => (
+              <BriefFrame key={cat.key} cat={cat} idx={idx} activeIndex={activeIndex} zh={zh} />
             ))}
           </div>
         </div>
 
         <div className="mt-7 flex items-center gap-2">
-          {SCENARIO_CATEGORIES.map((cat, idx) => (
+          {categories.map((cat, idx) => (
             <button
               key={cat.key}
               type="button"
@@ -285,7 +293,7 @@ export default function ScenarioCatalog() {
                 setPinned(true)
                 const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
                 el.scrollTo({
-                  left: (idx / Math.max(1, SCENARIO_CATEGORIES.length - 1)) * maxScroll,
+                  left: (idx / Math.max(1, categories.length - 1)) * maxScroll,
                   behavior: 'smooth',
                 })
               }}

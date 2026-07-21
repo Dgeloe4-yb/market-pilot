@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import SpotlightCard from './SpotlightCard.jsx'
 import { IconCheck, IconCompass, IconDoc, IconSparkle, IconChevronRight } from './Icons.jsx'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
 
 const QUERY = 'Do ingredient-conscious shoppers aged 35-45 actually trust anti-aging serums, and what makes them hesitate?'
 
@@ -82,6 +84,26 @@ const QUOTES = [
   { t: 'After 35, I cannot keep experimenting. Ingredients first, budget second.', s: 'TikTok · @sk****fan' },
 ]
 
+const ZH_QUERY = '35-45 岁关注成分的消费者真的信任抗老精华吗？是什么让他们犹豫？'
+const ZH_STEPS = [
+  { t: '真实语料检索', d: '采集自 Reddit r/SkincareAddiction 与 TikTok #antiaging', meta: '34 篇帖子 · 612 条评论', detail: { kind: 'corpus', rows: [
+    { text: '40 岁后开始用视黄醇，希望更早开始，但浓度标注很重要。', likes: 212, src: 'Reddit' }, { text: 'TikTok 一直吹抗老奇迹，可成分表看起来只是营销粉尘。', likes: 188, src: 'TikTok' }, { text: '预算有限，我宁愿买对精华，也不买奢华面霜。', likes: 156, src: 'Reddit' }, { text: '35 岁后试错护肤越来越贵，我宁愿慢一点。', likes: 121, src: 'Reddit' },
+  ] } },
+  { t: '噪声清理', d: '移除占位符、纯符号与零信号回复', meta: '移除 41 条 · 保留 571 条', detail: { kind: 'denoise', rows: [
+    { text: '......', reason: '仅符号' }, { text: '+1', reason: '无有效信号' }, { text: '@朋友 看这个', reason: '仅提及' },
+  ] } },
+  { t: '匹配受访者', d: '从 312 个有真实依据的画像中寻找相关受访者', meta: '匹配 87 人', detail: { kind: 'personas', rows: [
+    { label: '受访者 #1042', tag: '成分怀疑者', src: 'Reddit', triples: [{ k: '年龄', v: '35-45', c: '高' }, { k: '关注', v: '功效 / 价值', c: '高' }, { k: '回避', v: '概念成分', c: '中' }], evidence: '“他们把视黄醇当主角宣传，但浓度低到没有意义。”' },
+    { label: '受访者 #0788', tag: '价值追求者', src: 'TikTok', triples: [{ k: '年龄', v: '30-40', c: '高' }, { k: '阶段', v: '比较 / 等待', c: '高' }, { k: '关注', v: '第三方测试', c: '中' }], evidence: '“我会等独立测试，不信广告文案。”' },
+  ] } },
+  { t: '作答与聚合', d: '逐人推演回答并引用证据', meta: '87 / 87 已作答', detail: { kind: 'voices', rows: [
+    { label: '成分怀疑者', att: '谨慎积极', conf: '高', say: '浓度清楚我会买，否则价格并不重要。', dot: 'bg-blue-500' }, { label: '价值追求者', att: '等待证据', conf: '中', say: '决定前我想看到独立测试。', dot: 'bg-ink-400' }, { label: '极简买家', att: '未被说服', conf: '高', say: '我想减少护肤步骤，抗老精华显得没有必要。', dot: 'bg-ink-600' },
+  ] } },
+]
+const ZH_FINDINGS = ['成分透明是第一道信任门槛，影响往往强于价格。', '消费者愿意为清晰浓度标注和独立测试支付更多。', '35 岁后对试错的容忍度下降，昂贵不再等于有效。']
+const ZH_DIST = [{ label: '谨慎积极', pct: 52, dot: 'bg-blue-500' }, { label: '等待证据', pct: 33, dot: 'bg-ink-400' }, { label: '未被说服', pct: 15, dot: 'bg-ink-600' }]
+const ZH_QUOTES = [{ t: '视黄醇浓度不清楚，我就不会买。成分表比广告更有用。', s: 'Reddit · r/Skincare**' }, { t: '35 岁后不能一直试错。先看成分，再看预算。', s: 'TikTok · @sk****fan' }]
+
 function CardFrame({ label, icon: Icon, children, bodyClassName = 'p-3.5' }) {
   return (
     <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-canvas/50">
@@ -102,14 +124,14 @@ function CardFrame({ label, icon: Icon, children, bodyClassName = 'p-3.5' }) {
 }
 
 /* 展开内容:每种步骤一套细节(同真面板的 StepBody) */
-function StepDetail({ detail }) {
+function StepDetail({ detail, zh }) {
   if (detail.kind === 'corpus') {
     return (
       <div className="space-y-1.5">
         {detail.rows.map((r, i) => (
           <div key={i} className="rounded-lg bg-white/[0.03] px-2.5 py-1.5 text-[11.5px] leading-relaxed text-ink-600">
             “{r.text}”
-            <span className="ml-1 font-mono text-[10px] text-ink-400">· {r.src} · {r.likes} likes</span>
+            <span className="ml-1 font-mono text-[10px] text-ink-400">· {r.src} · {r.likes} {zh ? '赞' : 'likes'}</span>
           </div>
         ))}
       </div>
@@ -146,7 +168,7 @@ function StepDetail({ detail }) {
                 </div>
               ))}
             </div>
-            <p className="mt-2 border-l-2 border-blue-400/50 pl-2 text-[11.5px] leading-relaxed text-ink-500">Evidence: {p.evidence}</p>
+            <p className="mt-2 border-l-2 border-blue-400/50 pl-2 text-[11.5px] leading-relaxed text-ink-500">{zh ? '证据' : 'Evidence'}: {p.evidence}</p>
           </div>
         ))}
       </div>
@@ -169,7 +191,7 @@ function StepDetail({ detail }) {
   )
 }
 
-function PipelineStep({ s, defaultOpen }) {
+function PipelineStep({ s, defaultOpen, zh }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
     <div className="rounded-xl border border-white/[0.06] bg-white/[0.02]">
@@ -198,7 +220,7 @@ function PipelineStep({ s, defaultOpen }) {
         }}
       >
         <div className="px-3 pb-3">
-          <StepDetail detail={s.detail} />
+          <StepDetail detail={s.detail} zh={zh} />
         </div>
       </div>
     </div>
@@ -206,38 +228,44 @@ function PipelineStep({ s, defaultOpen }) {
 }
 
 export default function ProductShowcase() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const steps = zh ? ZH_STEPS : STEPS
+  const findings = zh ? ZH_FINDINGS : FINDINGS
+  const distribution = zh ? ZH_DIST : DIST
+  const quotes = zh ? ZH_QUOTES : QUOTES
   return (
     <section className="relative mx-auto mt-28 max-w-6xl px-5 sm:px-8">
       <div className="text-center">
         <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">
-          Inside the product
+          {zh ? '产品内部' : 'Inside the product'}
         </div>
         <h2 className="mx-auto mt-4 max-w-2xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[44px]">
-          See how the answer was built.
+          {zh ? '看看答案是如何构建的。' : 'See how the answer was built.'}
         </h2>
         <p className="mx-auto mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
-          Not a persona invented from thin air. Every claim is tied to a respondent and a reviewable signal.
+          {zh ? '不是凭空编造的 Persona。每项主张都关联一位受访者和可复核的信号。' : 'Not a persona invented from thin air. Every claim is tied to a respondent and a reviewable signal.'}
         </p>
       </div>
 
       <div className="mx-auto mt-9 flex max-w-3xl items-start gap-3 rounded-2xl border border-white/10 bg-white/[0.04] px-5 py-4 backdrop-blur-xl">
         <span className="mt-0.5 shrink-0 rounded-lg bg-blue-500/15 px-2 py-0.5 font-mono text-[11px] font-700 text-blue-300">Q</span>
-        <p className="text-left text-[15px] font-600 leading-relaxed text-ink-800">{QUERY}</p>
+        <p className="text-left text-[15px] font-600 leading-relaxed text-ink-800">{zh ? ZH_QUERY : QUERY}</p>
       </div>
 
       <div className="mt-6 grid items-start gap-5 lg:grid-cols-2">
         <div>
           <SpotlightCard className="rounded-[24px] border border-white/10 bg-white/[0.035] p-3 backdrop-blur-2xl">
             <div className="mb-2.5 flex items-center justify-between px-1">
-              <span className="font-mono text-[11.5px] font-700 uppercase tracking-[0.18em] text-ink-500">01 · Workflow</span>
-              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-ink-400">demo · privacy-safe</span>
+              <span className="font-mono text-[11.5px] font-700 uppercase tracking-[0.18em] text-ink-500">01 · {zh ? '工作流' : 'Workflow'}</span>
+              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-ink-400">{zh ? '演示 · 隐私安全' : 'demo · privacy-safe'}</span>
             </div>
             <CardFrame label="market-pilot / pipeline" icon={IconCompass} bodyClassName="p-2">
               <div className="ps-scroll max-h-[440px] space-y-2 overflow-y-auto p-1.5">
-                {STEPS.map((s, i) => (
-                  <PipelineStep key={s.t} s={s} defaultOpen={i === 0} />
+                {steps.map((s, i) => (
+                  <PipelineStep key={s.t} s={s} defaultOpen={i === 0} zh={zh} />
                 ))}
-                <div className="pt-1 text-center font-mono text-[10px] text-ink-400">Open any step · scroll inside the panel</div>
+                <div className="pt-1 text-center font-mono text-[10px] text-ink-400">{zh ? '展开任一步骤 · 在面板内滚动' : 'Open any step · scroll inside the panel'}</div>
               </div>
             </CardFrame>
           </SpotlightCard>
@@ -246,21 +274,21 @@ export default function ProductShowcase() {
         <div>
           <SpotlightCard className="rounded-[24px] border border-white/10 bg-white/[0.035] p-3 backdrop-blur-2xl">
             <div className="mb-2.5 flex items-center justify-between px-1">
-              <span className="font-mono text-[11.5px] font-700 uppercase tracking-[0.18em] text-ink-500">02 · Report</span>
-              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-ink-400">traceable · 11 sections</span>
+              <span className="font-mono text-[11.5px] font-700 uppercase tracking-[0.18em] text-ink-500">02 · {zh ? '报告' : 'Report'}</span>
+              <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-ink-400">{zh ? '可追溯 · 11 个章节' : 'traceable · 11 sections'}</span>
             </div>
             <CardFrame label="market-pilot / report" icon={IconDoc}>
               <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
-                <div className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-blue-300">Executive Summary</div>
+                <div className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-blue-300">{zh ? '执行摘要' : 'Executive Summary'}</div>
                 <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-700">
-                  This audience is not rejecting anti-aging care. They buy when the ingredient story is legible, and hesitate when concentration, proof, or value is unclear.
+                  {zh ? '这群人并不排斥抗老护理。成分信息清楚时会购买；浓度、证据或价值不明时会犹豫。' : 'This audience is not rejecting anti-aging care. They buy when the ingredient story is legible, and hesitate when concentration, proof, or value is unclear.'}
                 </p>
               </div>
 
               <div className="mt-2.5">
-                <div className="mb-1 text-[11.5px] font-700 text-ink-500">Key findings</div>
+                <div className="mb-1 text-[11.5px] font-700 text-ink-500">{zh ? '关键发现' : 'Key findings'}</div>
                 <ul className="space-y-1.5">
-                  {FINDINGS.map((f, i) => (
+                  {findings.map((f, i) => (
                     <li key={i} className="flex gap-2 text-[12px] leading-relaxed text-ink-600">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />{f}
                     </li>
@@ -269,9 +297,9 @@ export default function ProductShowcase() {
               </div>
 
               <div className="mt-3">
-                <div className="mb-1.5 text-[11.5px] font-700 text-ink-500">Response distribution · 87 respondents</div>
+                <div className="mb-1.5 text-[11.5px] font-700 text-ink-500">{zh ? '回答分布 · 87 位受访者' : 'Response distribution · 87 respondents'}</div>
                 <div className="space-y-1.5">
-                  {DIST.map((d, i) => (
+                  {distribution.map((d) => (
                     <div key={d.label} className="flex items-center gap-2">
                       <span className={`h-1.5 w-1.5 rounded-full ${d.dot}`} />
                       <span className="w-16 shrink-0 text-[11.5px] text-ink-600">{d.label}</span>
@@ -289,10 +317,10 @@ export default function ProductShowcase() {
 
               <div className="mt-3">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-700 text-ink-500">
-                  <IconSparkle className="text-[12px] text-blue-400" />Selected respondent quotes
+                  <IconSparkle className="text-[12px] text-blue-400" />{zh ? '精选受访者原话' : 'Selected respondent quotes'}
                 </div>
                 <div className="grid gap-1.5 sm:grid-cols-2">
-                  {QUOTES.map((q) => (
+                  {quotes.map((q) => (
                     <div key={q.t} className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
                       <p className="text-[11.5px] leading-relaxed text-ink-700">“{q.t}”</p>
                       <div className="mt-1.5 font-mono text-[10px] text-ink-400">{q.s}</div>
@@ -306,7 +334,7 @@ export default function ProductShowcase() {
       </div>
 
       <p className="mt-5 text-center text-[12px] text-ink-400">
-        Demo sample only · personal details are masked · every production claim keeps its evidence trail.
+        {zh ? '仅为演示样本 · 个人细节已脱敏 · 生产报告中的每项主张都保留证据链。' : 'Demo sample only · personal details are masked · every production claim keeps its evidence trail.'}
       </p>
     </section>
   )

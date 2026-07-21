@@ -92,3 +92,48 @@ export const GALLERY_IMAGES = [
   { src: '/imgs/solutions/15.webp', fallback: '/imgs/solutions/15.jpg', label: 'Finance' },
   { src: '/imgs/solutions/16.webp', fallback: '/imgs/solutions/16.jpg', label: 'Mobility' },
 ]
+
+const ZH_SCENARIO_CATEGORIES = [
+  { key: 'creative', icon: 'sparkle', title: '创意与信息', kicker: '你说什么、怎么说', items: [
+    { q: '这 5 版广告 hook，哪个 3 秒抓住人？', deliver: '按前三秒留存力给 hook 排序，并说清为什么' }, { q: '8 个卖点按打动力排序，哪几个其实是伪卖点？', deliver: '真卖点与伪卖点分档，附人群原话佐证' }, { q: '两版 landing headline，哪版更可信、更想点？', deliver: 'A/B 可信度对比与改写建议' },
+  ] },
+  { key: 'pricing', icon: 'coin', title: '定价与价值感', kicker: '值不值', items: [
+    { q: '39、49、59 美元，哪个值？越界点在哪？', deliver: '心理价位甜点区与掉头的价格越界点' }, { q: '涨价 20%，用什么说法不掉头？', deliver: '可承受的涨价话术与风险人群提示' }, { q: '这群人对订阅制真实的抵触点在哪？', deliver: '订阅与一次性购买的真实顾虑清单' },
+  ] },
+  { key: 'audience', icon: 'users', title: '受众与定位', kicker: '卖给谁、怎么站位', items: [
+    { q: '谁真的在乎这产品？分成哪几群？', deliver: '细分人群与每群的核心诉求' }, { q: '抗老与修护屏障，哪个定位更被接受？', deliver: '定位角度接受度对比' }, { q: '他们为什么不买？前五大顾虑是什么？', deliver: '带原话的购买障碍地图' },
+  ] },
+  { key: 'concept', icon: 'bolt', title: '概念与产品验证', kicker: '该做什么', items: [
+    { q: '这个新品概念有人买单吗？谁？', deliver: '概念接受人群与买单理由' }, { q: '这是真痛点，还是伪需求？', deliver: '需求真伪判定与证据' }, { q: '五个功能，哪些是必须，哪些是噱头？', deliver: '功能优先级分档' },
+  ] },
+  { key: 'competition', icon: 'compass', title: '竞品与转换', kicker: '怎么抢', items: [
+    { q: '什么会让他们从竞品切到你？', deliver: '转换触发点清单' }, { q: '用了又弃的人，为什么走？', deliver: '流失与弃购原因拆解' }, { q: '大家在抱怨、但没人满足的缺口在哪？', deliver: '红海中的机会缺口' },
+  ] },
+  { key: 'growth', icon: 'chart', title: '渠道与增长', kicker: '在哪打、信谁', items: [
+    { q: '这群人在哪被种草？信谁的话？', deliver: '渠道偏好与信任源' }, { q: '哪一类达人对他们最有说服力？', deliver: 'KOL 与达人类型匹配' }, { q: '现有讨论的情绪底色、踩雷词是什么？', deliver: '舆情情绪基线与雷区词' },
+  ] },
+  { key: 'agency', icon: 'doc', title: '代理与顾问工作流', kicker: '提案与交付弹药', items: [
+    { q: '竞标前一晚，能否证明我们已经懂客户的顾客？', deliver: '即时一页受众洞察' }, { q: '客户 brief 里的假设，哪些已经站不住脚？', deliver: '客户假设快速证伪' }, { q: '每条创意路线能否附上受众买账的证据？', deliver: '创意方向的受众证据链' },
+  ] },
+]
+
+const ZH_INDUSTRIES = [
+  ['美妆个护', true, '35-45 岁成分怀疑党'], ['健康保健', true, '健身房里看成分表的人'], ['食品饮料', true, 'Z 世代控糖消费者'], ['宠物', true, '把宠物当孩子养的配方党'],
+  ['健身运动', false, '居家训练新手'], ['母婴', false, '安全第一的新手父母'], ['家居小电', false, '追求性价比的租房人'], ['3C 数码', false, '通勤参数控'], ['时尚穿搭', false, 'Z 世代风格探索者'], ['旅行户外', false, '新手露营消费者'], ['SaaS 与 AI', false, '订阅疲劳的独立创作者'], ['个人理财', false, '关注 FIRE 社区的千禧一代'], ['教育与自提升', false, '需要效果证据的成人学习者'], ['汽车出行', false, '有里程焦虑的电动车买家'],
+].map(([name, tier1, persona]) => ({ name, tier1, persona }))
+
+const ZH_GALLERY_LABELS = ['护肤', '彩妆', '保健', '咖啡', '食品', '宠物护理', '萌宠', '健身', '母婴', '家居', '数码', '时尚', '旅行', '软件', '理财', '出行']
+const ZH_GALLERY_IMAGES = GALLERY_IMAGES.map((image, index) => ({ ...image, label: ZH_GALLERY_LABELS[index] }))
+
+export function getScenarioCategories(locale) {
+  return String(locale).toLowerCase().startsWith('zh') ? ZH_SCENARIO_CATEGORIES : SCENARIO_CATEGORIES
+}
+
+export function getIndustries(locale) {
+  return String(locale).toLowerCase().startsWith('zh') ? ZH_INDUSTRIES : INDUSTRIES
+}
+
+export function getGalleryImages(locale) {
+  if (!String(locale).toLowerCase().startsWith('zh')) return GALLERY_IMAGES
+  return ZH_GALLERY_IMAGES
+}

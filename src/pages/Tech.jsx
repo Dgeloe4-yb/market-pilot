@@ -11,6 +11,9 @@ import CountUp from '../components/CountUp.jsx'
 import LogoLoop from '../components/LogoLoop.jsx'
 import ParticleHead from '../components/ParticleHead.jsx'
 import Breadcrumb from '../components/Breadcrumb.jsx'
+import { useLocale } from '../i18n/LocaleContext.jsx'
+import { isZh } from '../i18n/copy.js'
+import { publicPathForLocale } from '../i18n/locale.js'
 
 const CHAPTERS = [
   { id: 't-stance', name: 'Evidence ledger' },
@@ -87,18 +90,34 @@ const REALTIME_LOOP = [
   { t: 'Aggregate and mask', d: 'Mask sensitive details before delivery', kind: 'llm' },
 ]
 
+const ZH_CHAPTERS = [{ id: 't-stance', name: '证据账本' }, { id: 't-data', name: '数据基础' }, { id: 't-pipeline', name: '双循环' }, { id: 't-govern', name: '数据治理' }, { id: 't-moat', name: '可信护城河' }, { id: 't-proof', name: '证据回溯' }]
+const ZH_SOURCES = [
+  { I: IconUsers, t: '公开社交数据', d: '把主流平台的公开讨论转化为证据丰富的受访者画像。' }, { I: IconMic, t: '深度访谈', d: '当动机、语言和细节比数量更重要时，引入访谈材料。' }, { I: IconGrid, t: '私域面板', d: '使用第一方数据，为自己的品类建立可复用受访者基础。' },
+]
+const ZH_GOVERN = [
+  { n: '01', I: IconList, t: '噪声控制', d: '移除占位符、空反应和纯符号回复，同时保留可审计的过滤记录。' }, { n: '02', I: IconSparkle, t: '证据三元组', d: '每个画像字段都保存值、置信度与来源证据；没有支持的字段保持 NA。' }, { n: '03', I: IconUsers, t: '受访者基础', d: '排除零信号画像；每位保留的受访者都锚定真实语言与语境。' },
+]
+const ZH_MOAT = [
+  { I: IconTarget, t: '双重门控', d: '范围门判断问题能否回答，能力门判断证据是否足够。' }, { I: IconCheck, t: 'NA 纪律', d: '缺少证据就标记 NA；较薄的答案胜过自信的幻觉。' }, { I: IconUsers, t: '受访者规则', d: '智能体只从画像语境推断态度，每个回答都必须关联证据。' }, { I: IconShare, t: '定向脱敏', d: '系统内可追溯，产品中保护隐私；手机号、昵称和敏感细节按规则脱敏。' },
+]
+const ZH_OFFLINE_LOOP = [{ t: '采集', d: '公开声音、作者语境与评论证据', kind: 'code' }, { t: '清洗', d: '确定性本地规则，可逆且可审计', kind: 'code' }, { t: '提取画像', d: '只有证据存在时才由 LLM 推断', kind: 'llm' }, { t: '组装智能体', d: '移除空画像并构建受访者基础', kind: 'code' }]
+const ZH_REALTIME_LOOP = [{ t: '范围门控', d: '检查问题是否可以回答', kind: 'code' }, { t: '证据门控', d: '检查样本是否足够强', kind: 'code' }, { t: '逐人作答', d: '让每个回答关联画像证据', kind: 'llm' }, { t: '聚合与脱敏', d: '交付前掩码敏感细节', kind: 'llm' }]
+const ZH_PROOF_EVIDENCE = PROOF_EVIDENCE.map((item, index) => ({ ...item, stance: ['降价 · 强烈负面', '续航 · 观望', 'FSD · 积极'][index], quote: ['提车三个月就降了两万多，早知道就等了。打 138****6021 也没解决。', '续航和做工可以接受，但冬季降价太狠，我还是担心长途。', 'FSD 让城市通勤轻松很多，拥堵时几乎不用接管。'][index] }))
+
 function Eyebrow({ children }) {
   return <div className="font-mono text-[12px] font-600 uppercase tracking-[0.32em] text-blue-500">{children}</div>
 }
 
 function EvidenceHero() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
   return (
     <section id="t-stance" className="relative mx-auto max-w-7xl overflow-visible px-5 pb-10 pt-0 sm:px-8">
       <div className="relative mx-auto min-h-[760px] max-w-6xl sm:min-h-[calc(100vh-64px)]">
         <div className="relative z-20 mx-auto pt-3 text-center sm:pt-4">
-          <Eyebrow>01 · Evidence ledger</Eyebrow>
+          <Eyebrow>01 · {zh ? '证据账本' : 'Evidence ledger'}</Eyebrow>
           <h1 className="mx-auto mt-5 max-w-5xl font-display text-[32px] font-800 leading-tight tracking-tight text-ink-900 sm:text-[58px]">
-            Every respondent starts with a real voice.
+            {zh ? '每位受访者，都从真实声音开始。' : 'Every respondent starts with a real voice.'}
           </h1>
         </div>
 
@@ -113,7 +132,7 @@ function EvidenceHero() {
   )
 }
 
-function LoopNode({ item, index }) {
+function LoopNode({ item, index, zh }) {
   const isLLM = item.kind === 'llm'
   return (
     <div className="relative rounded-2xl border border-white/[0.08] bg-white/[0.035] p-4">
@@ -122,7 +141,7 @@ function LoopNode({ item, index }) {
           {isLLM ? <IconBolt /> : <IconCheck />}
         </div>
         <div>
-          <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">step {String(index + 1).padStart(2, '0')}</div>
+          <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">{zh ? '步骤' : 'step'} {String(index + 1).padStart(2, '0')}</div>
           <div className="mt-1 font-display text-[16px] font-700 text-ink-900">{item.t}</div>
           <p className="mt-1 text-[12.5px] leading-relaxed text-ink-500">{item.d}</p>
         </div>
@@ -132,16 +151,20 @@ function LoopNode({ item, index }) {
 }
 
 function TechLoopMap() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const offlineLoop = zh ? ZH_OFFLINE_LOOP : OFFLINE_LOOP
+  const realtimeLoop = zh ? ZH_REALTIME_LOOP : REALTIME_LOOP
   return (
     <section id="t-pipeline" className="relative mx-auto max-w-6xl px-5 py-24 sm:px-8">
       <Reveal>
         <div className="mx-auto max-w-2xl text-center">
-          <Eyebrow>03 · Two loops</Eyebrow>
+          <Eyebrow>03 · {zh ? '双循环' : 'Two loops'}</Eyebrow>
           <h2 className="mt-4 font-display text-[31px] font-800 tracking-tight text-ink-900 sm:text-[44px]">
-            One respondent base, two operating loops.
+            {zh ? '一个受访者基础，两套运行循环。' : 'One respondent base, two operating loops.'}
           </h2>
           <p className="mt-4 text-[15px] leading-relaxed text-ink-500">
-            The offline loop turns source material into a respondent pool. The realtime loop reuses that pool for each research question, with deterministic checks before LLM judgment.
+            {zh ? '离线循环把源材料转为受访者池；实时循环针对每个研究问题复用该池，并在 LLM 判断前执行确定性检查。' : 'The offline loop turns source material into a respondent pool. The realtime loop reuses that pool for each research question, with deterministic checks before LLM judgment.'}
           </p>
         </div>
       </Reveal>
@@ -151,13 +174,13 @@ function TechLoopMap() {
           <div className="rounded-[28px] border border-white/10 bg-white/[0.04] p-5">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">offline</div>
-                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">Data side</h3>
+                <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">{zh ? '离线' : 'offline'}</div>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">{zh ? '数据侧' : 'Data side'}</h3>
               </div>
-              <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">run once</span>
+              <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">{zh ? '运行一次' : 'run once'}</span>
             </div>
             <div className="mt-5 grid gap-3">
-              {OFFLINE_LOOP.map((item, index) => <LoopNode key={item.t} item={item} index={index} />)}
+              {offlineLoop.map((item, index) => <LoopNode key={item.t} item={item} index={index} zh={zh} />)}
             </div>
           </div>
 
@@ -169,9 +192,9 @@ function TechLoopMap() {
                 <IconUsers />
               </div>
               <div className="mt-4 font-display text-[34px] font-800 text-ink-900">200+</div>
-              <div className="mt-1 text-[13px] text-ink-500">respondent agents</div>
+              <div className="mt-1 text-[13px] text-ink-500">{zh ? '受访者智能体' : 'respondent agents'}</div>
               <p className="mx-auto mt-4 max-w-[210px] text-[12.5px] leading-relaxed text-ink-500">
-                Each agent keeps source evidence, confidence, and NA boundaries.
+                {zh ? '每个智能体都保留来源证据、置信度和 NA 边界。' : 'Each agent keeps source evidence, confidence, and NA boundaries.'}
               </p>
             </div>
           </div>
@@ -179,21 +202,21 @@ function TechLoopMap() {
           <div className="rounded-[28px] border border-white/10 bg-white/[0.04] p-5">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">realtime</div>
-                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">Run side</h3>
+                <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">{zh ? '实时' : 'realtime'}</div>
+                <h3 className="mt-2 font-display text-[22px] font-800 text-ink-900">{zh ? '运行侧' : 'Run side'}</h3>
               </div>
-              <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">reuse pool</span>
+              <span className="rounded-full border border-white/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-400">{zh ? '复用受访者池' : 'reuse pool'}</span>
             </div>
             <div className="mt-5 grid gap-3">
-              {REALTIME_LOOP.map((item, index) => <LoopNode key={item.t} item={item} index={index} />)}
+              {realtimeLoop.map((item, index) => <LoopNode key={item.t} item={item} index={index} zh={zh} />)}
             </div>
           </div>
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-4 text-[12.5px] text-ink-500">
-          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-blue-400" />deterministic code</span>
-          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-amber-300" />LLM judgment</span>
-          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-ink-400" />NA when unsupported</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-blue-400" />{zh ? '确定性代码' : 'deterministic code'}</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-amber-300" />{zh ? 'LLM 判断' : 'LLM judgment'}</span>
+          <span className="inline-flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-ink-400" />{zh ? '无支持时标 NA' : 'NA when unsupported'}</span>
         </div>
       </Reveal>
     </section>
@@ -201,27 +224,30 @@ function TechLoopMap() {
 }
 
 function ProofEvidence() {
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const proofEvidence = zh ? ZH_PROOF_EVIDENCE : PROOF_EVIDENCE
   const [open, setOpen] = useState('01')
-  const active = PROOF_EVIDENCE.find((e) => e.id === open)
+  const active = proofEvidence.find((e) => e.id === open)
   return (
     <SpotlightCard className="mx-auto mt-10 max-w-5xl rounded-[32px] border border-white/10 bg-white/[0.04] p-2 backdrop-blur-2xl">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-3 pt-4">
         <span className="font-mono text-[12px] text-ink-400">market-pilot / traceback</span>
-        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">demo · privacy-safe · evidence-linked</span>
+        <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[10.5px] text-ink-400">{zh ? '演示 · 隐私安全 · 证据可追溯' : 'demo · privacy-safe · evidence-linked'}</span>
       </div>
 
       <div className="grid gap-2 p-1.5 lg:grid-cols-[0.95fr_1.1fr]">
         <div className="rounded-[28px] border border-white/[0.07] bg-canvas/45 p-6">
-          <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">report sentence</div>
+          <div className="font-mono text-[11px] uppercase tracking-[0.24em] text-blue-300">{zh ? '报告主张' : 'report sentence'}</div>
           <p className="mt-4 font-display text-[24px] font-800 leading-tight text-ink-900 sm:text-[30px]">
-            Price-drop anxiety is the heaviest negative signal in this sample.
+            {zh ? '降价焦虑是该样本中最强烈的负面信号。' : 'Price-drop anxiety is the heaviest negative signal in this sample.'}
           </p>
           <p className="mt-4 text-[14px] leading-relaxed text-ink-500">
-            This sentence is not written from intuition. It must trace back from the final report, to aggregated attitudes, to respondent evidence.
+            {zh ? '这句话不是凭直觉写成的，必须从最终报告回溯到聚合态度，再回到受访者证据。' : 'This sentence is not written from intuition. It must trace back from the final report, to aggregated attitudes, to respondent evidence.'}
           </p>
 
           <div className="mt-6 grid gap-2">
-            {['Aggregated claim', 'Respondent stance', 'Source evidence', 'User-facing masking'].map((item, index) => (
+            {(zh ? ['聚合主张', '受访者态度', '来源证据', '面向用户的脱敏'] : ['Aggregated claim', 'Respondent stance', 'Source evidence', 'User-facing masking']).map((item, index) => (
               <div key={item} className="flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] px-3.5 py-3">
                 <span className="grid h-7 w-7 place-items-center rounded-full bg-blue-500/12 font-mono text-[11px] text-blue-300">{index + 1}</span>
                 <span className="text-[13.5px] font-600 text-ink-700">{item}</span>
@@ -232,7 +258,7 @@ function ProofEvidence() {
 
         <div className="rounded-[28px] border border-white/[0.07] bg-canvas/45 p-4">
           <div className="grid gap-2 sm:grid-cols-3">
-            {PROOF_EVIDENCE.map((e) => {
+            {proofEvidence.map((e) => {
               const on = e.id === open
               return (
                 <button
@@ -260,13 +286,13 @@ function ProofEvidence() {
           <div className="mt-3 rounded-[24px] border border-white/[0.07] bg-black/[0.14] p-5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full border border-blue-300/25 bg-blue-500/10 px-3 py-1 font-mono text-[10.5px] uppercase tracking-[0.16em] text-blue-300">
-                evidence {active.id}
+                {zh ? '证据' : 'evidence'} {active.id}
               </span>
               <span className="rounded-full border border-white/10 px-3 py-1 font-mono text-[10.5px] text-ink-400">
-                confidence {active.conf.toFixed(2)}
+                {zh ? '置信度' : 'confidence'} {active.conf.toFixed(2)}
               </span>
               <span className="rounded-full border border-white/10 px-3 py-1 font-mono text-[10.5px] text-ink-400">
-                masked
+                {zh ? '已脱敏' : 'masked'}
               </span>
             </div>
 
@@ -276,12 +302,12 @@ function ProofEvidence() {
 
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
               <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
-                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">allowed inference</div>
-                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">Infer attitude toward price cuts from directly stated frustration.</p>
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">{zh ? '允许的推断' : 'allowed inference'}</div>
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">{zh ? '从直接表达的不满中推断对降价的态度。' : 'Infer attitude toward price cuts from directly stated frustration.'}</p>
               </div>
               <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
-                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">blocked inference</div>
-                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">Do not invent income, household status, or budget. Unsupported fields remain NA.</p>
+                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">{zh ? '禁止的推断' : 'blocked inference'}</div>
+                <p className="mt-2 text-[13px] leading-relaxed text-ink-600">{zh ? '不得编造收入、家庭状态或预算；没有支持的字段保持 NA。' : 'Do not invent income, household status, or budget. Unsupported fields remain NA.'}</p>
               </div>
             </div>
           </div>
@@ -293,10 +319,15 @@ function ProofEvidence() {
 
 export default function Tech() {
   const navigate = useNavigate()
+  const { locale } = useLocale()
+  const zh = isZh(locale)
+  const sources = zh ? ZH_SOURCES : SOURCES
+  const govern = zh ? ZH_GOVERN : GOVERN
+  const moat = zh ? ZH_MOAT : MOAT
   return (
     <div className="relative overflow-hidden">
-      <Breadcrumb items={[{ label: 'How it works' }]} />
-      <ScrollRails chapters={CHAPTERS} />
+      <Breadcrumb items={[{ label: zh ? '技术原理' : 'How it works' }]} />
+      <ScrollRails chapters={zh ? ZH_CHAPTERS : CHAPTERS} />
 
       <div className="pointer-events-none absolute -right-32 top-10 h-96 w-96 rounded-full bg-blue-500/10 blur-[120px]" />
       <div className="pointer-events-none absolute -left-40 top-[680px] h-96 w-96 rounded-full bg-blue-500/[0.06] blur-[130px]" />
@@ -305,12 +336,12 @@ export default function Tech() {
 
       <section id="t-data" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
-          <Eyebrow>02 · Data foundation</Eyebrow>
+          <Eyebrow>02 · {zh ? '数据基础' : 'Data foundation'}</Eyebrow>
           <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
-            Real data, shaped into a usable panel.
+            {zh ? '把真实数据塑造成可用的受访者面板。' : 'Real data, shaped into a usable panel.'}
           </h2>
           <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-            Market Pilot follows the question to the right sources, builds a respondent panel for that run, and keeps the evidence trail attached.
+            {zh ? 'Market Pilot 根据问题寻找合适来源，为本次研究构建受访者面板，并始终保留证据链。' : 'Market Pilot follows the question to the right sources, builds a respondent panel for that run, and keeps the evidence trail attached.'}
           </p>
         </Reveal>
 
@@ -319,7 +350,7 @@ export default function Tech() {
         </Reveal>
 
         <div className="mt-8 grid gap-5 md:grid-cols-3">
-          {SOURCES.map((s, i) => (
+          {sources.map((s, i) => (
             <Reveal key={s.t} delay={i * 0.08}>
               <div className="h-full rounded-3xl border border-ink-200 bg-surface p-7">
                 <div className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-500/15 text-[22px] text-blue-300"><s.I /></div>
@@ -332,7 +363,7 @@ export default function Tech() {
 
         <Reveal delay={0.1}>
           <div className="mt-10 grid grid-cols-3 gap-px overflow-hidden rounded-3xl border border-white/10 bg-white/[0.06]">
-            {[['20', '+', 'source platforms'], ['200', '+', 'respondents per run'], ['100', '%', 'traceable claims']].map(([n, suf, l]) => (
+            {(zh ? [['20', '+', '数据来源平台'], ['200', '+', '每次研究的受访者'], ['100', '%', '可追溯主张']] : [['20', '+', 'source platforms'], ['200', '+', 'respondents per run'], ['100', '%', 'traceable claims']]).map(([n, suf, l]) => (
               <div key={l} className="bg-canvas/60 px-5 py-7 text-center">
                 <CountUp end={Number(n)} suffix={suf} className="font-display text-[34px] font-800 text-ink-900 sm:text-[40px]" />
                 <div className="mt-1.5 text-[12.5px] text-ink-500">{l}</div>
@@ -346,17 +377,17 @@ export default function Tech() {
 
       <section id="t-govern" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
-          <Eyebrow>04 · Governance</Eyebrow>
+          <Eyebrow>04 · {zh ? '数据治理' : 'Governance'}</Eyebrow>
           <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
-            A respondent is extracted, not invented.
+            {zh ? '受访者来自提取，而不是编造。' : 'A respondent is extracted, not invented.'}
           </h2>
           <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-ink-500">
-            Raw social data needs discipline before it can become research. We pass it through layered governance before any answer is generated.
+            {zh ? '原始社交数据必须经过严格处理才能用于研究；生成任何回答前，数据会通过多层治理。' : 'Raw social data needs discipline before it can become research. We pass it through layered governance before any answer is generated.'}
           </p>
         </Reveal>
 
         <div className="mt-10 space-y-3">
-          {GOVERN.map((g, i) => (
+          {govern.map((g, i) => (
             <Reveal key={g.t} delay={i * 0.1} y={26}>
               <div className="flex items-start gap-5 rounded-3xl border border-white/10 bg-white/[0.03] p-6 sm:p-7" style={{ marginLeft: `${i * 28}px` }}>
                 <span className="font-mono text-[30px] font-800 leading-none text-blue-300/70">{g.n}</span>
@@ -373,23 +404,23 @@ export default function Tech() {
 
       <section id="t-moat" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
-          <Eyebrow>05 · Trust moat</Eyebrow>
+          <Eyebrow>05 · {zh ? '可信护城河' : 'Trust moat'}</Eyebrow>
           <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
-            Why the system can stay honest.
+            {zh ? '系统为什么能够保持诚实。' : 'Why the system can stay honest.'}
           </h2>
         </Reveal>
 
         <Reveal delay={0.05}>
           <div className="mt-8 overflow-hidden rounded-[28px] border border-blue-400/20 bg-blue-500/[0.06] p-8 text-center sm:p-12">
-            <div className="font-mono text-[12px] uppercase tracking-[0.3em] text-blue-300">NA discipline</div>
+            <div className="font-mono text-[12px] uppercase tracking-[0.3em] text-blue-300">{zh ? 'NA 纪律' : 'NA discipline'}</div>
             <p className="mx-auto mt-4 max-w-2xl font-display text-[26px] font-800 leading-snug text-ink-900 sm:text-[34px]">
-              Other tools always answer. Market Pilot can say, “not enough evidence.”
+              {zh ? '其他工具总会回答。Market Pilot 可以说：“证据不足。”' : 'Other tools always answer. Market Pilot can say, “not enough evidence.”'}
             </p>
           </div>
         </Reveal>
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          {MOAT.map((m, i) => (
+          {moat.map((m, i) => (
             <Reveal key={m.t} delay={i * 0.06}>
               <div className="flex h-full items-start gap-4 rounded-2xl border border-ink-200 bg-surface p-6">
                 <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-blue-500 text-[20px] text-white"><m.I /></div>
@@ -405,12 +436,12 @@ export default function Tech() {
 
       <section id="t-proof" className="relative mx-auto max-w-5xl px-5 py-20 sm:px-8">
         <Reveal>
-          <Eyebrow>06 · Traceback</Eyebrow>
+          <Eyebrow>06 · {zh ? '证据回溯' : 'Traceback'}</Eyebrow>
           <h2 className="mt-4 max-w-2xl font-display text-[30px] font-800 tracking-tight text-ink-900 sm:text-[40px]">
-            Click from a report sentence back to the evidence.
+            {zh ? '从报告中的一句话，点回它的证据。' : 'Click from a report sentence back to the evidence.'}
           </h2>
           <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-ink-500">
-            Traceability is built into the workflow: final claims, respondent attitudes, evidence lines, and masking rules have to line up.
+            {zh ? '可追溯性被写进工作流：最终主张、受访者态度、证据行和脱敏规则必须彼此一致。' : 'Traceability is built into the workflow: final claims, respondent attitudes, evidence lines, and masking rules have to line up.'}
           </p>
         </Reveal>
         <Reveal delay={0.05}><ProofEvidence /></Reveal>
@@ -418,10 +449,10 @@ export default function Tech() {
         <Reveal delay={0.1}>
           <div className="mt-14 flex flex-wrap items-center gap-3">
             <button onClick={() => navigate('/research')} className="inline-flex h-11 items-center gap-2 rounded-full bg-blue-500 px-6 text-[15px] font-600 text-white transition-transform hover:-translate-y-0.5">
-              See it run <IconArrowRight />
+              {zh ? '开始一次研究' : 'See it run'} <IconArrowRight />
             </button>
-            <button onClick={() => navigate('/solutions')} className="inline-flex h-11 items-center gap-2 rounded-full border border-ink-300 bg-surface px-6 text-[15px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600">
-              Explore use cases
+            <button onClick={() => navigate(publicPathForLocale('/solutions', locale))} className="inline-flex h-11 items-center gap-2 rounded-full border border-ink-300 bg-surface px-6 text-[15px] font-600 text-ink-700 transition-colors hover:border-blue-300 hover:text-blue-600">
+              {zh ? '探索适用场景' : 'Explore use cases'}
             </button>
           </div>
         </Reveal>

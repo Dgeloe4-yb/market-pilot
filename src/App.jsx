@@ -1,6 +1,7 @@
 import { useLocation, Outlet } from 'react-router-dom'
 import { useEffect } from 'react'
 import { AuthProvider } from './auth/AuthContext.jsx'
+import { LocaleProvider } from './i18n/LocaleContext.jsx'
 import NavBar from './components/NavBar.jsx'
 import Footer from './components/Footer.jsx'
 import Home from './pages/Home.jsx'
@@ -17,8 +18,8 @@ import RequireAuth from './components/RequireAuth.jsx'
 import DotField from './components/DotField.jsx'
 import ContactFloat from './components/ContactFloat.jsx'
 import Seo from './components/Seo.jsx'
-import { getAllSlugs, default as articles } from './content/blog/index.js'
-import { FAQS } from './content/faq.js'
+import { getAllSlugs, getArticles } from './content/blog/index.js'
+import { getFaqs } from './content/faq.js'
 
 function SiteLayout({ children }) {
   return (
@@ -52,12 +53,16 @@ const BREADCRUMB_NAMES = {
   '/tech': 'How It Works',
   '/faq': 'FAQ',
 }
+const BREADCRUMB_NAMES_ZH = { '/solutions': '使用场景', '/tech': '技术原理', '/faq': '常见问题', '/blog': '博客', '/privacy': '隐私政策', '/terms': '服务条款' }
 
-function buildBreadcrumbSchema(pathname) {
+function buildBreadcrumbSchema(pathname, locale = 'en') {
   if (pathname === '/') return null
+  const zh = locale === 'zh-CN'
+  const names = zh ? BREADCRUMB_NAMES_ZH : BREADCRUMB_NAMES
+  const prefix = zh ? '/zh' : ''
   const parts = pathname.split('/').filter(Boolean)
   const items = [
-    { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL + '/' },
+    { '@type': 'ListItem', position: 1, name: zh ? '首页' : 'Home', item: SITE_URL + (zh ? '/zh' : '/') },
   ]
   let path = ''
   parts.forEach((part, i) => {
@@ -65,14 +70,16 @@ function buildBreadcrumbSchema(pathname) {
     items.push({
       '@type': 'ListItem',
       position: i + 2,
-      name: BREADCRUMB_NAMES[path] || part.charAt(0).toUpperCase() + part.slice(1),
-      item: SITE_URL + path,
+      name: names[path] || part.charAt(0).toUpperCase() + part.slice(1),
+      item: SITE_URL + prefix + path,
     })
   })
   return { '@type': 'BreadcrumbList', itemListElement: items }
 }
 
-function buildHomeSchema(conf) {
+function buildHomeSchema(conf, locale = 'en') {
+  const zh = locale === 'zh-CN'
+  const homeUrl = `${SITE_URL}${zh ? '/zh' : '/'}`
   const organizationId = `${SITE_URL}/#organization`
   const websiteId = `${SITE_URL}/#website`
 
@@ -83,7 +90,7 @@ function buildHomeSchema(conf) {
         '@type': 'Organization',
         '@id': organizationId,
         name: 'Market Pilot',
-        url: `${SITE_URL}/`,
+        url: homeUrl,
         logo: `${SITE_URL}/market-pilot-logo.svg`,
         contactPoint: {
           '@type': 'ContactPoint',
@@ -97,16 +104,16 @@ function buildHomeSchema(conf) {
         '@type': 'WebSite',
         '@id': websiteId,
         name: 'Market Pilot',
-        url: `${SITE_URL}/`,
+        url: homeUrl,
         publisher: { '@id': organizationId },
-        inLanguage: 'en',
+        inLanguage: locale,
       },
       {
         '@type': 'WebPage',
-        '@id': `${SITE_URL}/#webpage`,
+        '@id': `${homeUrl}#webpage`,
         name: conf.title,
         description: conf.description,
-        url: `${SITE_URL}/`,
+        url: homeUrl,
         isPartOf: { '@id': websiteId },
         about: { '@id': organizationId },
         inLanguage: conf.lang || 'en',
@@ -115,37 +122,40 @@ function buildHomeSchema(conf) {
   }
 }
 
-function buildBlogSchema() {
+function buildBlogSchema(locale = 'en') {
+  const zh = locale === 'zh-CN'
+  const prefix = zh ? '/zh' : ''
+  const articles = getArticles(locale)
   const breadcrumb = {
     '@type': 'BreadcrumbList',
     itemListElement: [
-      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL + '/' },
-      { '@type': 'ListItem', position: 2, name: 'Blog', item: SITE_URL + '/blog' },
+      { '@type': 'ListItem', position: 1, name: zh ? '首页' : 'Home', item: SITE_URL + (zh ? '/zh' : '/') },
+      { '@type': 'ListItem', position: 2, name: zh ? '博客' : 'Blog', item: SITE_URL + prefix + '/blog' },
     ],
   }
   const blog = {
     '@type': 'Blog',
-    name: 'Market Pilot Blog',
-    description: 'In-depth guides, comparisons, and analysis on AI-powered market research — synthetic respondents, social listening, and evidence-based consumer research.',
-    url: SITE_URL + '/blog',
-    inLanguage: 'en',
+    name: zh ? 'Market Pilot 研究博客' : 'Market Pilot Blog',
+    description: zh ? '关于合成受访者、社交聆听与证据驱动市场研究的深入文章。' : 'In-depth guides, comparisons, and analysis on AI-powered market research — synthetic respondents, social listening, and evidence-based consumer research.',
+    url: SITE_URL + prefix + '/blog',
+    inLanguage: locale,
     blogPost: articles.map(a => ({
       '@type': 'BlogPosting',
       headline: a.title,
       description: a.description,
       datePublished: a.date,
       dateModified: a.dateModified,
-      url: SITE_URL + '/blog/' + a.slug,
-      inLanguage: 'en',
+      url: SITE_URL + prefix + '/blog/' + a.slug,
+      inLanguage: locale,
       image: SITE_URL + a.ogImage,
       author: { '@type': 'Organization', name: a.author.name, url: a.author.url },
     })),
   }
   const webPage = {
     '@type': 'WebPage',
-    name: 'Market Pilot Blog | AI Market Research Insights',
-    url: SITE_URL + '/blog',
-    inLanguage: 'en',
+    name: zh ? 'Market Pilot 博客 | AI 市场研究洞察' : 'Market Pilot Blog | AI Market Research Insights',
+    url: SITE_URL + prefix + '/blog',
+    inLanguage: locale,
   }
   return {
     '@context': 'https://schema.org',
@@ -153,18 +163,19 @@ function buildBlogSchema() {
   }
 }
 
-function buildFaqSchema(conf) {
+function buildFaqSchema(conf, locale = 'en') {
+  const zh = locale === 'zh-CN'
   return {
     '@context': 'https://schema.org',
     '@graph': [
-      buildBreadcrumbSchema('/faq'),
+      buildBreadcrumbSchema('/faq', locale),
       {
         '@type': 'FAQPage',
         name: conf.title,
         description: conf.description,
-        url: SITE_URL + '/faq',
-        inLanguage: conf.lang || 'en',
-        mainEntity: FAQS.map(faq => ({
+        url: SITE_URL + (zh ? '/zh' : '') + '/faq',
+        inLanguage: locale,
+        mainEntity: getFaqs(locale).map(faq => ({
           '@type': 'Question',
           name: faq.q,
           acceptedAnswer: {
@@ -211,32 +222,43 @@ const ROUTE_SEO = {
   '/settings': { title: 'Settings | Market Pilot', noindex: true },
 }
 
+const ROUTE_SEO_ZH = {
+  '/': { title: 'Market Pilot | 证据可追溯的 AI 市场研究', description: '基于真实公开社交数据构建受访者面板，让每项洞察回到来源证据；证据不足时明确标记 NA。', keywords: 'AI市场研究,可追溯研究,消费者洞察,合成受访者' },
+  '/solutions': { title: 'AI 市场研究使用场景 | Market Pilot', description: '探索品牌认知、产品反馈、购买意向、定价和营销活动研究场景。', keywords: '市场研究场景,品牌认知,产品反馈,购买意向' },
+  '/tech': { title: 'Market Pilot 如何工作 | 证据可追溯 AI 研究', description: '了解真实社交数据如何经过治理、脱敏、受访者匹配与证据聚合生成研究报告。', keywords: '可追溯AI,合成受访者,研究证据链' },
+  '/faq': { title: 'Market Pilot 常见问题 | AI 市场研究', description: '了解数据来源、准确度、隐私、研究范围和证据追溯。', keywords: 'Market Pilot常见问题,AI研究准确度,数据隐私' },
+  '/blog': { title: 'Market Pilot 博客 | AI 市场研究洞察', description: '阅读合成受访者、社交聆听和证据驱动 AI 市场研究文章。' },
+}
+
 function RouteSeo() {
   const { pathname } = useLocation()
   if (pathname.startsWith('/report/')) {
     return <Seo title="Research report | Market Pilot" noindex />
   }
-  const conf = ROUTE_SEO[pathname]
+  const zh = pathname === '/zh' || pathname.startsWith('/zh/')
+  const routePath = zh ? (pathname === '/zh' ? '/' : pathname.slice(3)) : pathname
+  const locale = zh ? 'zh-CN' : 'en'
+  const conf = (zh ? ROUTE_SEO_ZH : ROUTE_SEO)[routePath]
   if (!conf) return null
 
   let schema
-  if (pathname === '/') {
-    schema = buildHomeSchema(conf)
-  } else if (pathname === '/faq') {
-    schema = buildFaqSchema(conf)
-  } else if (pathname === '/blog') {
-    schema = buildBlogSchema()
+  if (routePath === '/') {
+    schema = buildHomeSchema({ ...conf, lang: locale }, locale)
+  } else if (routePath === '/faq') {
+    schema = buildFaqSchema({ ...conf, lang: locale }, locale)
+  } else if (routePath === '/blog') {
+    schema = buildBlogSchema(locale)
   } else {
-    const breadcrumb = buildBreadcrumbSchema(pathname)
+    const breadcrumb = buildBreadcrumbSchema(routePath, locale)
     schema = breadcrumb ? {
       '@context': 'https://schema.org',
       '@graph': [
         breadcrumb,
-        { '@type': 'WebPage', name: conf.title, url: SITE_URL + pathname, inLanguage: conf.lang || 'en' },
+        { '@type': 'WebPage', name: conf.title, url: SITE_URL + pathname, inLanguage: locale },
       ],
     } : undefined
   }
-  return <Seo {...conf} schema={schema} canonical={SITE_URL + pathname} rss={pathname === '/blog' ? `${SITE_URL}/blog/rss.xml` : undefined} />
+  return <Seo {...conf} lang={locale} schema={schema} canonical={SITE_URL + pathname} rss={routePath === '/blog' ? `${SITE_URL}${zh ? '/zh' : ''}/blog/rss.xml` : undefined} />
 }
 
 /**
@@ -246,11 +268,11 @@ function RouteSeo() {
  */
 function RootLayout() {
   return (
-    <AuthProvider>
+    <AuthProvider><LocaleProvider>
       <ScrollTop />
       <RouteSeo />
       <Outlet />
-    </AuthProvider>
+    </LocaleProvider></AuthProvider>
   )
 }
 
@@ -317,8 +339,30 @@ export const routes = [
       { path: 'forgot', element: <Forgot /> },
       { path: 'privacy', element: <SiteLayout><Privacy /></SiteLayout> },
       { path: 'terms', element: <SiteLayout><Terms /></SiteLayout> },
+      { path: 'zh', element: <SiteLayout><Home /></SiteLayout> },
+      {
+        path: 'zh/solutions',
+        lazy: async () => {
+          const { default: SolutionsPage } = await import('./pages/Solutions.jsx')
+          return { element: <SiteLayout><SolutionsPage /></SiteLayout> }
+        },
+      },
+      {
+        path: 'zh/tech',
+        lazy: async () => {
+          const { default: TechPage } = await import('./pages/Tech.jsx')
+          return { element: <SiteLayout><TechPage /></SiteLayout> }
+        },
+      },
+      { path: 'zh/faq', element: <SiteLayout><Faq /></SiteLayout> },
+      { path: 'zh/blog', element: <SiteLayout><Blog /></SiteLayout> },
+      { path: 'zh/blog/:slug', element: <SiteLayout><BlogPost /></SiteLayout>, getStaticPaths: () => getAllSlugs().map(s => 'zh/blog/' + s) },
+      { path: 'zh/privacy', element: <SiteLayout><Privacy /></SiteLayout> },
+      { path: 'zh/terms', element: <SiteLayout><Terms /></SiteLayout> },
+      { path: 'zh/404', element: <SiteLayout><NotFound /></SiteLayout> },
       // unknown paths (incl. removed /pricing) → 404 page
       { path: '404', element: <SiteLayout><NotFound /></SiteLayout> },
+      { path: 'zh/*', element: <SiteLayout><NotFound /></SiteLayout> },
       { path: '*', element: <SiteLayout><NotFound /></SiteLayout> },
     ],
   },

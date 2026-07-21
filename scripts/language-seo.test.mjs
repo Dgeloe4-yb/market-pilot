@@ -1,81 +1,74 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const root = fileURLToPath(new URL('..', import.meta.url))
+const slugs = ['ai-market-research-guide', 'ai-research-tools-compared', 'synthetic-personas-guide', 'social-listening-guide', 'ai-hallucination-research']
+const publicPaths = ['/', '/solutions', '/tech', '/faq', '/blog', ...slugs.map(slug => `/blog/${slug}`), '/privacy', '/terms', '/404']
+const indexedPaths = publicPaths.filter(path => path !== '/404')
 const failures = []
-const hanCharacter = /\p{Script=Han}/u
-const languageSchemaTypes = new Set(['WebSite', 'WebPage', 'Blog', 'BlogPosting', 'Article'])
 
-function collectHtmlFiles(dir, files = []) {
-  for (const entry of readdirSync(dir)) {
-    const full = join(dir, entry)
-    if (statSync(full).isDirectory()) collectHtmlFiles(full, files)
-    else if (entry.endsWith('.html')) files.push(full)
-  }
-  return files
+function htmlFile(path) {
+  if (path === '/') return join(root, 'dist', 'index.html')
+  return join(root, 'dist', `${path.slice(1)}.html`)
 }
 
-function visitSchema(value, visitor) {
-  if (Array.isArray(value)) {
-    value.forEach(item => visitSchema(item, visitor))
-    return
-  }
-  if (!value || typeof value !== 'object') return
-
-  visitor(value)
-  Object.values(value).forEach(item => visitSchema(item, visitor))
+function tags(html, rel, attr = 'href') {
+  return [...html.matchAll(new RegExp(`<link\\b(?=[^>]*\\brel=["']${rel}["'])(?=[^>]*\\b${attr}=["']([^"']+)["'])[^>]*>`, 'gi'))].map(match => match[1])
 }
 
-for (const file of collectHtmlFiles(join(root, 'dist'))) {
-  const name = relative(root, file)
-  const html = readFileSync(file, 'utf8')
-  const htmlTag = html.match(/<html\b[^>]*>/i)?.[0] || ''
-  const languages = [...htmlTag.matchAll(/\slang\s*=\s*["']([^"']+)["']/gi)].map(match => match[1])
-  const locales = [...html.matchAll(/<meta\b(?=[^>]*\bproperty\s*=\s*["']og:locale["'])(?=[^>]*\bcontent\s*=\s*["']([^"']+)["'])[^>]*>/gi)].map(match => match[1])
-  const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ''
-  const descriptions = [...html.matchAll(/<meta\b(?=[^>]*\bname\s*=\s*["']description["'])(?=[^>]*\bcontent\s*=\s*["']([^"']*)["'])[^>]*>/gi)].map(match => match[1])
-  const schemaLanguages = [...html.matchAll(/["']inLanguage["']\s*:\s*["']([^"']+)["']/gi)].map(match => match[1])
-  const jsonLdScripts = [...html.matchAll(/<script\b(?=[^>]*\btype\s*=\s*["']application\/ld\+json["'])[^>]*>([\s\S]*?)<\/script>/gi)]
-
-  if (languages.length !== 1 || languages[0] !== 'en') {
-    failures.push(`${name}: expected one lang=en, found ${JSON.stringify(languages)}`)
+for (const englishPath of publicPaths) {
+  for (const locale of ['en', 'zh-CN']) {
+    const path = locale === 'zh-CN' ? (englishPath === '/' ? '/zh' : `/zh${englishPath}`) : englishPath
+    let html
+    try { html = readFileSync(htmlFile(path), 'utf8') } catch { failures.push(`${path}: static HTML missing`); continue }
+    const expectedCanonical = `https://marketpilot.worldon.ai${path === '/' ? '/' : path}`
+    const englishUrl = `https://marketpilot.worldon.ai${englishPath === '/' ? '/' : englishPath}`
+    const chineseUrl = `https://marketpilot.worldon.ai${englishPath === '/' ? '/zh' : `/zh${englishPath}`}`
+    const lang = html.match(/<html\b[^>]*\blang=["']([^"']+)["']/i)?.[1]
+    const canonical = tags(html, 'canonical')
+    const alternateTags = [...html.matchAll(/<link\b(?=[^>]*\brel=["']alternate["'])(?=[^>]*\bhreflang=["']([^"']+)["'])(?=[^>]*\bhref=["']([^"']+)["'])[^>]*>/gi)]
+    const alternates = Object.fromEntries(alternateTags.map(match => [match[1], match[2]]))
+    const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ''
+    const description = html.match(/<meta\b(?=[^>]*\bname=["']description["'])(?=[^>]*\bcontent=["']([^"']*)["'])[^>]*>/i)?.[1] || ''
+    if (lang !== locale) failures.push(`${path}: expected lang=${locale}, got ${lang}`)
+    if (canonical.length !== 1 || canonical[0] !== expectedCanonical) failures.push(`${path}: wrong canonical ${JSON.stringify(canonical)}`)
+    if (alternates.en !== englishUrl || alternates['zh-CN'] !== chineseUrl || alternates['x-default'] !== englishUrl) failures.push(`${path}: incomplete hreflang set ${JSON.stringify(alternates)}`)
+    if (locale === 'zh-CN' && !/[\u3400-\u9fff]/u.test(`${title} ${description}`)) failures.push(`${path}: Chinese title/description missing`)
+    if (locale === 'en' && /[\u3400-\u9fff]/u.test(`${title} ${description}`)) failures.push(`${path}: English metadata contains Chinese text`)
+    const ogLocale = html.match(/<meta\b(?=[^>]*\bproperty=["']og:locale["'])(?=[^>]*\bcontent=["']([^"']+)["'])[^>]*>/i)?.[1]
+    if (ogLocale !== (locale === 'zh-CN' ? 'zh_CN' : 'en_US')) failures.push(`${path}: wrong og:locale ${ogLocale}`)
   }
-  if (locales.length !== 1 || locales[0] !== 'en_US') {
-    failures.push(`${name}: expected one og:locale=en_US, found ${JSON.stringify(locales)}`)
-  }
-  if (hanCharacter.test(title)) failures.push(`${name}: title contains Chinese characters`)
-  if (descriptions.some(description => hanCharacter.test(description))) {
-    failures.push(`${name}: description contains Chinese characters`)
-  }
-  if (schemaLanguages.some(language => language !== 'en')) {
-    failures.push(`${name}: non-English inLanguage found ${JSON.stringify(schemaLanguages)}`)
-  }
-  for (const script of jsonLdScripts) {
-    try {
-      visitSchema(JSON.parse(script[1]), node => {
-        const types = Array.isArray(node['@type']) ? node['@type'] : [node['@type']]
-        if (types.some(type => languageSchemaTypes.has(type)) && node.inLanguage !== 'en') {
-          failures.push(`${name}: ${types.join('/')} schema is missing inLanguage=en`)
-        }
-      })
-    } catch {
-      failures.push(`${name}: invalid JSON-LD`)
-    }
-  }
-  if (/<link\b[^>]*\bhreflang\s*=/i.test(html)) {
-    failures.push(`${name}: unexpected hreflang without localized URLs`)
-  }
-}
-
-const template = readFileSync(join(root, 'index.html'), 'utf8')
-if (!/<html\s+lang=["']en["']>/i.test(template)) {
-  failures.push('index.html: English fallback lang is missing')
-}
-if (/<meta\b[^>]*\bproperty\s*=\s*["']og:locale["']/i.test(template)) {
-  failures.push('index.html: og:locale must be route-owned')
 }
 
 assert.equal(failures.length, 0, failures.join('\n'))
-console.log('English language SEO assertions passed')
+
+const sitemap = readFileSync(join(root, 'public', 'sitemap.xml'), 'utf8')
+assert.match(sitemap, /xmlns:xhtml="http:\/\/www\.w3\.org\/1999\/xhtml"/)
+for (const englishPath of indexedPaths) {
+  const englishUrl = `https://marketpilot.worldon.ai${englishPath}`
+  const chineseUrl = `https://marketpilot.worldon.ai${englishPath === '/' ? '/zh' : `/zh${englishPath}`}`
+  assert.match(sitemap, new RegExp(`<loc>${englishUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</loc>`))
+  assert.match(sitemap, new RegExp(`<loc>${chineseUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</loc>`))
+  assert.ok(sitemap.includes(`hreflang="en" href="${englishUrl}"`))
+  assert.ok(sitemap.includes(`hreflang="zh-CN" href="${chineseUrl}"`))
+}
+
+for (const [path, language, prefix] of [['public/blog/rss.xml', 'en', '/blog/'], ['public/zh/blog/rss.xml', 'zh-CN', '/zh/blog/']]) {
+  const rss = readFileSync(join(root, ...path.split('/')), 'utf8')
+  assert.match(rss, new RegExp(`<language>${language}</language>`))
+  assert.equal((rss.match(/<item>/g) || []).length, 5)
+  for (const slug of slugs) assert.ok(rss.includes(`https://marketpilot.worldon.ai${prefix}${slug}`))
+}
+
+const localizedBodyChecks = [
+  ['/zh', ['对话即洞察', '产品内部', '技术原理']],
+  ['/zh/solutions', ['先问真实的人', 'Market Pilot 能回答什么', '开始你的研究']],
+  ['/zh/tech', ['每位受访者，都从真实声音开始', '证据不足', '证据回溯']],
+]
+for (const [path, phrases] of localizedBodyChecks) {
+  const html = readFileSync(htmlFile(path), 'utf8')
+  for (const phrase of phrases) assert.ok(html.includes(phrase), `${path}: missing localized body phrase ${phrase}`)
+}
+console.log('Bilingual language and SEO assertions passed for 26 static pages')

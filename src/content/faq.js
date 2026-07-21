@@ -72,3 +72,10 @@ export const FAQS = [
     a: 'Visit the homepage, type a research question into the input box, and press Research. You will need to create a free account to view full research results. For enterprise inquiries, contact us at contact@renlab.ai.',
   },
 ]
+
+export { FAQS_ZH } from './faq.zh.js'
+import { FAQS_ZH } from './faq.zh.js'
+
+export function getFaqs(locale = 'en') {
+  return locale === 'zh-CN' ? FAQS_ZH : FAQS
+}
