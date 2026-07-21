@@ -366,3 +366,12 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - `collector/mask.py` 的 `mask_agent()` 与 `deident_label()` 已接受 locale。中文画像展示脱敏后的中文阶段、关注点、画像字段、源证据和“从业者”；昵称、联系方式和金额仍先走现有掩码。
 - 新增 `collector/test_research_display_locale.py`，已先观察 4 项预期失败，再验证 4/4 通过；`python test_mask.py` 保持 26/26 通过。
 - 下一步给回答、维度归纳、报告和受访者标题 prompt 增加同结构中英文模板。
+
+### 13.11 已完成：研究生成 prompt 按 locale 分流
+
+- `collector/answer.py` 已为英文与中文运行选择同结构 prompt；中文回答要求自然中文表态和扎根源文的中文证据，JSON 键、模型参数和态度枚举保持不变。
+- `collector/induce.py` 已支持中文子主题、未覆盖提示和确定性 fallback 维度；英文路径维持原有标签。
+- `collector/aggregate.py` 已支持中文摘要、结构化报告、诚实边界和失败兜底；中文报告值经过脱敏后不再被英文 guardrail 替换。
+- `collector/persona_titles.py` 已支持中文角色标题与中文 LLM 归一模板；信息不足时使用确定性中文抽象角色，不编造身份。
+- 新增 `collector/test_research_prompt_locale.py`，6 项测试先红后绿；现有 `test_answer.py` 10/10、`test_induce.py` 15/15、`test_persona_titles.py` 和 `test_aggregate_provider_error` 均通过。
+- 下一步把冻结 locale 从 `/api/run` 贯穿 `gov3_run` 的画像、过程、回答、维度和报告组装。
