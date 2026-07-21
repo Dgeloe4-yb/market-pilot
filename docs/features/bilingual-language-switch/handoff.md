@@ -116,6 +116,19 @@ Deployment performed: No
 - 尚未实现报告翻译器、结构不变量校验、缓存或历史报告语言适配。
 - 尚未推送、创建 MR、部署。
 
+### 6.4 中文内容来源映射（迁移前建立）
+
+以下映射只授权提取真实文案、内容数据和必要语言键；不得合并、checkout 覆盖或复制旧代码结构。`market-pilot-chinese-final` 是同仓库历史标签，`D:\market pilot chinese` 是只读旧中文工作目录。
+
+| 当前英文页面/组件 | 旧中文来源 | 新中文内容位置 |
+| --- | --- | --- |
+| Home、NavBar、Footer、ContactFloat、UserMenu | `market-pilot-chinese-final:src/App.jsx`、`src/pages/Home.jsx`、`src/components/{NavBar,Footer,ContactFloat,UserMenu}.jsx` | `src/i18n/copy.js` |
+| Solutions 与子组件 | `market-pilot-chinese-final:src/pages/Solutions.jsx`、`src/solutions/{data,HeroGallery,IndustryGrid,ScenarioCatalog}.jsx` | `src/i18n/copy.js`、`src/solutions/data.js` 的 locale 数据 |
+| Tech 与展示组件 | `market-pilot-chinese-final:src/pages/Tech.jsx`、相关 `src/components/*` | `src/i18n/copy.js` |
+| Login、Register、Forgot、Account、Settings | `market-pilot-chinese-final:src/pages/{Login,Register,Forgot,Account,Settings}.jsx`、`src/components/{AuthShell,CodeInput}.jsx` | `src/i18n/copy.js` |
+| Research、ReportView、Result、Persona | `market-pilot-chinese-final:src/pages/{Research,ReportView}.jsx`、`src/workbench/{Result,PersonaCluster}.jsx`、`collector/{answer,aggregate,mask}.py` | `src/i18n/copy.js` 与 `report-localization-v1` 白名单字段 |
+| Blog、FAQ、Privacy、Terms、404、SEO | 旧中文来源不完整或不存在；不得伪造已迁移来源 | `src/content/blog/zh.js`、`src/content/faq.zh.js`、`src/content/legal.zh.js`、SEO locale 元数据，均需人工审校 |
+
 ## 7. 已核实的仓库事实
 
 ### 7.1 页面与 SEO
