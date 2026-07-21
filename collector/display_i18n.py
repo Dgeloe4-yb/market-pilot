@@ -33,6 +33,7 @@ ZH_VALUE_MAP = {
     "default_keep": "一般相关性",
     "general relevance": "一般相关性",
     "noise": "噪声",
+    "zero_info": "零信息",
 }
 
 
@@ -102,6 +103,7 @@ VALUE_MAP = {
     "转弯半径": "Turning radius",
     "default_keep": "general relevance",
     "noise": "noise",
+    "zero_info": "zero information",
 }
 
 

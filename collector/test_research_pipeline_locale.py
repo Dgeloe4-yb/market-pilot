@@ -87,7 +87,7 @@ class ResearchPipelineLocaleTests(unittest.TestCase):
                 ("真实车主讨论FSD，联系微信13800138000",),
             )
             con.execute(
-                "INSERT INTO gov_comments VALUES (2, '@@@', 0, NULL, 'dropped', 'noise')"
+                "INSERT INTO gov_comments VALUES (2, '@@@', 0, NULL, 'dropped', 'zero_info')"
             )
             con.commit()
             con.close()
@@ -101,6 +101,7 @@ class ResearchPipelineLocaleTests(unittest.TestCase):
             self.assertNotIn("13800138000", detail["corpus"][0]["text"])
             self.assertIn("智驾", detail["corpus"][0]["rule"])
             self.assertEqual(detail["denoise"]["rules"][0], "空内容占位")
+            self.assertEqual(detail["denoise"]["examples"][0]["reason"], "零信息")
             self.assertIn("实际路况", detail["matched"][0]["grounding"])
         finally:
             os.unlink(handle.name)
