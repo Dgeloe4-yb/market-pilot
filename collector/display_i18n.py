@@ -18,6 +18,27 @@ FIELD_LABELS = {
 }
 
 
+ZH_VALUE_MAP = {
+    "Author": "作者",
+    "Commenter": "评论者",
+    "Regular user": "普通用户",
+    "Creator": "创作者",
+    "Owner": "已购",
+    "Shortlisting": "准买纠结",
+    "Wait-and-see": "观望",
+    "Interested": "种草",
+    "Researching": "关注/了解中",
+    "Practitioner": "从业者",
+    "Respondent": "受访者",
+    "default_keep": "一般相关性",
+    "general relevance": "一般相关性",
+    "noise": "噪声",
+}
+
+
+CONFIDENCE_MAP_ZH = {"high": "高", "mid": "中", "low": "低"}
+
+
 VALUE_MAP = {
     "作者": "Author",
     "评论者": "Commenter",
@@ -166,6 +187,45 @@ def has_cjk(text):
     return bool(re.search(r"[\u3400-\u9fff]", str(text or "")))
 
 
+def normalize_locale(locale):
+    return "zh-CN" if locale == "zh-CN" else "en"
+
+
+def field_label(key, locale="en"):
+    if normalize_locale(locale) == "zh-CN":
+        return str(key or "")
+    return FIELD_LABELS.get(key, translate_value(key))
+
+
+def display_value(value, locale="en"):
+    if normalize_locale(locale) == "en":
+        return translate_value(value)
+    if isinstance(value, list):
+        return [display_value(item, locale) for item in value]
+    if value is None:
+        return value
+    text = str(value).strip()
+    if not text or text == "NA":
+        return text
+    return ZH_VALUE_MAP.get(text, text)
+
+
+def display_values(values, locale="en"):
+    out = []
+    for value in values or []:
+        displayed = display_value(value, locale)
+        if displayed and displayed != "NA" and displayed not in out:
+            out.append(displayed)
+    return out
+
+
+def confidence_label(value, locale="en"):
+    text = str(value or "").strip()
+    if normalize_locale(locale) == "zh-CN":
+        return CONFIDENCE_MAP_ZH.get(text, text)
+    return text
+
+
 def user_facing_english(text, fallback="Evidence reviewed."):
     """Return English-only display text for user-facing surfaces.
 
@@ -208,11 +268,13 @@ def translate_values(values):
     return out
 
 
-def evidence_label(text):
-    return "Evidence reviewed" if text else ""
+def evidence_label(text, locale="en"):
+    if not text:
+        return ""
+    return "证据已复核" if normalize_locale(locale) == "zh-CN" else "Evidence reviewed"
 
 
-def source_basis_from_stance(stance):
+def source_basis_from_stance(stance, locale="en"):
     phrases = []
     if not isinstance(stance, dict):
         return ""
@@ -220,7 +282,7 @@ def source_basis_from_stance(stance):
         cell = stance.get(key)
         if not isinstance(cell, dict):
             continue
-        value = translate_value(cell.get("值"))
+        value = display_value(cell.get("值"), locale)
         values = value if isinstance(value, list) else ([value] if value else [])
         for item in values:
             if item and item != "NA" and item not in phrases:
@@ -228,7 +290,9 @@ def source_basis_from_stance(stance):
         if len(phrases) >= 4:
             break
     if not phrases:
-        return "Relevant evidence is available."
+        return "已有相关证据。" if normalize_locale(locale) == "zh-CN" else "Relevant evidence is available."
+    if normalize_locale(locale) == "zh-CN":
+        return "相关信号：" + "；".join(phrases[:4]) + "。"
     return "Relevant signals: " + "; ".join(phrases[:4]) + "."
 
 

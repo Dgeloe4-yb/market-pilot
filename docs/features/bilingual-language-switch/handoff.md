@@ -359,3 +359,10 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 已将 `D:\market pilot chinese\collector\data\tesla\tesla.db` 只读复制到 local 被忽略的 `collector/data/tesla/tesla.db`；复制后目标 SHA-256 与源一致，源文件哈希未改变。
 - 恢复后的研究库包含 `notes`、`users`、`gov_comments`、`gov_profiles` 和 `gov_agents`；269/269 条 kept comment 检测到中文。数据库未进入 Git status，也不得在后续提交中 stage。
 - 下一步按 TDD 实现 locale-aware 确定性展示投影，再贯穿模型 prompt 与单一研究管线。
+
+### 13.10 已完成：研究展示值 locale 投影
+
+- `collector/display_i18n.py` 已增加 locale 归一、字段名、单值/列表值和置信度投影；`en` 保持现有英文映射，`zh-CN` 优先保留数据库实际中文值并把固定内部状态映射为中文。
+- `collector/mask.py` 的 `mask_agent()` 与 `deident_label()` 已接受 locale。中文画像展示脱敏后的中文阶段、关注点、画像字段、源证据和“从业者”；昵称、联系方式和金额仍先走现有掩码。
+- 新增 `collector/test_research_display_locale.py`，已先观察 4 项预期失败，再验证 4/4 通过；`python test_mask.py` 保持 26/26 通过。
+- 下一步给回答、维度归纳、报告和受访者标题 prompt 增加同结构中英文模板。
