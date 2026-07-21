@@ -1,0 +1,247 @@
+# Market Pilot 中英文一键切换功能 Handoff
+
+## 1. 用途
+
+本文件供新的 Codex 会话接手“全站中英文一键切换”功能。开始任何工作前，先阅读：
+
+1. `docs/superpowers/specs/2026-07-21-bilingual-language-switch-design.md`
+2. 本文件
+3. 仓库根目录 `AGENTS.md`
+
+本文件记录当前基线、分支、已完成与未完成、风险和下一步。长期需求与验收标准以 Spec 为准；本文件不替代 Spec。
+
+## 2. 用户目标
+
+在当前已上线的 Market Pilot 完整版本上增加中英文一键切换：
+
+- 首次访问按显式公开 URL、账户边界、匿名手动 Cookie、浏览器语言、可信 IP 国家和英文兜底判断。
+- 用户可在所有主要页面手动切换并长期记住。
+- 覆盖 Home、公开营销页、Blog、FAQ、法律页、认证、账户、设置、研究、报告和邮件。
+- 报告另一语言按需翻译并缓存，不重新研究，不改变结论、数字、证据或局限。
+
+用户明确要求抛开 Market Pilot 3.0 Spec 中与中英文切换无关的内容。
+
+## 3. 正确代码基线
+
+- 权威远端：公司 GitLab `origin`
+- 权威分支：GitLab `main`
+- 已实时核对的提交：`179f6ac8acaedc297f4646b3a512ecbd9c8d088e`
+- 本地远端跟踪引用：`origin/main`，核对时与 GitLab 远端完全一致
+- 功能分支：`codex/bilingual-language-switch`
+- 隔离工作树：`D:\market pilot\bilingual.local`
+
+不要使用以下错误基线：
+
+- `D:\market pilot` 当前检出的 `market-pilot-eng@2dc2a64031c`：已与 GitLab main 分叉，且当前目录有大量未提交/未跟踪内容。
+- 本地 `main@b3e4f55217a4`：停留在 2026-06-29，已滞后。
+- GitHub 工作树或 GitHub 远端：用户明确说明其提交可能滞后，不作为本功能依据。
+- `D:\market pilot chinese`：只是较早中文基线，不包含当前 Blog/FAQ/SSG 等完整上线能力。
+
+早期中文标签和英文迁移历史只能作为中文文案来源，不能整体覆盖 GitLab main。
+
+## 4. 当前分支状态
+
+创建隔离工作树时的状态：
+
+```text
+Path: D:\market pilot\bilingual.local
+Branch: codex/bilingual-language-switch
+Upstream: none
+HEAD: 179f6ac8acaedc297f4646b3a512ecbd9c8d088e
+```
+
+本功能文档应在该工作树中提交。不要切换或清理父工作树 `D:\market pilot`，不要触碰其现有未提交内容。
+
+该功能分支故意不跟踪 `origin/main`。未来即使获得推送授权，也禁止直接执行无参数 `git push`；首次推送必须显式使用功能分支名并建立 `origin/codex/bilingual-language-switch` tracking，不能以 GitLab main 为推送目标。
+
+固定基线是上述 `179f6ac...`。如果新会话发现 GitLab main 已前进，立即停止并向用户报告差异；不得自行 fetch 后 merge、rebase 或把固定基线替换为最新 main。
+
+## 5. 已确认的产品决定
+
+1. 用户当前执行的手动语言选择立即生效；自动判断只在没有明确偏好时使用。
+2. 已登录账户已有偏好时，账户胜过共享浏览器里登录前遗留的匿名 Cookie；账户偏好为空时才采纳匿名手动 Cookie。
+3. 浏览器语言与 IP 冲突时听浏览器语言。
+4. 未登录只把手动选择写入 Cookie；自动结果不长期保存。登录后手动选择写入账户并支持跨设备。
+5. `中文 / EN` 开关在普通导航、移动菜单、认证页、研究页和报告页均可用。
+6. 所有当前用户页面均覆盖，包括 Blog、FAQ、5 篇文章、Privacy、Terms 和 404。
+7. 邮件跟随当前语言。
+8. 研究问题可用中文或英文输入，原文保留；报告语言跟随运行开始时的界面语言。
+9. 已完成报告切换语言不重新研究。
+10. 另一报告语言首次需要时生成并缓存。
+11. 新报告保留脱敏后实际捕获的原始引文，译文与原文关系明确；旧报告不伪造未保存的原文。
+12. 翻译失败时展示原报告与重试，不展示半成品。
+13. 采用一套页面结构加两套语言内容，不维护两个网站。
+
+## 6. 进度
+
+### 6.1 已完成
+
+- 使用 `grilling` 逐项确认了语言判断、持久化、切换位置、报告、邮件、输入语言和失败处理。
+- 找到早期中文版本和英文迁移提交链，可作为现有中文文案来源。
+- 确认 Blog/FAQ 并非缺失：它们存在于 GitLab main 和线上产品。
+- 直接查询 GitLab，确认远端 `main` 为 `179f6ac8acae`。
+- 确认本地 `origin/main` 与 GitLab 远端完全一致。
+- 从该提交建立隔离工作树与 `codex/bilingual-language-switch` 分支。
+- 完成 GitLab main 源码盘点：路由、SSG、SEO、Blog、FAQ、认证、邮件、报告存储和报告渲染入口。
+- 在隔离工作树执行 `npm.cmd ci`，安装成功。
+- 在未修改产品代码的基线上执行 `npm.cmd test`，完整通过。
+- 基线 SSG 成功生成 13 个静态页面。
+- 已编写长期设计 Spec 和本功能 Handoff。
+- 已完成三轮独立只读审阅：产品规则、技术可实现性和新会话交接可读性。
+- 已根据审阅冻结共享浏览器账户边界、首绘 resolver、公开 URL、26 个静态路由、中文 404、报告完成时语言切换、版本化报告本地化 DTO、混合历史报告、single-flight 缓存状态机、翻译敏感字段边界与邮件流程。
+
+### 6.2 当前验证证据
+
+```text
+npm.cmd ci: PASS
+npm.cmd test: PASS
+SSG build through npm test pretest: PASS
+Static pages rendered: 13
+Blog posts rendered: 5
+FAQ test: PASS, 18 questions and answers
+GitLab baseline: origin/main@179f6ac8acae
+Product/business code changed: No
+Deployment performed: No
+```
+
+依赖安装同时报告 3 个既有漏洞：1 个 moderate、2 个 high。未运行 `npm audit fix`，因为自动升级不属于本功能范围。
+
+### 6.3 未完成
+
+- 用户尚未审阅并书面批准最终 Spec。
+- 尚未为实施编写 `superpowers:writing-plans` 计划。
+- 尚未修改任何产品代码、数据库、测试或部署配置。
+- 尚未完成 Blog/FAQ/法律内容的中文人工审校。
+- 尚未选择并验证生产环境可信国家代码来源。
+- 尚未实现报告翻译器、结构不变量校验、缓存或历史报告语言适配。
+- 尚未推送、创建 MR、部署。
+
+## 7. 已核实的仓库事实
+
+### 7.1 页面与 SEO
+
+- `src/App.jsx` 定义 Home、Solutions、Tech、FAQ、Blog、BlogPost、Account、Settings、Research、ReportView、Login、Register、Forgot、Privacy、Terms 和 NotFound。
+- `src/main.jsx` 使用 `vite-react-ssg`。
+- `src/content/blog/index.js` 定义 5 篇文章。
+- `src/content/faq.js` 定义 18 组 FAQ。
+- `scripts/language-seo.test.mjs` 当前要求全部静态 HTML 为英文并禁止 `hreflang`，实施时必须扩展为双语断言。
+- 当前英文公开 URL 必须保留，中文公开 URL 设计为 `/zh` 前缀。
+
+### 7.2 认证与偏好
+
+- 登录 Cookie 是 `mp_session`，HttpOnly；不得复用。
+- `app_users` 当前没有 `preferred_locale`。
+- `/api/auth/me` 当前只返回 email、验证状态和创建时间。
+- `AuthContext` 当前只管理 user/loading/login/logout/refresh。
+- 邮件模板当前只有英文。
+
+### 7.3 报告
+
+- 报告持久化表是 `user_reports`，主体字段为 `report_json`。
+- 当前无 source locale、翻译状态、翻译缓存或 translator version。
+- `/api/reports/{report_id}` 已按当前用户校验报告所有权。
+- 报告渲染主要位于 `src/workbench/Result.jsx`。
+- 实时研究与历史回放分别位于 `src/pages/Research.jsx` 与 `src/pages/ReportView.jsx`。
+- 当前历史数据库可能包含中文、英文或混合报告，禁止把所有旧记录统一回填成英文。
+- 当前持久化的是完整运行快照；用户可见文本不仅在 `report`，还分布于 `summary`、`dimensions`、`voices`、`all_voices`、`persona_cards`、`process`、`honesty` 和 `aspects_uncovered`。
+- 当前展示链会把部分中文源文替换为英文 fallback，旧报告不能据此恢复未保存原文。
+- 当前后台 job 先标记 `done` 再保存报告，且未返回 `save_report()` 的 ID；实施时必须改为先持久化成功再发布带 Report ID 的完成状态。
+
+### 7.4 IP
+
+- `collector/api/ratelimit.py` 已有 `client_ip()`，优先读取 `X-Forwarded-For`、再读取 `X-Real-IP`。
+- 这只证明当前代码可获得请求 IP，不等于已具备可信 GeoIP 国家判断。
+- 当前 `X-Forwarded-For` 链可能保留客户端输入，不能直接用于语言 GeoIP。
+- 实施时必须由受控边缘层丢弃客户端同名头，并覆盖写入内部 `X-MP-Country`；不能直接相信客户端传入值。
+
+## 8. 风险与技术门
+
+### 8.1 基线风险
+
+父工作树有大量未提交和未跟踪内容。不得在父工作树切分支、reset、clean、批量 stage 或覆盖文件。所有工作只在 `D:\market pilot\bilingual.local` 进行。
+
+### 8.2 内容风险
+
+早期中文版本不包含当前完整 Blog、FAQ、Privacy、Terms、404 和 SEO。上述内容需要人工审校中文，不得直接发布 LLM 草译。
+
+### 8.3 报告风险
+
+当前报告内部字段、显示值和源引文的语言不完全统一。翻译必须先通过版本化 `report-localization-v1` 适配器构造已脱敏白名单 DTO，绝不能把完整 `report_json` 或完整 `process` 发送给翻译器；保存前验证底层数值、实际存在的 ID/URL、数组长度、NA 和局限不变。
+
+当前 `mask_agent()` 返回结构中仍可能带 IP。新报告只能在脱敏后、英文 fallback 前捕获源文，并在翻译调用前断言排除 IP、原始昵称、邮箱、Cookie、token 和所有非白名单字段。
+
+### 8.4 SSG 风险
+
+首次自动判断与静态英文 HTML 共存，容易出现英文闪烁、错误 canonical 或 hydration 不一致。无前缀入口必须在 React 挂载前调用同源 locale resolver，让它统一读取 session/账户、匿名 Cookie、Accept-Language 与可信国家信号；resolver 必须 `private, no-store` 并有短超时和英文兜底。
+
+### 8.5 部署风险
+
+IP 国家判断依赖真实代理/CDN/Nginx 链路。本地或临时故障可跳过 IP，但本功能生产发布前必须验证 `X-MP-Country` 的可信来源和覆盖规则；无法提供时不得假装完成该验收，也不得退而信任可伪造请求头。
+
+### 8.6 依赖风险
+
+基线 `npm.cmd ci` 报告 3 个既有漏洞。不要在本功能中运行 `npm audit fix --force` 或进行无关依赖升级；应另开安全任务处理。
+
+## 9. 新会话的下一步
+
+### 9.1 如果用户尚未批准 Spec
+
+1. 阅读 Spec 与本 Handoff。
+2. 运行只读状态检查：
+
+```powershell
+git -C "D:\market pilot\bilingual.local" status --short --branch
+git -C "D:\market pilot\bilingual.local" log -1 --oneline
+```
+
+3. 向用户提供 Spec 文件链接，请用户审阅。
+4. 根据用户反馈只修改 Spec 与本 Handoff。
+5. 不写实施计划，不改业务代码。
+
+如果状态检查发现分支不是 `codex/bilingual-language-switch`、HEAD 基线关系异常或出现非文档改动，必须停止并报告；不得通过 reset、clean、checkout 或覆盖文件自行“修复”。
+
+### 9.2 用户批准 Spec 后
+
+1. 先把 Spec 状态和本 Handoff 进度更新为“Spec 已批准”并提交文档状态更新。
+2. 加载 `superpowers:writing-plans`。
+3. 根据 Spec 生成逐文件、逐测试、可执行的实施计划。
+4. 计划必须包含：locale resolver 与账户/匿名 Cookie 边界、公开双语路由与 SEO、中文 404、Blog/FAQ/法律内容、认证与两条真实邮件流程、Research UI、先持久化再完成 job、`report-localization-v1`、敏感字段排除、混合历史报告、single-flight/重试/stale pending/translator version、结构不变量测试、真实浏览器与生产代理验证。
+5. 让用户审阅实施计划后再开始代码。
+
+### 9.3 实施时的顺序
+
+优先使用测试驱动、小提交：
+
+1. Locale 解析与持久化。
+2. 全站切换控件与短文案。
+3. 双语公开内容、SSG 与 SEO。
+4. 认证、邮件和私有页面。
+5. 报告源语言、翻译缓存与校验。
+6. 全量回归和生产语言判断验证。
+
+每个有意义的阶段单独提交，只 stage 本阶段有意修改的文件，禁止 `git add -A`。
+
+## 10. 禁止事项
+
+- 不以 GitHub、`market-pilot-eng` 或旧本地 `main` 为基线。
+- 不覆盖或清理父工作树。
+- 不把早期中文分支整体 merge 到当前功能分支。
+- 不在 Spec 批准前修改产品代码。
+- 不用浏览器自动翻译代替产品本地化。
+- 不让中英文报告分别重新研究。
+- 不修改报告数字、证据、样本、排序或局限。
+- 不提交数据库、真实爬取数据、日志、密钥、`dist/` 或 `node_modules/`。
+- 不部署、不推送、不创建 MR，除非用户明确授权。
+- 不直接执行无参数 `git push`，不把功能分支推向 GitLab main。
+- 发现 GitLab main 已前进时不自行 merge 或 rebase，先请求用户确认基线处理方式。
+
+## 11. 文档关系
+
+- 长期设计、范围和验收：`docs/superpowers/specs/2026-07-21-bilingual-language-switch-design.md`
+- 当前进度、风险与下一步：本文件
+- 项目长期规则：根目录 `AGENTS.md`
+- Market Pilot 3.0 总体设计只作为背景；本功能不得自动吸收其中其他范围。
+
+## 12. 当前交接结论
+
+功能仍处于“设计文档待审阅”状态。正确 GitLab main 基线、隔离工作树和产品决策已经明确，基线测试已通过；产品代码尚未开始。下一位执行者必须先完成文档审阅门，再写实施计划。
