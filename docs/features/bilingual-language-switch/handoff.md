@@ -472,3 +472,12 @@ node scripts/language-seo.test.mjs: PASS (26 static pages)
 - 已移除两个状态干净、路径位于 `.claude/worktrees/` 且 HEAD 已被 GitLab `main` 包含的旧 worktree：`fervent-banzai-a86f18` 与 `solutions-page`；随后执行 `git worktree prune`，清理已不存在的临时 worktree 登记。对应提交和分支仍可从 Git 恢复。
 - 继续保留五个有明确用途或不具备自动删除授权的工作目录：父工作树、`bilingual.local` 发布源、`market pilot chinese` 历史中文来源、GitHub 公开发布 worktree、GitLab 旧热修 worktree。后四者状态均干净；外部命名 worktree 按完成分支规则不自动删除。
 - `bilingual.local` 仍含被 Git 忽略的本地 API key、测试数据库与运行产物；父工作树仍含用户未提交内容。若未来要真正收敛为单一物理目录，必须先逐项迁移并核验这些非 Git 数据，再由用户确认具体删除目标，不能把本次安全归类等同于已经删除全部重复目录。
+
+### 13.23 已完成：生产 DeepSeek key 刷新与 402 修复
+
+- 用户上线实测发现研究请求返回 DeepSeek HTTP 402。只读追踪确认 `collector/ds_key.py` 在生产优先读取 systemd `EnvironmentFile=/home/intern/marketpilot/.env` 中的 `DEEPSEEK_KEY`；生产 `collector/deepseek_key.txt` 实际为空，运行进程持有的 key 与旧 `.env` 一致、与用户确认可用的本地 key 不一致。
+- 修复前使用生产运行配置发送不输出响应正文的最小 DeepSeek 请求，稳定复现 HTTP 402；本地候选 key 通过单行、非空、无占位符检查，并在服务器临时候选目录直接验证为 HTTP 200 后才进入替换。
+- 旧 `.env` 已备份为 `/home/intern/marketpilot-backups/pre-key-refresh-20260722T104415/marketpilot.env`，目录与文件权限限制为仅 `intern` 可访问。替换过程只原子更新唯一的 `DEEPSEEK_KEY`，其他环境配置行保持不变；正式 `.env` 权限仍为 `600`。
+- `marketpilot-api.service` 与 `marketpilot.service` 已重启并保持 active；运行中 FastAPI 进程持有的 key 与候选一致，`GET /api/health` 返回 200。使用运行进程实际 key 再次发送同一最小 DeepSeek 请求返回 HTTP 200，线上 `/api/health`、`/` 与 `/zh` 均返回 200。
+- 服务器临时候选 key 文件和候选目录已在成功验证后删除；正式 key 只保留在生产 `.env` 与本地被 Git 忽略的源文件中，未输出、未提交、未同步 GitHub。
+- 可复用部署结论：代码部署按设计保留生产 `.env`，因此不会自动采用开发机的密钥轮换。以后发布前必须把“生产运行进程当前 secret 是否需要显式轮换”作为独立门禁；如需轮换，应先候选验证、服务器内备份、原子替换、重启并用运行进程实际配置做最小供应商请求。
