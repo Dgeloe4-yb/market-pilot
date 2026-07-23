@@ -163,46 +163,29 @@ check("新密码可登录", r.status_code, 200)
 r = client.post("/api/auth/login", json={"email": "u@test.com", "password": "pw12345678"})
 check("旧密码失效 401", r.status_code, 401)
 
-import gov3_run, gate
-# 打桩：route 直接放行 + run 立即返回假报告（不调 LLM）
-gate.route = lambda q: {"kind": "pass", "message": ""}
-gov3_run.run_with_progress = lambda q, progress=None, output_locale="en": {"执行摘要": "假报告", "query": q}
-
-# 未登录调 run → 401
+# legacy /run 只创建持久 planning draft，不再启动旧 gate/gov3 daemon job。
 fresh = TestClient(app_mod.app)
 r = fresh.get("/api/run?q=特斯拉反响")
 check("未登录调 run 401", r.status_code, 401)
 
-# 登录后调 run
 client.post("/api/auth/login", json={"email": "u@test.com", "password": "newpass1234"})
+reports_before = len(client.get("/api/reports").json()["reports"])
 r = client.get("/api/run?q=特斯拉反响")
-check("登录后 run 返回 job_id", "job_id" in r.json(), True)
-jid = r.json()["job_id"]
-
-# 轮询 job 到 done
-import time
-for _ in range(50):
-    jr = client.get(f"/api/job?id={jid}").json()
-    if jr["status"] == "done":
-        break
-    time.sleep(0.05)
-check("job 完成", jr["status"], "done")
-
-# 报告已落库且属于该用户
-r = client.get("/api/reports")
-check("历史报告列表非空", len(r.json()["reports"]) >= 1, True)
-rid = r.json()["reports"][0]["id"]
-r = client.get(f"/api/reports/{rid}")
-check("报告详情含内容", r.json()["report"]["执行摘要"], "假报告")
-
-# 第二个用户不能读第一个用户的 job（IDOR 防护）
-client2 = TestClient(app_mod.app)
-ratelimit.reset()
-client2.post("/api/auth/register", json={"email": "u2@test.com", "password": "pw12345678"})
-client2.post("/api/auth/verify-code", json={"email": "u2@test.com", "code": _codes["u2@test.com"]})
-client2.post("/api/auth/login", json={"email": "u2@test.com", "password": "pw12345678"})
-r = client2.get(f"/api/job?id={jid}")
-check("第二用户读他人 job 404", r.status_code, 404)
+check("登录后 run 要求研究计划", r.json().get("kind"), "plan_required")
+check("run 返回持久 draft_id", bool(r.json().get("draft_id")), True)
+check("run 不再返回内存 job_id", "job_id" in r.json(), False)
+from research.repository import StudyRepository
+_draft_id = r.json().get("draft_id")
+_draft = (
+    StudyRepository(db.DB_PATH).get_draft_for_user(
+        db.get_user_by_email("u@test.com")["id"], _draft_id
+    )
+    if _draft_id
+    else None
+)
+check("legacy run 草稿为 planning", _draft["status"] if _draft else None, "planning")
+check("legacy run 保留原 query", _draft["query"] if _draft else None, "特斯拉反响")
+check("legacy run 不自动生成报告", len(client.get("/api/reports").json()["reports"]), reports_before)
 
 # ---- 限流（ratelimit）----
 from api import ratelimit, auth as auth_mod

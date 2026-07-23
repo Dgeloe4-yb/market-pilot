@@ -1,0 +1,788 @@
+# -*- coding: utf-8 -*-
+"""Independent worker lifecycle tests. Run with: python test_research_worker.py"""
+
+import gc
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import threading
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from research.errors import ProviderError
+from research.pipeline import StepResult
+from research.repository import StudyRepository
+from research.schema import apply_research_migrations
+from research.worker import ResearchWorker, main as worker_main, parse_worker_args
+
+
+NOW = "2026-07-22T12:00:00Z"
+PLAN = {
+    "question": "worker fixture",
+    "sources": ["fixture"],
+    "config_version": "realtime-pipeline-v1-candidate-1",
+}
+
+
+def later(value, seconds):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return (parsed + timedelta(seconds=seconds)).astimezone(timezone.utc).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+class FrozenClock:
+    def __init__(self, value):
+        self.value = value
+
+    def now(self):
+        return self.value
+
+
+class ObservingRepository(StudyRepository):
+    def __init__(self, db_path, heartbeat_succeeds=True):
+        super().__init__(db_path)
+        self.heartbeat_succeeds = heartbeat_succeeds
+        self.heartbeat_called = threading.Event()
+
+    def heartbeat(self, run_id, worker_id, now, lease_seconds):
+        if self.heartbeat_succeeds:
+            result = super().heartbeat(run_id, worker_id, now, lease_seconds)
+        else:
+            result = False
+        self.heartbeat_called.set()
+        return result
+
+
+class CancellingOnCompleteRepository(StudyRepository):
+    """Inject a real cancel request at the handler/commit boundary."""
+
+    def complete_step(self, run_id, step_name, checkpoint, next_status, now):
+        StudyRepository(self.db_path).request_cancel(1, run_id, now)
+        return super().complete_step(run_id, step_name, checkpoint, next_status, now)
+
+
+class CancelBeforeGateRepository(StudyRepository):
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.hook_called = threading.Event()
+
+    def authorize_step_start(self, run_id, step_name, worker_id, now):
+        StudyRepository(self.db_path).request_cancel(1, run_id, now)
+        self.hook_called.set()
+        return super().authorize_step_start(run_id, step_name, worker_id, now)
+
+
+class CancelBeforeStepReadRepository(StudyRepository):
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.hook_called = threading.Event()
+
+    def next_incomplete_step(self, run_id, worker_id, now):
+        StudyRepository(self.db_path).request_cancel(1, run_id, now)
+        self.hook_called.set()
+        return super().next_incomplete_step(run_id, worker_id, now)
+
+
+class CancelAfterGateRepository(StudyRepository):
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.hook_called = threading.Event()
+
+    def authorize_step_start(self, run_id, step_name, worker_id, now):
+        authorized = super().authorize_step_start(run_id, step_name, worker_id, now)
+        StudyRepository(self.db_path).request_cancel(1, run_id, now)
+        self.hook_called.set()
+        return authorized
+
+
+class CancelBeforeRetryRepository(StudyRepository):
+    def mark_step_retry(self, run_id, step_name, checkpoint, available_at, error_code, now):
+        StudyRepository(self.db_path).request_cancel(1, run_id, now)
+        return super().mark_step_retry(
+            run_id, step_name, checkpoint, available_at, error_code, now
+        )
+
+
+class CancelBeforeFailedRepository(StudyRepository):
+    def mark_step_failed(self, run_id, step_name, checkpoint, error_code, now):
+        StudyRepository(self.db_path).request_cancel(1, run_id, now)
+        return super().mark_step_failed(run_id, step_name, checkpoint, error_code, now)
+
+
+class RunForeverCancelRepository(CancelBeforeGateRepository):
+    def __init__(self, db_path, stop_event):
+        super().__init__(db_path)
+        self.stop_event = stop_event
+
+    def mark_cancelled(self, run_id, worker_id, now):
+        result = super().mark_cancelled(run_id, worker_id, now)
+        self.stop_event.set()
+        return result
+
+
+class AdvancingClock:
+    def __init__(self, value, advance_seconds=5):
+        self.value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        self.advance_seconds = advance_seconds
+        self.lock = threading.Lock()
+
+    def now(self):
+        with self.lock:
+            value = self.value
+            self.value += timedelta(seconds=self.advance_seconds)
+            return value
+
+
+class ControllableClaimLock:
+    """Expose two heartbeat critical sections without timing-based sleeps."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._state_lock = threading.Lock()
+        self._thread_state = threading.local()
+        self._heartbeat_index = 0
+        self._active_heartbeat = None
+        self.heartbeat_acquired = [threading.Event(), threading.Event()]
+        self.heartbeat_release = [threading.Event(), threading.Event()]
+        self.contender_attempted = [threading.Event(), threading.Event()]
+
+    def __enter__(self):
+        is_heartbeat = threading.current_thread().name.startswith("research-heartbeat-")
+        if is_heartbeat:
+            self._lock.acquire()
+            with self._state_lock:
+                index = self._heartbeat_index
+                self._heartbeat_index += 1
+                self._active_heartbeat = index
+            self._thread_state.heartbeat_index = index
+            if index < len(self.heartbeat_acquired):
+                self.heartbeat_acquired[index].set()
+                if not self.heartbeat_release[index].wait(timeout=5):
+                    raise AssertionError("heartbeat claim lock was not released")
+            return self
+
+        with self._state_lock:
+            active_heartbeat = self._active_heartbeat
+        if active_heartbeat is not None and active_heartbeat < len(self.contender_attempted):
+            self.contender_attempted[active_heartbeat].set()
+        self._thread_state.heartbeat_index = None
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, _exc_type, _exc_value, _traceback):
+        heartbeat_index = getattr(self._thread_state, "heartbeat_index", None)
+        if heartbeat_index is not None:
+            with self._state_lock:
+                if self._active_heartbeat == heartbeat_index:
+                    self._active_heartbeat = None
+        self._lock.release()
+
+
+def config(heartbeat_seconds=15, poll_seconds=2):
+    return SimpleNamespace(
+        worker=SimpleNamespace(
+            lease_seconds=10,
+            heartbeat_seconds=heartbeat_seconds,
+            poll_seconds=poll_seconds,
+        )
+    )
+
+
+def create_database(path):
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute(
+            "CREATE TABLE app_users("
+            "id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,"
+            "password_hash TEXT NOT NULL,is_verified INTEGER NOT NULL DEFAULT 0,"
+            "created_at TEXT NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO app_users(id,email,password_hash,is_verified,created_at) "
+            "VALUES(1,'worker@example.invalid','fixture',1,?)",
+            (NOW,),
+        )
+        con.commit()
+        apply_research_migrations(con)
+    finally:
+        con.close()
+
+
+def allocate_database(temp_root):
+    descriptor, path = tempfile.mkstemp(
+        prefix="mp-research-worker-", suffix=".db", dir=temp_root
+    )
+    os.close(descriptor)
+    create_database(path)
+    return path
+
+
+def create_run(repo, key, now=NOW):
+    draft = repo.create_draft(1, f"query {key}", now)
+    con = sqlite3.connect(repo.db_path)
+    try:
+        con.execute(
+            "UPDATE study_drafts SET status='plan_ready',plan_json=? WHERE id=?",
+            (
+                json.dumps(
+                    PLAN,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                draft["id"],
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return repo.confirm_draft(1, draft["id"], PLAN, key, "fixture", now)
+
+
+def fetch_one(path, sql, parameters=()):
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    try:
+        row = con.execute(sql, parameters).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        con.close()
+
+
+def run_tests():
+    results = []
+
+    def check(name, actual, expected):
+        passed = actual == expected
+        results.append(passed)
+        print(f"{'PASS' if passed else 'FAIL'}  {name}")
+        if not passed:
+            print(f"      expected: {expected!r}")
+            print(f"      actual:   {actual!r}")
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    temp_root = os.path.join(repo_root, ".local")
+    os.makedirs(temp_root, exist_ok=True)
+    db_paths = []
+    try:
+        empty_path = allocate_database(temp_root)
+        db_paths.append(empty_path)
+        idle_worker = ResearchWorker(
+            StudyRepository(empty_path), config(), {}, "idle-worker", FrozenClock(NOW)
+        )
+        check("empty queue is idle", idle_worker.run_once(), "idle")
+
+        basic_path = allocate_database(temp_root)
+        db_paths.append(basic_path)
+        basic_repo = StudyRepository(basic_path)
+        basic_run = create_run(basic_repo, "basic-worker")
+        calls = []
+
+        def collect(context):
+            calls.append(context.run["current_step"])
+            return StepResult({"cursor": "c1"}, "screening")
+
+        basic_worker = ResearchWorker(
+            basic_repo, config(), {"collecting": collect},
+            "basic-worker", FrozenClock(NOW)
+        )
+        check("one step completes", basic_worker.run_once(), "completed")
+        check("handler runs once", calls, ["collecting"])
+        check(
+            "checkpoint saved",
+            basic_repo.get_step(basic_run["id"], "collecting")["checkpoint"],
+            {"cursor": "c1"},
+        )
+
+        race_path = allocate_database(temp_root)
+        db_paths.append(race_path)
+        race_repo = StudyRepository(race_path)
+        create_run(race_repo, "worker-race")
+        race_calls = []
+        race_lock = threading.Lock()
+        race_handler_started = threading.Event()
+        race_handler_release = threading.Event()
+
+        def racing_handler(_context):
+            with race_lock:
+                race_calls.append("collecting")
+            race_handler_started.set()
+            if not race_handler_release.wait(timeout=5):
+                raise AssertionError("race handler was not released")
+            return StepResult({}, "screening")
+
+        race_workers = [
+            ResearchWorker(
+                StudyRepository(race_path), config(), {"collecting": racing_handler},
+                f"race-{index}", FrozenClock(NOW)
+            )
+            for index in range(2)
+        ]
+        race_results = []
+        race_errors = []
+
+        def run_first_racer():
+            try:
+                race_results.append(race_workers[0].run_once())
+            except Exception as exc:
+                race_errors.append(type(exc).__name__)
+
+        race_thread = threading.Thread(target=run_first_racer)
+        race_thread.start()
+        check("first worker enters handler", race_handler_started.wait(timeout=5), True)
+        race_results.append(race_workers[1].run_once())
+        race_handler_release.set()
+        race_thread.join(timeout=5)
+        check("worker race threads finish", race_thread.is_alive(), False)
+        check("worker race has no errors", race_errors, [])
+        check("only one worker invokes handler", race_calls, ["collecting"])
+        check("worker race returns one completion", sorted(race_results), ["completed", "idle"])
+
+        resume_path = allocate_database(temp_root)
+        db_paths.append(resume_path)
+        resume_first = StudyRepository(resume_path)
+        resume_run = create_run(resume_first, "completed-resume")
+        resume_first.claim_next("first-process", NOW, 2)
+        resume_first.complete_step(
+            resume_run["id"], "collecting", {"cursor": "done"},
+            "screening", later(NOW, 1)
+        )
+        resumed_calls = []
+
+        def screen(_context):
+            resumed_calls.append("screening")
+            return StepResult({"screened": True}, "building_panel")
+
+        resumed_worker = ResearchWorker(
+            StudyRepository(resume_path), config(), {"screening": screen},
+            "second-process", FrozenClock(later(NOW, 2))
+        )
+        check("restart after completed checkpoint", resumed_worker.run_once(), "completed")
+        check("completed handler is skipped", resumed_calls, ["screening"])
+
+        retry_path = allocate_database(temp_root)
+        db_paths.append(retry_path)
+        retry_first = StudyRepository(retry_path)
+        retry_run = create_run(retry_first, "checkpoint-retry")
+        retry_first.claim_next("retry-first", NOW, 2)
+        retry_first.mark_step_retry(
+            retry_run["id"], "collecting", {"cursor": "saved"},
+            later(NOW, 2), "timeout", later(NOW, 1)
+        )
+        seen_checkpoint = []
+
+        def resumed_collect(context):
+            seen_checkpoint.append(context.run["step"]["checkpoint"])
+            return StepResult({"cursor": "finished"}, "screening")
+
+        retry_worker = ResearchWorker(
+            StudyRepository(retry_path), config(), {"collecting": resumed_collect},
+            "retry-second", FrozenClock(later(NOW, 2))
+        )
+        check("due checkpoint resumes", retry_worker.run_once(), "completed")
+        check("handler receives durable checkpoint", seen_checkpoint, [{"cursor": "saved"}])
+        completed_retry_step = retry_first.get_step(retry_run["id"], "collecting")
+        check("successful retry clears wait time", completed_retry_step["available_at"], None)
+        check("successful retry clears old error", completed_retry_step["error_code"], None)
+        check("successful retry records second attempt", completed_retry_step["attempt_count"], 2)
+        check("successful retry clears run error", fetch_one(
+            retry_path, "SELECT error_code FROM study_runs WHERE id=?", (retry_run["id"],)
+        )["error_code"], None)
+
+        cancel_path = allocate_database(temp_root)
+        db_paths.append(cancel_path)
+        cancel_repo = StudyRepository(cancel_path)
+        cancel_run = create_run(cancel_repo, "cancel-before-handler")
+        cancel_repo.request_cancel(1, cancel_run["id"], later(NOW, 1))
+        cancel_calls = []
+        cancel_worker = ResearchWorker(
+            cancel_repo, config(), {"collecting": lambda _context: cancel_calls.append("called")},
+            "cancel-worker", FrozenClock(later(NOW, 2))
+        )
+        check("queued cancellation is finalized", cancel_worker.run_once(), "cancelled")
+        check("cancel starts no handler", cancel_calls, [])
+
+        during_path = allocate_database(temp_root)
+        db_paths.append(during_path)
+        during_repo = StudyRepository(during_path)
+        during_run = create_run(during_repo, "cancel-during-handler")
+        cancel_requester = StudyRepository(during_path)
+
+        def cancel_during(context):
+            cancel_requester.request_cancel(1, context.run["id"], later(NOW, 1))
+            return StepResult({"must_not_commit": True}, "screening")
+
+        during_worker = ResearchWorker(
+            during_repo, config(), {"collecting": cancel_during},
+            "during-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancellation after atomic handler wins", during_worker.run_once(), "cancelled")
+        check("cancelled result is not completed", during_repo.get_step(
+            during_run["id"], "collecting"
+        )["status"], "cancelled")
+
+        boundary_path = allocate_database(temp_root)
+        db_paths.append(boundary_path)
+        boundary_repo = CancellingOnCompleteRepository(boundary_path)
+        boundary_run = create_run(boundary_repo, "cancel-at-commit")
+        boundary_worker = ResearchWorker(
+            boundary_repo, config(),
+            {"collecting": lambda _context: StepResult({"done": True}, "screening")},
+            "boundary-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel at commit boundary wins", boundary_worker.run_once(), "cancelled")
+        check("boundary cancel stores no completion", boundary_repo.get_step(
+            boundary_run["id"], "collecting"
+        )["status"], "cancelled")
+
+        before_gate_path = allocate_database(temp_root)
+        db_paths.append(before_gate_path)
+        before_gate_repo = CancelBeforeGateRepository(before_gate_path)
+        before_gate_run = create_run(before_gate_repo, "cancel-before-gate-worker")
+        before_gate_calls = []
+        before_gate_worker = ResearchWorker(
+            before_gate_repo, config(),
+            {"collecting": lambda _context: before_gate_calls.append("called")},
+            "before-gate-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel before dispatch gate wins", before_gate_worker.run_once(), "cancelled")
+        check("cancel before gate invokes hook", before_gate_repo.hook_called.is_set(), True)
+        check("cancel before gate starts no handler", before_gate_calls, [])
+        check("cancel before gate is terminal", fetch_one(
+            before_gate_path, "SELECT status FROM study_runs WHERE id=?",
+            (before_gate_run["id"],)
+        )["status"], "cancelled")
+
+        before_read_path = allocate_database(temp_root)
+        db_paths.append(before_read_path)
+        before_read_repo = CancelBeforeStepReadRepository(before_read_path)
+        before_read_run = create_run(before_read_repo, "cancel-before-step-read")
+        before_read_calls = []
+        before_read_worker = ResearchWorker(
+            before_read_repo, config(),
+            {"collecting": lambda _context: before_read_calls.append("called")},
+            "before-read-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel before step read closes safely", before_read_worker.run_once(), "cancelled")
+        check("cancel before step read invokes hook", before_read_repo.hook_called.is_set(), True)
+        check("cancel before step read starts no handler", before_read_calls, [])
+        check("cancel before step read is terminal", fetch_one(
+            before_read_path, "SELECT status FROM study_runs WHERE id=?",
+            (before_read_run["id"],)
+        )["status"], "cancelled")
+
+        after_gate_path = allocate_database(temp_root)
+        db_paths.append(after_gate_path)
+        after_gate_repo = CancelAfterGateRepository(after_gate_path)
+        after_gate_run = create_run(after_gate_repo, "cancel-after-gate-worker")
+        after_gate_calls = []
+
+        def after_gate_handler(_context):
+            after_gate_calls.append("called")
+            return StepResult({"finished": True}, "screening")
+
+        after_gate_worker = ResearchWorker(
+            after_gate_repo, config(), {"collecting": after_gate_handler},
+            "after-gate-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel after dispatch gate closes safely", after_gate_worker.run_once(), "cancelled")
+        check("cancel after gate invokes hook", after_gate_repo.hook_called.is_set(), True)
+        check("cancel after gate allows in-flight handler", after_gate_calls, ["called"])
+        check("cancel after gate does not advance", fetch_one(
+            after_gate_path, "SELECT status,current_step FROM study_runs WHERE id=?",
+            (after_gate_run["id"],)
+        ), {"status": "cancelled", "current_step": "cancelled"})
+        check(
+            "cancel after gate keeps finished checkpoint",
+            after_gate_repo.get_step(after_gate_run["id"], "collecting")["checkpoint"],
+            {"finished": True},
+        )
+
+        temporary_path = allocate_database(temp_root)
+        db_paths.append(temporary_path)
+        temporary_repo = StudyRepository(temporary_path)
+        temporary_run = create_run(temporary_repo, "temporary-error")
+
+        def temporary_failure(_context):
+            raise ProviderError("timeout", True, "timeout")
+
+        temporary_worker = ResearchWorker(
+            temporary_repo, config(poll_seconds=3), {"collecting": temporary_failure},
+            "temporary-worker", FrozenClock(NOW)
+        )
+        check("temporary error waits for retry", temporary_worker.run_once(), "retry_wait")
+        temporary_step = temporary_repo.get_step(temporary_run["id"], "collecting")
+        check("retry time uses configured interval", temporary_step["available_at"], later(NOW, 3).replace("Z", ".000000Z"))
+        check("retry stores safe code only", temporary_step["error_code"], "timeout")
+
+        retry_cancel_path = allocate_database(temp_root)
+        db_paths.append(retry_cancel_path)
+        retry_cancel_repo = CancelBeforeRetryRepository(retry_cancel_path)
+        retry_cancel_run = create_run(retry_cancel_repo, "cancel-before-retry-commit")
+        retry_cancel_worker = ResearchWorker(
+            retry_cancel_repo, config(), {"collecting": temporary_failure},
+            "retry-cancel-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel before retry commit wins", retry_cancel_worker.run_once(), "cancelled")
+        check("cancel before retry is terminal", fetch_one(
+            retry_cancel_path, "SELECT status FROM study_runs WHERE id=?",
+            (retry_cancel_run["id"],)
+        )["status"], "cancelled")
+
+        permanent_path = allocate_database(temp_root)
+        db_paths.append(permanent_path)
+        permanent_repo = StudyRepository(permanent_path)
+        permanent_run = create_run(permanent_repo, "permanent-error")
+
+        def permanent_failure(_context):
+            raise ProviderError("authentication_failed", False, "authentication_failed")
+
+        permanent_worker = ResearchWorker(
+            permanent_repo, config(), {"collecting": permanent_failure},
+            "permanent-worker", FrozenClock(NOW)
+        )
+        check("permanent error fails run", permanent_worker.run_once(), "failed")
+        check("failed run stores structured code", fetch_one(
+            permanent_path, "SELECT status,error_code FROM study_runs WHERE id=?",
+            (permanent_run["id"],)
+        ), {"status": "failed", "error_code": "authentication_failed"})
+
+        failed_cancel_path = allocate_database(temp_root)
+        db_paths.append(failed_cancel_path)
+        failed_cancel_repo = CancelBeforeFailedRepository(failed_cancel_path)
+        failed_cancel_run = create_run(failed_cancel_repo, "cancel-before-failed-commit")
+        failed_cancel_worker = ResearchWorker(
+            failed_cancel_repo, config(), {"collecting": permanent_failure},
+            "failed-cancel-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel before failed commit wins", failed_cancel_worker.run_once(), "cancelled")
+        check("cancel before failed is terminal", fetch_one(
+            failed_cancel_path, "SELECT status FROM study_runs WHERE id=?",
+            (failed_cancel_run["id"],)
+        )["status"], "cancelled")
+
+        missing_cancel_path = allocate_database(temp_root)
+        db_paths.append(missing_cancel_path)
+        missing_cancel_repo = CancelBeforeFailedRepository(missing_cancel_path)
+        missing_cancel_run = create_run(missing_cancel_repo, "cancel-before-missing-handler")
+        missing_cancel_worker = ResearchWorker(
+            missing_cancel_repo, config(), {},
+            "missing-cancel-worker", FrozenClock(later(NOW, 1))
+        )
+        check("cancel before missing-handler failure wins", missing_cancel_worker.run_once(), "cancelled")
+        check("missing-handler cancellation is terminal", fetch_one(
+            missing_cancel_path, "SELECT status FROM study_runs WHERE id=?",
+            (missing_cancel_run["id"],)
+        )["status"], "cancelled")
+
+        loop_path = allocate_database(temp_root)
+        db_paths.append(loop_path)
+        loop_stop = threading.Event()
+        loop_repo = RunForeverCancelRepository(loop_path, loop_stop)
+        create_run(loop_repo, "run-forever-cancel")
+        loop_errors = []
+        loop_worker = ResearchWorker(
+            loop_repo, config(poll_seconds=0.05),
+            {"collecting": lambda _context: StepResult({}, "screening")},
+            "loop-worker", FrozenClock(later(NOW, 1))
+        )
+
+        def run_loop():
+            try:
+                loop_worker.run_forever(loop_stop)
+            except Exception as exc:
+                loop_errors.append(type(exc).__name__)
+
+        loop_thread = threading.Thread(target=run_loop)
+        loop_thread.start()
+        loop_thread.join(timeout=0.5)
+        loop_finished_without_rescue = not loop_thread.is_alive()
+        loop_stop.set()
+        loop_thread.join(timeout=2)
+        check("run_forever cancellation returns", loop_finished_without_rescue, True)
+        check("run_forever cancellation does not crash", loop_errors, [])
+
+        advancing_path = allocate_database(temp_root)
+        db_paths.append(advancing_path)
+        advancing_repo = StudyRepository(advancing_path)
+        advancing_run = create_run(advancing_repo, "single-clock-retry")
+        advancing_worker = ResearchWorker(
+            advancing_repo, config(poll_seconds=2), {"collecting": temporary_failure},
+            "advancing-worker", AdvancingClock(NOW, advance_seconds=2)
+        )
+        check("advancing clock retry waits", advancing_worker.run_once(), "retry_wait")
+        advancing_step = advancing_repo.get_step(advancing_run["id"], "collecting")
+        check(
+            "retry availability is after persisted now",
+            advancing_step["available_at"] > advancing_step["updated_at"],
+            True,
+        )
+
+        heartbeat_path = allocate_database(temp_root)
+        db_paths.append(heartbeat_path)
+        heartbeat_repo = ObservingRepository(heartbeat_path)
+        create_run(heartbeat_repo, "heartbeat-success")
+
+        def long_handler(_context):
+            if not heartbeat_repo.heartbeat_called.wait(timeout=2):
+                raise AssertionError("heartbeat did not run")
+            return StepResult({}, "screening")
+
+        heartbeat_worker = ResearchWorker(
+            heartbeat_repo, config(heartbeat_seconds=0.01), {"collecting": long_handler},
+            "heartbeat-worker", FrozenClock(later(NOW, 1))
+        )
+        check("long handler completes with heartbeat", heartbeat_worker.run_once(), "completed")
+        check("heartbeat executed", heartbeat_repo.heartbeat_called.is_set(), True)
+        check("heartbeat thread joined", any(
+            thread.is_alive() and thread.name.startswith("research-heartbeat-heartbeat-worker")
+            for thread in threading.enumerate()
+        ), False)
+
+        rotation_path = allocate_database(temp_root)
+        db_paths.append(rotation_path)
+        rotation_repo = StudyRepository(rotation_path)
+        rotation_run = create_run(rotation_repo, "heartbeat-token-rotation")
+        rotation_lock = ControllableClaimLock()
+        rotation_repo._claim_lock = rotation_lock
+        reservation_finished = threading.Event()
+        finalization_finished = threading.Event()
+        rotation_results = []
+        rotation_errors = []
+
+        def provider_during_heartbeat(context):
+            if not rotation_lock.heartbeat_acquired[0].wait(timeout=2):
+                raise AssertionError("first heartbeat did not enter claim lock")
+            reservation = context.repo.reserve_provider_attempt(
+                context.run["id"], "heartbeat-race-call", "collecting",
+                "fixture", "fetch", "heartbeat-race-hash", 1, later(NOW, 3)
+            )
+            reservation_finished.set()
+            if not rotation_lock.heartbeat_acquired[1].wait(timeout=2):
+                raise AssertionError("second heartbeat did not enter claim lock")
+            context.repo.record_provider_attempt(
+                context.run["id"], "heartbeat-race-call", "collecting",
+                "fixture", "fetch", "heartbeat-race-hash", 1, "completed",
+                later(NOW, 3), later(NOW, 5), now=later(NOW, 5), request_units=1
+            )
+            finalization_finished.set()
+            return StepResult({"provider_call_id": reservation["id"]}, "screening")
+
+        rotation_worker = ResearchWorker(
+            rotation_repo,
+            config(heartbeat_seconds=0.01),
+            {"collecting": provider_during_heartbeat},
+            "heartbeat-race-worker",
+            AdvancingClock(NOW, advance_seconds=1),
+        )
+
+        def run_rotation_worker():
+            try:
+                rotation_results.append(rotation_worker.run_once())
+            except Exception as exc:
+                rotation_errors.append(type(exc).__name__)
+
+        rotation_thread = threading.Thread(target=run_rotation_worker)
+        rotation_thread.start()
+        first_heartbeat_locked = rotation_lock.heartbeat_acquired[0].wait(timeout=2)
+        check("heartbeat protects token rotation before reserve", first_heartbeat_locked, True)
+        if first_heartbeat_locked:
+            first_contender_waiting = rotation_lock.contender_attempted[0].wait(timeout=2)
+            check("provider reserve reaches claim lock", first_contender_waiting, True)
+            check("provider reserve blocks during heartbeat rotation", reservation_finished.is_set(), False)
+        rotation_lock.heartbeat_release[0].set()
+        check("provider reserve succeeds after heartbeat rotation", reservation_finished.wait(timeout=2), True)
+
+        second_heartbeat_locked = rotation_lock.heartbeat_acquired[1].wait(timeout=2)
+        check("heartbeat protects token rotation before finalize", second_heartbeat_locked, True)
+        if second_heartbeat_locked:
+            second_contender_waiting = rotation_lock.contender_attempted[1].wait(timeout=2)
+            check("provider finalize reaches claim lock", second_contender_waiting, True)
+            check("provider finalize blocks during heartbeat rotation", finalization_finished.is_set(), False)
+        rotation_lock.heartbeat_release[1].set()
+        rotation_thread.join(timeout=5)
+        check("heartbeat/provider race thread finishes", rotation_thread.is_alive(), False)
+        check("heartbeat/provider race has no errors", rotation_errors, [])
+        check("heartbeat/provider race completes step", rotation_results, ["completed"])
+        check("provider finalize succeeds after heartbeat rotation", finalization_finished.is_set(), True)
+        check("heartbeat/provider race records one logical call", rotation_repo.count_provider_calls(
+            rotation_run["id"]
+        ), 1)
+        rotation_usage = fetch_one(
+            rotation_path,
+            "SELECT COUNT(*) AS count,MIN(final_status) AS final_status,"
+            "SUM(request_units) AS request_units FROM usage_ledger WHERE study_run_id=?",
+            (rotation_run["id"],),
+        )
+        check("heartbeat/provider race records one finalized attempt", rotation_usage, {
+            "count": 1, "final_status": "completed", "request_units": 1,
+        })
+
+        lost_path = allocate_database(temp_root)
+        db_paths.append(lost_path)
+        lost_repo = ObservingRepository(lost_path, heartbeat_succeeds=False)
+        lost_run = create_run(lost_repo, "heartbeat-lost")
+
+        def lost_handler(_context):
+            if not lost_repo.heartbeat_called.wait(timeout=2):
+                raise AssertionError("lost heartbeat did not run")
+            return StepResult({"must_not_commit": True}, "screening")
+
+        lost_worker = ResearchWorker(
+            lost_repo, config(heartbeat_seconds=0.01), {"collecting": lost_handler},
+            "lost-worker", FrozenClock(later(NOW, 1))
+        )
+        check("lost heartbeat reports failure", lost_worker.run_once(), "failed")
+        check("lost heartbeat commits no result", lost_repo.get_step(
+            lost_run["id"], "collecting"
+        ), None)
+        check("lost heartbeat leaves run recoverable", fetch_one(
+            lost_path, "SELECT status,current_step FROM study_runs WHERE id=?",
+            (lost_run["id"],)
+        ), {"status": "collecting", "current_step": "collecting"})
+        check("lost heartbeat thread joined", any(
+            thread.is_alive() and thread.name.startswith("research-heartbeat-lost-worker")
+            for thread in threading.enumerate()
+        ), False)
+
+        check("CLI once flag parses", parse_worker_args(["--once"]).once, True)
+        check("CLI defaults to loop", parse_worker_args([]).once, False)
+
+        cli_path = allocate_database(temp_root)
+        db_paths.append(cli_path)
+        cli_repo = StudyRepository(cli_path)
+        cli_run = create_run(cli_repo, "cli-fail-closed")
+        prior_app_db = os.environ.get("APP_DB")
+        os.environ["APP_DB"] = cli_path
+        try:
+            cli_exit = worker_main(["--once"])
+        finally:
+            if prior_app_db is None:
+                os.environ.pop("APP_DB", None)
+            else:
+                os.environ["APP_DB"] = prior_app_db
+        check("CLI without registry exits nonzero", cli_exit != 0, True)
+        check("CLI without registry leaves queue untouched", fetch_one(
+            cli_path,
+            "SELECT status,current_step,lease_owner FROM study_runs WHERE id=?",
+            (cli_run["id"],),
+        ), {"status": "queued", "current_step": None, "lease_owner": None})
+    finally:
+        gc.collect()
+        for db_path in db_paths:
+            for suffix in ("", "-wal", "-shm"):
+                target = db_path + suffix
+                if os.path.exists(target):
+                    os.remove(target)
+
+    gc.collect()
+    print(f"\n{sum(results)}/{len(results)} passed")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_tests())

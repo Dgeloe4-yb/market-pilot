@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """auth 接口的请求体模型（含校验）。"""
 from typing import Literal
-from pydantic import BaseModel, EmailStr, constr
+from pydantic import BaseModel, ConfigDict, EmailStr, constr
 
 class RegisterIn(BaseModel):
     email: EmailStr
@@ -33,3 +33,10 @@ class ChangePasswordIn(BaseModel):
 
 class LocaleIn(BaseModel):
     locale: Literal['en', 'zh-CN']
+
+
+class ConfirmStudyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: constr(min_length=16, max_length=128)
+    execution_mode: Literal["fixture", "integration", "production"] = "production"

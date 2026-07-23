@@ -2,7 +2,6 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
 
 db_file = tempfile.NamedTemporaryFile(suffix='.db', delete=False)
 db_file.close()
@@ -22,22 +21,21 @@ class ReportPersistenceTests(unittest.TestCase):
         self.assertEqual(row['source_locale'], 'zh-CN')
         self.assertEqual(row['id'], report_id)
 
-    def test_completed_job_is_published_only_after_report_is_saved(self):
-        job_id = 'report-ok'
-        product.JOBS[job_id] = {'status': 'running', 'user_id': self.user_id, 'query': 'question', 'source_locale': 'zh-CN'}
-        product.finish_job(job_id, self.user_id, 'question', {'report': {}}, 'zh-CN')
-        job = product.JOBS[job_id]
-        self.assertEqual(job['status'], 'done')
-        self.assertIsInstance(job['report_id'], int)
-        self.assertEqual(job['source_locale'], 'zh-CN')
+    def test_saved_reports_are_listed_newest_first_for_the_owner(self):
+        first_id = db.save_report(
+            self.user_id, 'first', json.dumps({'report': {'order': 1}}),
+            'en', security.now_iso())
+        second_id = db.save_report(
+            self.user_id, 'second', json.dumps({'report': {'order': 2}}),
+            'zh-CN', security.now_iso())
+        rows = db.list_reports(self.user_id)
+        self.assertEqual([row['id'] for row in rows[:2]], [second_id, first_id])
+        self.assertEqual(db.get_report(second_id, self.user_id)['source_locale'], 'zh-CN')
+        self.assertIsNone(db.get_report(second_id, self.user_id + 999))
 
-    def test_save_failure_publishes_error_not_done(self):
-        job_id = 'report-fail'
-        product.JOBS[job_id] = {'status': 'running', 'user_id': self.user_id, 'query': 'question', 'source_locale': 'en'}
-        with patch.object(product.db, 'save_report', side_effect=OSError('disk unavailable')):
-            product.finish_job(job_id, self.user_id, 'question', {'report': {}}, 'en')
-        self.assertEqual(product.JOBS[job_id]['status'], 'error')
-        self.assertNotIn('report_id', product.JOBS[job_id])
+    def test_product_no_longer_exposes_in_memory_research_jobs(self):
+        self.assertFalse(hasattr(product, 'JOBS'))
+        self.assertFalse(hasattr(product, 'finish_job'))
 
 
 if __name__ == '__main__':

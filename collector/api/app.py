@@ -3,7 +3,7 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from api import db, auth, locale
+from api import db, auth, locale, studies
 
 db.init_db()
 app = FastAPI(title="Market Pilot API")
@@ -19,6 +19,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(locale.router)
+app.include_router(studies.router)
 
 from api import product
 app.include_router(product.router)

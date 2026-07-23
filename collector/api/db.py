@@ -2,6 +2,9 @@
 """app.db：账号 / token / session / 历史报告 的数据层。独立库，不碰 tesla.db。"""
 import os
 import sqlite3
+import time
+
+from research.schema import apply_research_migrations
 
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # collector/
 DB_PATH = os.environ.get("APP_DB", os.path.join(_BASE, "data", "app.db"))
@@ -62,28 +65,59 @@ def connect():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=5000")
+    con.execute("PRAGMA foreign_keys=ON")
     return con
+
+
+def _apply_auth_schema(con):
+    for statement in _SCHEMA.split(";"):
+        if statement.strip():
+            con.execute(statement)
+
+
+def _enable_wal(con):
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).casefold() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
 
 def init_db():
     con = connect()
-    con.executescript(_SCHEMA)
-    cols = [r[1] for r in con.execute("PRAGMA table_info(email_tokens)")]
-    if "attempts" not in cols:
-        con.execute("ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
-    if "locale" not in cols:
-        con.execute("ALTER TABLE email_tokens ADD COLUMN locale TEXT NOT NULL DEFAULT 'en'")
-    user_cols = [r[1] for r in con.execute("PRAGMA table_info(app_users)")]
-    if "preferred_locale" not in user_cols:
-        con.execute("ALTER TABLE app_users ADD COLUMN preferred_locale TEXT")
-    report_cols = [r[1] for r in con.execute("PRAGMA table_info(user_reports)")]
-    if "source_locale" not in report_cols:
-        con.execute("ALTER TABLE user_reports ADD COLUMN source_locale TEXT NOT NULL DEFAULT 'en'")
-    if "source_hash" not in report_cols:
-        con.execute("ALTER TABLE user_reports ADD COLUMN source_hash TEXT")
-    if "localization_schema" not in report_cols:
-        con.execute("ALTER TABLE user_reports ADD COLUMN localization_schema TEXT")
-    con.commit()
-    con.close()
+    try:
+        _enable_wal(con)
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            _apply_auth_schema(con)
+            cols = [r[1] for r in con.execute("PRAGMA table_info(email_tokens)")]
+            if "attempts" not in cols:
+                con.execute("ALTER TABLE email_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            if "locale" not in cols:
+                con.execute("ALTER TABLE email_tokens ADD COLUMN locale TEXT NOT NULL DEFAULT 'en'")
+            user_cols = [r[1] for r in con.execute("PRAGMA table_info(app_users)")]
+            if "preferred_locale" not in user_cols:
+                con.execute("ALTER TABLE app_users ADD COLUMN preferred_locale TEXT")
+            report_cols = [r[1] for r in con.execute("PRAGMA table_info(user_reports)")]
+            if "source_locale" not in report_cols:
+                con.execute("ALTER TABLE user_reports ADD COLUMN source_locale TEXT NOT NULL DEFAULT 'en'")
+            if "source_hash" not in report_cols:
+                con.execute("ALTER TABLE user_reports ADD COLUMN source_hash TEXT")
+            if "localization_schema" not in report_cols:
+                con.execute("ALTER TABLE user_reports ADD COLUMN localization_schema TEXT")
+        except Exception:
+            con.rollback()
+            raise
+        else:
+            con.commit()
+        apply_research_migrations(con)
+    finally:
+        con.close()
 
 # ---- users ----
 def create_user(email, password_hash, created_at):

@@ -1,24 +1,15 @@
 # -*- coding: utf-8 -*-
-"""产品接口：run/job（迁自 serve.py，加鉴权）+ 历史报告。
-run 跑完把已脱敏报告按 user 落 user_reports。"""
-import json, uuid, threading
+"""产品接口：持久研究兼容入口与历史报告。"""
+import json, threading
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from api import db, security as sec, models
 from api import report_localization as localization
+from api.studies import project_study_run
 from api.deps import current_user
-import gov3_run
+from research.repository import StudyRepository
 
 router = APIRouter(prefix="/api")
-JOBS = {}  # job_id -> {status, progress, result, user_id}
-
-def finish_job(job_id, user_id, query, result, source_locale):
-    try:
-        report_id = db.save_report(user_id, query, json.dumps(result, ensure_ascii=False), source_locale, sec.now_iso())
-    except Exception:
-        JOBS[job_id] = {'status': 'error', 'error': 'Report could not be saved.', 'user_id': user_id}
-        return
-    JOBS[job_id] = {'status': 'done', 'result': result, 'user_id': user_id, 'report_id': report_id, 'source_locale': source_locale}
 
 def _effective_source_locale(row, report):
     if not row.get('source_hash') or not row.get('localization_schema'):
@@ -104,35 +95,24 @@ def request_report_localization(report_id, user_id, target_locale, start_fn=_sta
 
 @router.get("/run")
 def run(q: str, locale: str = 'en', user=Depends(current_user)):
-    import gate
-    r = gate.route(q)
-    if r["kind"] != "pass":
-        return {"kind": r["kind"], "message": r["message"]}
-    jid = uuid.uuid4().hex[:12]
-    source_locale = locale if locale in ('en', 'zh-CN') else 'en'
-    JOBS[jid] = {"status": "running", "progress": {"stage": "start"}, "user_id": user["id"], "query": q, 'source_locale': source_locale}
-    def work(jid=jid, q=q, uid=user["id"], source_locale=source_locale):
-        state = {"stage": "start"}
-        def prog(stage, kw):
-            state.update(kw); state["stage"] = stage
-            if jid in JOBS:
-                JOBS[jid]["progress"] = dict(state)
-        try:
-            res = gov3_run.run_with_progress(q, progress=prog, output_locale=source_locale)
-            finish_job(jid, uid, q, res, source_locale)
-        except Exception as e:
-            JOBS[jid] = {"status": "error", "error": str(e)[:200], "user_id": uid}
-    threading.Thread(target=work, daemon=True).start()
-    return {"kind": "pass", "job_id": jid}
+    # ``locale`` remains accepted for backward compatibility. Display language
+    # is resolved by the existing locale/report projection, not by this draft.
+    _ = locale
+    draft = StudyRepository(db.DB_PATH).create_draft(
+        user["id"], q, datetime.now(timezone.utc)
+    )
+    return {
+        "kind": "plan_required",
+        "draft_id": draft["id"],
+        "status": draft["status"],
+    }
 
 @router.get("/job")
 def job(id: str, user=Depends(current_user)):
-    j = JOBS.get(id)
-    if not j:
+    run = StudyRepository(db.DB_PATH).get_run_for_user(user["id"], id)
+    if run is None:
         return {"status": "unknown"}
-    if j.get("user_id") != user["id"]:
-        raise HTTPException(status_code=404, detail="任务不存在")
-    return j
+    return project_study_run(run)
 
 @router.get("/reports")
 def reports(user=Depends(current_user)):

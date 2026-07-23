@@ -1,0 +1,287 @@
+"""Independent, lease-backed worker for persistent research steps."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Literal, Sequence
+
+from .config import PipelineConfig
+from .errors import ProviderError
+from .pipeline import StepContext, StepHandler, StepResult, validate_step_result
+from .repository import LeaseOwnershipError, StudyRepository
+from .state import InvalidTransition
+
+
+WorkerResult = Literal["idle", "completed", "cancelled", "retry_wait", "failed"]
+
+
+class WorkerConfigurationError(RuntimeError):
+    """Raised before claiming work when no handler registry is configured."""
+
+
+class SystemClock:
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+
+class _HeartbeatLoop:
+    def __init__(self, repo, run_id, worker_id, clock, interval, lease_seconds):
+        self.repo = repo
+        self.run_id = run_id
+        self.worker_id = worker_id
+        self.clock = clock
+        self.interval = interval
+        self.lease_seconds = lease_seconds
+        self.stop_event = threading.Event()
+        self.lost_event = threading.Event()
+        self.thread = threading.Thread(
+            target=self._run,
+            name=f"research-heartbeat-{worker_id}-{run_id}",
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def _run(self) -> None:
+        while not self.stop_event.wait(self.interval):
+            try:
+                renewed = self.repo.heartbeat(
+                    self.run_id,
+                    self.worker_id,
+                    self.clock.now(),
+                    self.lease_seconds,
+                )
+            except Exception:
+                renewed = False
+            if not renewed:
+                self.lost_event.set()
+                return
+
+    def stop_and_join(self) -> bool:
+        self.stop_event.set()
+        self.thread.join()
+        return not self.lost_event.is_set()
+
+
+class ResearchWorker:
+    def __init__(self, repo, config, handlers, worker_id, clock=None):
+        self.repo = repo
+        self.config = config
+        self.handlers: dict[str, StepHandler] = dict(handlers)
+        self.worker_id = worker_id
+        self.clock = clock or SystemClock()
+
+    def run_once(self) -> WorkerResult:
+        now = self.clock.now()
+        run = self.repo.claim_next(
+            self.worker_id, now, self.config.worker.lease_seconds
+        )
+        if run is None:
+            return "idle"
+        if self.repo.is_cancel_requested(run["id"]):
+            self.repo.mark_cancelled(run["id"], self.worker_id, self.clock.now())
+            return "cancelled"
+
+        step = self.repo.next_incomplete_step(
+            run["id"], self.worker_id, self.clock.now()
+        )
+        if step is None:
+            self.repo.mark_step_failed(
+                run["id"], run["current_step"], {}, "missing_step", self.clock.now()
+            )
+            return "failed"
+        handler = self.handlers.get(step["step_name"])
+        if handler is None:
+            outcome = self.repo.mark_step_failed(
+                run["id"], step["step_name"],
+                step["checkpoint"] or {}, "handler_unavailable", self.clock.now()
+            )
+            return "cancelled" if outcome["status"] == "cancelled" else "failed"
+
+        authorized = self.repo.authorize_step_start(
+            run["id"], step["step_name"], self.worker_id, self.clock.now()
+        )
+        if not authorized:
+            self.repo.mark_cancelled(run["id"], self.worker_id, self.clock.now())
+            return "cancelled"
+
+        context_run = dict(run)
+        context_run["step"] = step
+        context = StepContext(
+            run=context_run,
+            plan=run["plan"],
+            config=self.config,
+            repo=self.repo,
+            worker_id=self.worker_id,
+        )
+        heartbeat = _HeartbeatLoop(
+            self.repo,
+            run["id"],
+            self.worker_id,
+            self.clock,
+            self.config.worker.heartbeat_seconds,
+            self.config.worker.lease_seconds,
+        )
+        heartbeat.start()
+        result = None
+        failure = None
+        try:
+            result = handler(context)
+            result = validate_step_result(context, result)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            failure = exc
+        finally:
+            lease_retained = heartbeat.stop_and_join()
+
+        if not lease_retained:
+            return "failed"
+        if failure is not None:
+            error = (
+                failure
+                if isinstance(failure, ProviderError)
+                else ProviderError.from_exception(failure)
+            )
+            checkpoint = step["checkpoint"] or {}
+            if error.retryable:
+                outcome_now = self.clock.now()
+                retry_at = _time_after(outcome_now, self.config.worker.poll_seconds)
+                outcome = self.repo.mark_step_retry(
+                    run["id"], step["step_name"], checkpoint,
+                    retry_at, error.public_code, outcome_now
+                )
+                return "cancelled" if outcome["status"] == "cancelled" else "retry_wait"
+            outcome = self.repo.mark_step_failed(
+                run["id"], step["step_name"], checkpoint,
+                error.public_code, self.clock.now()
+            )
+            return "cancelled" if outcome["status"] == "cancelled" else "failed"
+
+        try:
+            outcome = self.repo.complete_step(
+                run["id"], step["step_name"], result.checkpoint,
+                result.next_status, self.clock.now()
+            )
+        except (InvalidTransition, LeaseOwnershipError):
+            if not self.repo.is_cancel_requested(run["id"]):
+                raise
+            self.repo.mark_cancelled(run["id"], self.worker_id, self.clock.now())
+            return "cancelled"
+        return "cancelled" if outcome["status"] == "cancelled" else "completed"
+
+    def run_forever(self, stop_event=None) -> None:
+        stop_event = stop_event or threading.Event()
+        while not stop_event.is_set():
+            result = self.run_once()
+            if result == "idle":
+                stop_event.wait(self.config.worker.poll_seconds)
+
+
+def _time_after(value, seconds):
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = datetime.fromisoformat(
+            value[:-1] + "+00:00" if value.endswith("Z") else value
+        )
+    else:
+        raise ValueError("clock.now() must return an aware datetime or ISO-8601 string")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("clock.now() must include a timezone offset")
+    return parsed.astimezone(timezone.utc) + timedelta(seconds=seconds)
+
+
+def parse_worker_args(argv: Sequence[str] | None = None):
+    parser = argparse.ArgumentParser(description="Run the Market Pilot research worker")
+    parser.add_argument(
+        "--once", action="store_true", help="claim and process at most one study step"
+    )
+    return parser.parse_args(argv)
+
+
+_FIXTURE_TRANSITIONS = (
+    ("collecting", "screening"),
+    ("screening", "building_panel"),
+    ("building_panel", "answering"),
+    ("answering", "synthesizing"),
+    ("synthesizing", "report_ready"),
+)
+
+
+def build_fixture_handlers(
+    on_step: Callable[[str], None] | None = None,
+) -> dict[str, StepHandler]:
+    """Build deterministic M1 handlers only when a caller explicitly requests them."""
+
+    def build(step_name: str, next_status: str) -> StepHandler:
+        def handle(context: StepContext) -> StepResult:
+            if context.run.get("execution_mode") != "fixture":
+                raise WorkerConfigurationError(
+                    "fixture handlers require execution_mode='fixture'"
+                )
+            if on_step is not None:
+                on_step(step_name)
+            return StepResult(
+                {"execution_mode": "fixture", "step": step_name},
+                next_status,
+            )
+
+        return handle
+
+    return {
+        step_name: build(step_name, next_status)
+        for step_name, next_status in _FIXTURE_TRANSITIONS
+    }
+
+
+def _load_handler_registry(_config):
+    """Task 7 supplies the first concrete fixture registry."""
+    return None
+
+
+def _build_worker(handler_registry=None) -> ResearchWorker:
+    pipeline_config = PipelineConfig.load()
+    handlers = (
+        handler_registry
+        if handler_registry is not None
+        else _load_handler_registry(pipeline_config)
+    )
+    if not handlers:
+        raise WorkerConfigurationError("research handler registry is not configured")
+
+    from api import db
+
+    db.init_db()
+    return ResearchWorker(
+        StudyRepository(db.DB_PATH),
+        pipeline_config,
+        handlers,
+        f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}",
+        SystemClock(),
+    )
+
+
+def main(argv: Sequence[str] | None = None, handler_registry=None) -> int:
+    args = parse_worker_args(argv)
+    try:
+        worker = _build_worker(handler_registry)
+    except WorkerConfigurationError:
+        return 2
+    if args.once:
+        worker.run_once()
+        return 0
+    try:
+        worker.run_forever()
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

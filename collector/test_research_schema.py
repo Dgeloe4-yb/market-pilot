@@ -1,0 +1,555 @@
+# -*- coding: utf-8 -*-
+"""Research schema migration tests. Run with: python test_research_schema.py"""
+
+import gc
+import os
+import sqlite3
+import sys
+import tempfile
+import threading
+import traceback
+
+
+EXPECTED_TABLES = [
+    "app_users",
+    "email_tokens",
+    "provider_calls",
+    "report_localizations",
+    "schema_migrations",
+    "sessions",
+    "study_drafts",
+    "study_runs",
+    "study_steps",
+    "usage_ledger",
+    "user_reports",
+]
+
+RESEARCH_TABLES = [
+    "study_drafts",
+    "study_runs",
+    "study_steps",
+    "provider_calls",
+    "usage_ledger",
+]
+
+EXPECTED_COLUMNS = {
+    "schema_migrations": ["version", "name", "applied_at"],
+    "study_drafts": [
+        "id", "user_id", "status", "query", "plan_json",
+        "source_confirmation_json", "created_at", "updated_at",
+    ],
+    "study_runs": [
+        "id", "user_id", "draft_id", "idempotency_key", "status",
+        "current_step", "plan_json", "config_version", "execution_mode",
+        "lease_owner", "lease_expires_at", "heartbeat_at",
+        "cancel_requested_at", "report_id", "error_code", "created_at",
+        "updated_at", "completed_at",
+    ],
+    "study_steps": [
+        "id", "study_run_id", "step_name", "status", "idempotency_key",
+        "checkpoint_json", "attempt_count", "available_at", "error_code",
+        "created_at", "updated_at",
+    ],
+    "provider_calls": [
+        "id", "study_run_id", "idempotency_key", "stage", "provider",
+        "operation", "request_hash", "status", "attempt_count",
+        "response_ref_type", "response_ref_id", "started_at", "completed_at",
+        "error_code",
+    ],
+    "usage_ledger": [
+        "id", "study_run_id", "provider_call_id", "attempt_no", "stage",
+        "provider", "operation", "final_status", "request_units",
+        "input_tokens", "output_tokens", "estimated_cost_microusd",
+        "started_at", "completed_at", "error_code",
+    ],
+}
+
+EXPECTED_INDEXES = {
+    ("study_runs", ("status", "created_at")),
+    ("study_runs", ("user_id", "created_at")),
+    ("study_steps", ("study_run_id", "status")),
+    ("provider_calls", ("study_run_id", "stage")),
+    ("usage_ledger", ("study_run_id", "stage")),
+}
+
+EXPECTED_FOREIGN_KEYS = {
+    "study_drafts": {("user_id", "app_users", "id")},
+    "study_runs": {
+        ("user_id", "app_users", "id"),
+        ("draft_id", "study_drafts", "id"),
+    },
+    "study_steps": {("study_run_id", "study_runs", "id")},
+    "provider_calls": {("study_run_id", "study_runs", "id")},
+    "usage_ledger": {
+        ("study_run_id", "study_runs", "id"),
+        ("provider_call_id", "provider_calls", "id"),
+    },
+}
+
+EXPECTED_UNIQUE_CONSTRAINTS = {
+    "study_runs": {("user_id", "idempotency_key")},
+    "study_steps": {("idempotency_key",), ("study_run_id", "step_name")},
+    "provider_calls": {("idempotency_key",)},
+    "usage_ledger": {("provider_call_id", "attempt_no")},
+}
+
+LEGACY_SCHEMA = """
+CREATE TABLE app_users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  is_verified INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE email_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  token TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE TABLE sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE user_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  query TEXT NOT NULL,
+  report_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+"""
+
+
+def table_names(con):
+    return [
+        row[0]
+        for row in con.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+    ]
+
+
+def migration_versions(con):
+    if "schema_migrations" not in table_names(con):
+        return []
+    return [row[0] for row in con.execute(
+        "SELECT version FROM schema_migrations ORDER BY version"
+    )]
+
+
+def table_columns(con, table):
+    return [row[1] for row in con.execute(f"PRAGMA table_info({table})")]
+
+
+def explicit_indexes(con):
+    result = set()
+    rows = con.execute(
+        "SELECT tbl_name,name FROM sqlite_master "
+        "WHERE type='index' AND sql IS NOT NULL"
+    )
+    for table, name in rows:
+        columns = tuple(row[2] for row in con.execute(f"PRAGMA index_info({name})"))
+        result.add((table, columns))
+    return result
+
+
+def foreign_keys(con, table):
+    return {
+        (row[3], row[2], row[4])
+        for row in con.execute(f"PRAGMA foreign_key_list({table})")
+    }
+
+
+def unique_constraints(con, table):
+    result = set()
+    for row in con.execute(f"PRAGMA index_list({table})"):
+        if row[2] and row[3] == "u":
+            result.add(tuple(
+                item[2] for item in con.execute(f"PRAGMA index_info({row[1]})")
+            ))
+    return result
+
+
+def create_legacy_fixture(path):
+    con = sqlite3.connect(path)
+    try:
+        con.executescript(LEGACY_SCHEMA)
+        con.execute(
+            "INSERT INTO app_users(id,email,password_hash,is_verified,created_at) "
+            "VALUES(1,'fixture@example.invalid','fixture-hash',1,'2026-01-01T00:00:00Z')"
+        )
+        con.execute(
+            "INSERT INTO user_reports(id,user_id,query,report_json,created_at) "
+            "VALUES(7,1,'anonymous fixture','{\"fixture\":true}',"
+            "'2026-01-01T00:00:00Z')"
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def run_tests():
+    results = []
+
+    def check(name, got, want):
+        ok = got == want
+        print(f"{'PASS' if ok else 'FAIL'}  {name}")
+        if not ok:
+            print(f"      got : {got!r}")
+            print(f"      want: {want!r}")
+        results.append(ok)
+
+    def check_integrity_error(name, operation):
+        try:
+            operation()
+        except sqlite3.IntegrityError:
+            check(name, True, True)
+        else:
+            check(name, False, True)
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    temp_root = os.path.join(repo_root, ".local")
+    os.makedirs(temp_root, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix="mp-research-schema-", dir=temp_root
+    ) as tmp_dir:
+        db_path = os.path.join(tmp_dir, "app.db")
+        create_legacy_fixture(db_path)
+        os.environ["APP_DB"] = db_path
+
+        from api import db
+
+        db.init_db()
+        db.init_db()
+        con = db.connect()
+        try:
+            check(
+                "row factory",
+                isinstance(con.execute("SELECT 1").fetchone(), sqlite3.Row),
+                True,
+            )
+            check("wal", con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            check("foreign keys", con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            check("busy timeout", con.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+            check("migration versions", migration_versions(con), [1])
+            check("idempotent schema", table_names(con), EXPECTED_TABLES)
+
+            legacy_user = con.execute(
+                "SELECT id,email,password_hash,is_verified,created_at "
+                "FROM app_users WHERE id=1"
+            ).fetchone()
+            check("legacy auth record preserved", tuple(legacy_user) if legacy_user else None, (
+                1, "fixture@example.invalid", "fixture-hash", 1,
+                "2026-01-01T00:00:00Z",
+            ))
+            legacy_report = con.execute(
+                "SELECT id,user_id,query,report_json,created_at "
+                "FROM user_reports WHERE id=7"
+            ).fetchone()
+            check("legacy report preserved", tuple(legacy_report) if legacy_report else None, (
+                7, 1, "anonymous fixture", '{"fixture":true}',
+                "2026-01-01T00:00:00Z",
+            ))
+
+            counts = {
+                table: con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in RESEARCH_TABLES
+                if table in table_names(con)
+            }
+            check("research tables initially empty", counts, {
+                table: 0 for table in RESEARCH_TABLES
+            })
+            check("migration columns", {
+                table: table_columns(con, table) for table in EXPECTED_COLUMNS
+            }, EXPECTED_COLUMNS)
+            check("research indexes", explicit_indexes(con), EXPECTED_INDEXES)
+            check("research foreign keys", {
+                table: foreign_keys(con, table) for table in EXPECTED_FOREIGN_KEYS
+            }, EXPECTED_FOREIGN_KEYS)
+            check("research unique constraints", {
+                table: unique_constraints(con, table)
+                for table in EXPECTED_UNIQUE_CONSTRAINTS
+            }, EXPECTED_UNIQUE_CONSTRAINTS)
+
+            if all(table in table_names(con) for table in RESEARCH_TABLES):
+                check_integrity_error(
+                    "foreign key enforced",
+                    lambda: con.execute(
+                        "INSERT INTO study_drafts "
+                        "(id,user_id,status,query,created_at,updated_at) "
+                        "VALUES('bad-fk',999,'planning','q','t','t')"
+                    ),
+                )
+                check_integrity_error(
+                    "draft status constrained",
+                    lambda: con.execute(
+                        "INSERT INTO study_drafts "
+                        "(id,user_id,status,query,created_at,updated_at) "
+                        "VALUES('bad-status',1,'invalid','q','t','t')"
+                    ),
+                )
+                con.execute(
+                    "INSERT INTO study_drafts "
+                    "(id,user_id,status,query,created_at,updated_at) "
+                    "VALUES('draft-1',1,'confirmed','q','t','t')"
+                )
+                check_integrity_error(
+                    "run status constrained",
+                    lambda: con.execute(
+                        "INSERT INTO study_runs "
+                        "(id,user_id,draft_id,idempotency_key,status,plan_json,"
+                        "config_version,execution_mode,created_at,updated_at) "
+                        "VALUES('bad-run-status',1,'draft-1','bad-run-status','invalid',"
+                        "'{}','v1','fixture','t','t')"
+                    ),
+                )
+                check_integrity_error(
+                    "execution mode constrained",
+                    lambda: con.execute(
+                        "INSERT INTO study_runs "
+                        "(id,user_id,draft_id,idempotency_key,status,plan_json,"
+                        "config_version,execution_mode,created_at,updated_at) "
+                        "VALUES('bad-mode',1,'draft-1','bad-mode','queued','{}','v1',"
+                        "'mock','t','t')"
+                    ),
+                )
+                con.execute(
+                    "INSERT INTO study_runs "
+                    "(id,user_id,draft_id,idempotency_key,status,plan_json,"
+                    "config_version,execution_mode,created_at,updated_at) "
+                    "VALUES('run-1',1,'draft-1','run-key','queued','{}','v1',"
+                    "'fixture','t','t')"
+                )
+                check_integrity_error(
+                    "run idempotency constrained",
+                    lambda: con.execute(
+                        "INSERT INTO study_runs "
+                        "(id,user_id,draft_id,idempotency_key,status,plan_json,"
+                        "config_version,execution_mode,created_at,updated_at) "
+                        "VALUES('run-2',1,'draft-1','run-key','queued','{}','v1',"
+                        "'fixture','t','t')"
+                    ),
+                )
+                check_integrity_error(
+                    "step status constrained",
+                    lambda: con.execute(
+                        "INSERT INTO study_steps "
+                        "(id,study_run_id,step_name,status,idempotency_key,created_at,updated_at) "
+                        "VALUES('bad-step','run-1','collect','invalid','bad-step','t','t')"
+                    ),
+                )
+                con.execute(
+                    "INSERT INTO study_steps "
+                    "(id,study_run_id,step_name,status,idempotency_key,created_at,updated_at) "
+                    "VALUES('step-1','run-1','collect','pending','step-key','t','t')"
+                )
+                con.execute(
+                    "INSERT INTO provider_calls "
+                    "(id,study_run_id,idempotency_key,stage,provider,operation,"
+                    "request_hash,status) "
+                    "VALUES('call-1','run-1','call-key','collection','fixture',"
+                    "'fetch','hash','completed')"
+                )
+                con.execute(
+                    "INSERT INTO usage_ledger "
+                    "(id,study_run_id,provider_call_id,attempt_no,stage,provider,"
+                    "operation,final_status,started_at) "
+                    "VALUES('usage-1','run-1','call-1',1,'collection','fixture',"
+                    "'fetch','completed','t')"
+                )
+                defaults = con.execute(
+                    "SELECT s.attempt_count,p.attempt_count,u.request_units,"
+                    "u.input_tokens,u.output_tokens,u.estimated_cost_microusd "
+                    "FROM study_steps s,provider_calls p,usage_ledger u "
+                    "WHERE s.id='step-1' AND p.id='call-1' AND u.id='usage-1'"
+                ).fetchone()
+                check("counter defaults", tuple(defaults), (0, 0, 0, 0, 0, 0))
+                check_integrity_error(
+                    "usage attempt constrained",
+                    lambda: con.execute(
+                        "INSERT INTO usage_ledger "
+                        "(id,study_run_id,provider_call_id,attempt_no,stage,provider,"
+                        "operation,final_status,started_at) "
+                        "VALUES('usage-2','run-1','call-1',1,'collection','fixture',"
+                        "'fetch','completed','t')"
+                    ),
+                )
+                con.rollback()
+            else:
+                check("research constraints usable", False, True)
+        finally:
+            con.close()
+
+        from research import schema as research_schema
+
+        # A failure after tables and indexes have been created must roll back
+        # the registry and every migration artifact, not leave a half schema.
+        atomic_path = os.path.join(tmp_dir, "atomic-failure.db")
+        atomic_con = sqlite3.connect(atomic_path)
+        atomic_con.execute("PRAGMA busy_timeout=5000")
+        atomic_con.execute("CREATE TABLE app_users(id INTEGER PRIMARY KEY)")
+        atomic_con.commit()
+        original_migration = research_schema._MIGRATION_001
+        research_schema._MIGRATION_001 = (
+            original_migration[:7]
+            + ("CREATE TABLE study_runs(id TEXT)",)
+            + original_migration[8:]
+        )
+        try:
+            migration_failed = False
+            try:
+                research_schema.apply_research_migrations(atomic_con)
+            except sqlite3.OperationalError:
+                migration_failed = True
+            check("injected migration failure surfaced", migration_failed, True)
+            artifact_names = set(RESEARCH_TABLES) | {"schema_migrations"}
+            check(
+                "failed migration rolls back all tables",
+                sorted(set(table_names(atomic_con)) & artifact_names),
+                [],
+            )
+            check(
+                "failed migration rolls back all indexes",
+                explicit_indexes(atomic_con),
+                set(),
+            )
+            check(
+                "failed migration records no version",
+                migration_versions(atomic_con),
+                [],
+            )
+        finally:
+            research_schema._MIGRATION_001 = original_migration
+            atomic_con.close()
+
+        # Two initializers start together on the same legacy database. A test
+        # SQL function aligns the pre-fix version checks; after BEGIN IMMEDIATE
+        # only the lock winner calls it and the waiter observes version 1.
+        concurrent_path = os.path.join(tmp_dir, "concurrent-init.db")
+        create_legacy_fixture(concurrent_path)
+        original_db_path = db.DB_PATH
+        original_connect = db.connect
+        migration_pause = threading.Barrier(2)
+
+        def concurrent_connect():
+            con = original_connect()
+
+            def pause():
+                try:
+                    migration_pause.wait(timeout=1)
+                except threading.BrokenBarrierError:
+                    pass
+                return 1
+
+            con.create_function("migration_pause", 0, pause)
+            return con
+
+        db.DB_PATH = concurrent_path
+        db.connect = concurrent_connect
+        research_schema._MIGRATION_001 = (
+            ("SELECT migration_pause()",) + original_migration
+        )
+        successes = []
+        errors = []
+        start = threading.Barrier(2)
+
+        def initialize():
+            try:
+                start.wait(timeout=5)
+                db.init_db()
+                successes.append(True)
+            except Exception:
+                errors.append(traceback.format_exc())
+
+        workers = [threading.Thread(target=initialize) for _ in range(2)]
+        try:
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=10)
+            gc.collect()
+            check("concurrent initializers finished", any(
+                worker.is_alive() for worker in workers
+            ), False)
+            check("concurrent initializers both succeeded", (
+                len(successes), errors
+            ), (2, []))
+            concurrent_con = sqlite3.connect(concurrent_path)
+            try:
+                check(
+                    "concurrent initialization records version once",
+                    migration_versions(concurrent_con),
+                    [1],
+                )
+                check(
+                    "concurrent initialization schema complete",
+                    table_names(concurrent_con),
+                    EXPECTED_TABLES,
+                )
+            finally:
+                concurrent_con.close()
+        finally:
+            db.DB_PATH = original_db_path
+            db.connect = original_connect
+            research_schema._MIGRATION_001 = original_migration
+            for worker in workers:
+                worker.join(timeout=1)
+            gc.collect()
+
+        # init_db owns its connection and must close it even when applying the
+        # research migration raises after the auth transaction succeeds.
+        close_path = os.path.join(tmp_dir, "close-on-error.db")
+        tracked_connections = []
+
+        class TrackingConnection(sqlite3.Connection):
+            was_closed = False
+
+            def close(self):
+                self.was_closed = True
+                super().close()
+
+        def tracking_connect():
+            con = sqlite3.connect(close_path, factory=TrackingConnection)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA busy_timeout=5000")
+            con.execute("PRAGMA foreign_keys=ON")
+            tracked_connections.append(con)
+            return con
+
+        def fail_research_migration(_con):
+            raise RuntimeError("injected migration failure")
+
+        original_apply = db.apply_research_migrations
+        db.connect = tracking_connect
+        db.apply_research_migrations = fail_research_migration
+        init_failed = False
+        try:
+            try:
+                db.init_db()
+            except RuntimeError:
+                init_failed = True
+            check("init migration failure surfaced", init_failed, True)
+            check(
+                "init closes connection on failure",
+                tracked_connections[0].was_closed,
+                True,
+            )
+        finally:
+            db.connect = original_connect
+            db.apply_research_migrations = original_apply
+            for tracked in tracked_connections:
+                if not tracked.was_closed:
+                    tracked.close()
+
+    print(f"\n{sum(results)}/{len(results)} passed")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_tests())

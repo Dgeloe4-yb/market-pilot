@@ -351,12 +351,16 @@ Expected: 全部 PASS。
 **Files:**
 - Create: `collector/research/worker.py`
 - Create: `collector/test_research_worker.py`
+- Modify: `collector/research/repository.py`
+- Modify: `collector/test_research_repository.py`
 
-**Database migration:** 无；Worker 只通过 Repository 更新 migration 001 的租约、心跳、检查点和状态列。
+**Database migration:** 无；补齐 Repository 对 migration 001 既有租约、心跳、检查点、取消、重试和失败列的原子操作，Worker 不直接访问 SQLite。
 
 **Interfaces:**
 - Produces: `ResearchWorker(repo, config, handlers, worker_id, clock)`
 - Produces: `ResearchWorker.run_once() -> Literal["idle","completed","cancelled","retry_wait","failed"]`
+- Produces: `StudyRepository.mark_cancelled(...)`、`mark_step_retry(...)`、`mark_step_failed(...)` 等带当前 claim epoch 校验的短事务操作
+- Changes: `StudyRepository.claim_next(...)` 可领取 `cancel_requested` 任务用于崩溃后收口，并跳过 `available_at` 尚未到期的 `retry_wait` 步骤
 - CLI: `python -m research.worker --once` 或 `python -m research.worker`
 
 - [ ] **Step 1: 写 Worker RED 测试**
@@ -411,15 +415,22 @@ Expected: 两 Worker 竞争、过期租约恢复、检查点跳过、取消无�
 - Modify: `collector/api/models.py`
 - Modify: `collector/api/app.py`
 - Modify: `collector/api/product.py`
+- Modify: `collector/research/repository.py`
+- Modify: `collector/test_research_repository.py`
+- Modify: `collector/test_auth.py`（仅更新与新 legacy `/api/run`/`/api/job` 契约冲突的旧研究线程断言）
+- Modify: `collector/test_report_persistence.py`（仅删除/替换对已移除 `product.JOBS/finish_job` 的过时断言，保留报告持久化契约）
+- Modify: `collector/test_research_pipeline_locale.py`（仅更新第一条旧 `/api/run` 立即调用 Gov3 的断言；其余双语 Gov3 helper 回归不变）
+- Modify: `collector/test_research_worker.py`（仅让公共 run fixture 在 confirm 前进入 `plan_ready`，Worker 行为断言不变）
 - Create: `collector/test_study_api.py`
 
-**Database migration:** 无；API 只创建和读取 migration 001 的持久记录。
+**Database migration:** 无；补齐 Repository 对 migration 001 既有 draft/run 的所有者查询与历史列表接口，API 不直接访问 SQLite。
 
 **Interfaces:**
 - `POST /api/studies/{draft_id}/confirm` body `ConfirmStudyIn`
 - `GET /api/studies` returns current user's runs in reverse creation order
 - `GET /api/studies/{study_run_id}` returns business status, public stage and terminal error code
 - `POST /api/studies/{study_run_id}/cancel` requests cancellation
+- `StudyRepository.get_draft_for_user(...)`、`get_run_for_user(...)`、`list_runs_for_user(...)` provide ownership-safe API reads
 - Legacy `GET /api/run?q=` creates/returns a plan-required draft; it never starts a Worker thread
 - Legacy `GET /api/job?id=` reads the matching persisted StudyRun when `id` is a StudyRun id
 
@@ -436,13 +447,16 @@ class ConfirmStudyIn(BaseModel):
 用临时 DB 和直接插入的 `plan_ready` draft：
 
 ```python
-r = client.post(f"/api/studies/{draft_id}/confirm", json={"idempotency_key": "client-submit-0001"})
+r = client.post(f"/api/studies/{draft_id}/confirm", json={
+    "idempotency_key": "client-submit-0001",
+    "execution_mode": "fixture",
+})
 check("created", r.status_code, 201)
 check("queued", r.json()["status"], "queued")
 check("no in-process handler", fake_worker.calls, [])
 ```
 
-覆盖未登录 401、非所有者 404、未 plan_ready 409、重复提交返回 200 同 id、取消 202、终态取消 409、历史只含当前用户。
+覆盖未登录 401、非所有者 404、未 plan_ready 409、candidate 配置下默认 `production` 返回 409 且不建任务、重复提交返回 200 同 id、取消 202、终态取消 409、历史只含当前用户。
 
 - [ ] **Step 2: 运行 RED 测试**
 

@@ -6,8 +6,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+_product_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_product_db.close()
+os.environ["APP_DB"] = _product_db.name
+
 import gov3_run
-from api import product
+from api import db, product, security
+
+db.init_db()
+_product_user_id = db.create_user(
+    "locale-pipeline@example.test", "fixture", security.now_iso()
+)
 
 
 def _agent():
@@ -34,28 +43,23 @@ def _agent():
     }
 
 
-class _ImmediateThread:
-    def __init__(self, target, args=(), kwargs=None, daemon=None):
-        self.target = target
-        self.args = args
-        self.kwargs = kwargs or {}
-
-    def start(self):
-        self.target(*self.args, **self.kwargs)
-
-
 class ResearchPipelineLocaleTests(unittest.TestCase):
-    def test_api_passes_requested_locale_to_single_pipeline(self):
-        result = {"report": {"执行摘要": "中文结论"}}
-        with patch.object(product.threading, "Thread", _ImmediateThread), \
-             patch.object(product.gov3_run, "run_with_progress", return_value=result) as run_mock, \
-             patch.object(product, "finish_job") as finish_mock:
-            response = product.run("特斯拉 FSD 怎么样？", locale="zh-CN", user={"id": 7})
+    def test_api_keeps_locale_parameter_without_starting_pipeline(self):
+        with patch.object(
+            gov3_run,
+            "run_with_progress",
+            side_effect=AssertionError("legacy research pipeline must not execute"),
+        ) as run_mock:
+            response = product.run(
+                "特斯拉 FSD 怎么样？",
+                locale="zh-CN",
+                user={"id": _product_user_id},
+            )
 
-        self.assertEqual(response["kind"], "pass")
-        self.assertEqual(run_mock.call_count, 1)
-        self.assertEqual(run_mock.call_args.kwargs["output_locale"], "zh-CN")
-        self.assertEqual(finish_mock.call_args.args[-1], "zh-CN")
+        self.assertEqual(response["kind"], "plan_required")
+        self.assertEqual(response["status"], "planning")
+        self.assertNotIn("job_id", response)
+        run_mock.assert_not_called()
 
     def test_chinese_persona_card_localizes_title_and_tags(self):
         cards = gov3_run.persona_cards([_agent()], output_locale="zh-CN")
@@ -105,6 +109,13 @@ class ResearchPipelineLocaleTests(unittest.TestCase):
             self.assertIn("实际路况", detail["matched"][0]["grounding"])
         finally:
             os.unlink(handle.name)
+
+
+def tearDownModule():
+    for suffix in ("", "-wal", "-shm"):
+        path = _product_db.name + suffix
+        if os.path.exists(path):
+            os.unlink(path)
 
 
 if __name__ == "__main__":
