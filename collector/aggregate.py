@@ -22,6 +22,14 @@ class DeepSeekAPIError(RuntimeError):
         super().__init__(f"DeepSeek API request failed (HTTP {status_code}).{hint}")
 
 
+class ReportGenerationError(RuntimeError):
+    """Stable legacy error surfaced when the model does not return a report."""
+
+    def __init__(self, code="invalid_response"):
+        self.code = code
+        super().__init__(code)
+
+
 def tally_sentiment(answers):
     t = {k: 0 for k in _SENT}
     for a in answers:
@@ -196,11 +204,8 @@ def generate_report(query, answers, dims, coverage_info, model=REPORT_MODEL, thi
     content = (call_fn or (lambda m: _call_report(m, model, thinking)))(
         build_report_prompt(query, tally, dims, answers, output_locale))
     report = parse_report(content)
-    if not report:                       # 兜底：LLM 坏 JSON 时退回最小报告（不崩）
-        zh = display_i18n.normalize_locale(output_locale) == "zh-CN"
-        report = {"执行摘要": "报告生成失败，仅显示统计兜底。" if zh else "Report generation failed. Showing statistical fallback only.",
-                  "维度深挖": [], "分群解读": [], "共识与争议": {"共识": "", "争议": ""},
-                  "局限": "报告生成失败。" if zh else "Report generation failed.", "建议": []}
+    if not report:
+        raise ReportGenerationError("invalid_response")
     return {"report": mask_report(report, output_locale), "倾向": tally, "honesty": note}
 
 

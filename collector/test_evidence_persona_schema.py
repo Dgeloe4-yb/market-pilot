@@ -203,6 +203,40 @@ def migration_versions(con: sqlite3.Connection) -> list[int]:
     ]
 
 
+def apply_test_migrations(con: sqlite3.Connection, migrations) -> None:
+    """Apply an explicit migration prefix so the v2 contract stays isolated."""
+
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations("
+            "version INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at TEXT NOT NULL)"
+        )
+        for version, name, statements in migrations:
+            if con.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=?", (version,)
+            ).fetchone():
+                continue
+            for statement in statements:
+                con.execute(statement)
+            con.execute(
+                "INSERT INTO schema_migrations(version,name,applied_at) "
+                "VALUES(?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                (version, name),
+            )
+    except Exception:
+        con.rollback()
+        raise
+    else:
+        con.commit()
+
+
+MIGRATIONS_THROUGH_V2 = (
+    (1, "research_persistence_core", research_schema._MIGRATION_001),
+    (2, "research_evidence_personas", research_schema._MIGRATION_002),
+)
+
+
 class Migration002Tests(unittest.TestCase):
     def setUp(self) -> None:
         descriptor, self.db_path = tempfile.mkstemp(prefix="mp-m2-schema-", suffix=".db")
@@ -217,7 +251,7 @@ class Migration002Tests(unittest.TestCase):
                 os.remove(target)
 
     def test_migration_002_creates_complete_contract_without_personal_library(self):
-        apply_research_migrations(self.con)
+        apply_test_migrations(self.con, MIGRATIONS_THROUGH_V2)
 
         expected = {
             "provider_cache",
@@ -294,39 +328,30 @@ class Migration002Tests(unittest.TestCase):
         )
 
     def test_migration_is_reentrant_and_upgrades_a_version_1_database(self):
-        original_migration_002 = research_schema._MIGRATION_002
-        try:
-            research_schema._MIGRATION_002 = ()
-            apply_research_migrations(self.con)
-            self.con.execute("DELETE FROM schema_migrations WHERE version=2")
-            self.con.commit()
-        finally:
-            research_schema._MIGRATION_002 = original_migration_002
-
-        apply_research_migrations(self.con)
-        apply_research_migrations(self.con)
+        apply_test_migrations(self.con, MIGRATIONS_THROUGH_V2[:1])
+        apply_test_migrations(self.con, MIGRATIONS_THROUGH_V2)
+        apply_test_migrations(self.con, MIGRATIONS_THROUGH_V2)
         self.assertEqual(migration_versions(self.con), [1, 2])
         self.assertIn("source_snapshots", table_names(self.con))
 
     def test_migration_002_failure_rolls_back_every_version_2_object(self):
-        original_migration_002 = research_schema._MIGRATION_002
-        try:
-            research_schema._MIGRATION_002 = ()
-            apply_research_migrations(self.con)
-            self.con.execute("DELETE FROM schema_migrations WHERE version=2")
-            self.con.commit()
-            version_1_tables = table_names(self.con)
-
-            research_schema._MIGRATION_002 = (
+        apply_test_migrations(self.con, MIGRATIONS_THROUGH_V2[:1])
+        version_1_tables = table_names(self.con)
+        failing_migrations = (
+            MIGRATIONS_THROUGH_V2[0],
+            (
+                2,
+                "research_evidence_personas",
+                (
                 "CREATE TABLE partial_v2(id TEXT PRIMARY KEY)",
                 "CREATE TABL invalid_sql",
-            )
-            with self.assertRaises(sqlite3.OperationalError):
-                apply_research_migrations(self.con)
-            self.assertEqual(migration_versions(self.con), [1])
-            self.assertEqual(table_names(self.con), version_1_tables)
-        finally:
-            research_schema._MIGRATION_002 = original_migration_002
+                ),
+            ),
+        )
+        with self.assertRaises(sqlite3.OperationalError):
+            apply_test_migrations(self.con, failing_migrations)
+        self.assertEqual(migration_versions(self.con), [1])
+        self.assertEqual(table_names(self.con), version_1_tables)
 
     def test_provider_cache_enforces_json_ttl_and_exact_utf8_byte_count(self):
         apply_research_migrations(self.con)

@@ -13,6 +13,57 @@ DS_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-pro"
 MIN_VOICED = 3          # 有效表态少于此 → 退化为 uncovered，不调 LLM、不编维度
 
+
+def compute_viewpoint_stats(responses, viewpoint_groups):
+    """Recompute group counts from an exhaustive primary-group assignment.
+
+    Semantic grouping belongs to the report model. Code owns membership
+    integrity and every numeric value: each successful response must occur in
+    exactly one group, while failed responses never enter the denominator.
+    """
+
+    successful_ids = {
+        response.get("id")
+        for response in responses
+        if response.get("response_status") == "success"
+    }
+    if None in successful_ids:
+        raise ValueError("successful responses require IDs")
+    if not isinstance(viewpoint_groups, (list, tuple)):
+        raise ValueError("viewpoint_groups must be an array")
+
+    assigned = set()
+    groups = []
+    for group in viewpoint_groups:
+        if not isinstance(group, dict) or set(group) != {"label", "response_ids"}:
+            raise ValueError("viewpoint group has invalid fields")
+        label = group["label"]
+        response_ids = group["response_ids"]
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("viewpoint group label must be non-empty")
+        if not isinstance(response_ids, (list, tuple)) or not response_ids:
+            raise ValueError("viewpoint group must contain responses")
+        if any(
+            not isinstance(response_id, str)
+            or response_id not in successful_ids
+            or response_id in assigned
+            for response_id in response_ids
+        ):
+            raise ValueError("viewpoint group membership is invalid")
+        assigned.update(response_ids)
+        groups.append(
+            {
+                "tag": label.strip(),
+                "count": len(response_ids),
+                "percentage": round(
+                    len(response_ids) * 100.0 / len(successful_ids), 6
+                ),
+            }
+        )
+    if assigned != successful_ids:
+        raise ValueError("viewpoint groups do not cover successful responses")
+    return {"denominator": len(successful_ids), "groups": groups}
+
 SYS_EN = """You are a rigorous market research analyst. You will receive numbered respondent statements about one question.
 Complete two tasks using only these statements:
 1. Infer 5-8 concise English subtopics that respondents actually discussed. Do not use a preset checklist. Do not add themes that are absent.

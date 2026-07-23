@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import httpx
 
@@ -513,6 +514,62 @@ class ModelClient(_ProviderClientBase):
             raise ValueError(
                 "query planner input differs from the frozen run plan"
             )
+
+    def generate_json_many(
+        self, keyed_requests: Iterable[tuple[str, ModelRequest]]
+    ) -> Iterator[tuple[str, ModelResult | Exception]]:
+        """Yield each keyed result as it completes without aborting peer calls."""
+
+        if isinstance(keyed_requests, (str, bytes, Mapping)):
+            raise TypeError("keyed_requests must be an iterable of key/request pairs")
+        items = tuple(keyed_requests)
+        validated = []
+        seen = set()
+        for item in items:
+            if not isinstance(item, tuple) or len(item) != 2:
+                raise TypeError("each batch item must be a key/request pair")
+            key, request = item
+            key = _required_text(key, "batch key")
+            if key in seen:
+                raise ValueError("batch keys must be unique")
+            if not isinstance(request, ModelRequest):
+                raise TypeError("batch requests must be ModelRequest values")
+            seen.add(key)
+            validated.append((key, request))
+
+        max_workers = int(self.config.model.max_concurrency)
+        executor = ThreadPoolExecutor(max_workers=max_workers)
+        pending_requests = iter(validated)
+        futures = {}
+
+        def submit_next():
+            try:
+                key, request = next(pending_requests)
+            except StopIteration:
+                return False
+            futures[executor.submit(self.generate_json, request)] = key
+            return True
+
+        try:
+            for _ in range(max_workers):
+                if not submit_next():
+                    break
+            while futures:
+                future = next(as_completed(tuple(futures)))
+                key = futures.pop(future)
+                try:
+                    result = future.result()
+                except Exception as error:
+                    result = error
+                yield key, result
+                submit_next()
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            executor.shutdown(wait=True)
 
     def generate_json(self, request: ModelRequest) -> ModelResult:
         if not isinstance(request, ModelRequest):

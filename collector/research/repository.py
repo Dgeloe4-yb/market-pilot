@@ -1,5 +1,6 @@
 """SQLite repository for realtime research orchestration."""
 
+import hashlib
 import json
 import math
 import re
@@ -30,6 +31,7 @@ LEASED_STATUSES = (*ACTIVE_STATUSES, "cancel_requested")
 TERMINAL_STATUSES = ("report_ready", "cancelled", "failed")
 RESERVATION_REF_TYPE = "reservation_claim_epoch"
 ORPHANED_RESERVATION = "orphaned_reservation"
+REPORT_LOCALIZATION_STAGE = "report_localization"
 RETRYABLE_PROVIDER_ERRORS = frozenset(
     {"timeout", "rate_limited", "provider_unavailable"}
 )
@@ -61,6 +63,61 @@ class ProviderBudgetExceeded(RuntimeError):
     code = "hard_budget"
 
 
+class LocalizationSourceIntegrityError(RuntimeError):
+    """Raised after a localization source is atomically failed closed."""
+
+
+def _canonical_json_hash(raw_json) -> str:
+    if not isinstance(raw_json, str):
+        raise ValueError("canonical JSON source must be text")
+    value = json.loads(raw_json)
+    canonical = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def localization_source_is_valid(source) -> bool:
+    """Validate the complete frozen binding shared by enqueue/claim/reserve."""
+
+    try:
+        expected_job_key = (
+            f"{source['study_run_id']}:report_localization:"
+            f"{source['report_version_id']}:{source['target_locale']}:"
+            f"{source['translator_version']}"
+        )
+        report_hash = _canonical_json_hash(source["report_json"])
+        version_hash = _canonical_json_hash(source["version_content_json"])
+        return (
+            source["run_status"] == "report_ready"
+            and source["report_user_id"] == source["run_user_id"]
+            and source["report_id"] == source["user_report_id"]
+            and source["report_id"] == source["run_report_id"]
+            and source["report_id"] == source["version_report_id"]
+            and source["study_run_id"] == source["run_id"]
+            and source["study_run_id"] == source["version_run_id"]
+            and source["report_version_id"] == source["version_id"]
+            and source["target_locale"] in {"en", "zh-CN"}
+            and source["user_source_locale"] in {"en", "zh-CN"}
+            and source["version_source_locale"]
+            == source["user_source_locale"]
+            and source["target_locale"] != source["user_source_locale"]
+            and source["localization_schema"]
+            == source["translator_version"]
+            and source["job_key"] == expected_job_key
+            and report_hash == source["source_hash"]
+            and report_hash == source["user_source_hash"]
+            and version_hash == source["version_source_hash"]
+            and version_hash == source["stored_version_source_hash"]
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
 def _claim_locked(operation):
     """Serialize one repository instance's claim token with its DB checks."""
 
@@ -79,6 +136,7 @@ class StudyRepository:
         self.db_path = db_path
         self._claim_lock = threading.RLock()
         self._claim_tokens = {}
+        self._localization_claim_tokens = {}
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.db_path)
@@ -382,6 +440,159 @@ class StudyRepository:
         finally:
             con.close()
 
+    def is_atomically_published_report(
+        self, run_id: str, owner_user_id: int, checkpoint: dict
+    ) -> bool:
+        """Validate one report-ready terminal closure in a consistent read."""
+
+        expected_keys = {
+            "schema_version",
+            "panel_snapshot_id",
+            "report_id",
+            "report_version_id",
+            "success_count",
+            "technical_failure_count",
+        }
+        if (
+            not isinstance(run_id, str)
+            or not run_id.strip()
+            or type(owner_user_id) is not int
+            or owner_user_id <= 0
+            or not isinstance(checkpoint, dict)
+            or set(checkpoint) != expected_keys
+            or type(checkpoint["schema_version"]) is not int
+            or checkpoint["schema_version"] != 1
+            or not isinstance(checkpoint["panel_snapshot_id"], str)
+            or not checkpoint["panel_snapshot_id"].strip()
+            or type(checkpoint["report_id"]) is not int
+            or checkpoint["report_id"] <= 0
+            or not isinstance(checkpoint["report_version_id"], str)
+            or not checkpoint["report_version_id"].strip()
+            or type(checkpoint["success_count"]) is not int
+            or checkpoint["success_count"] <= 0
+            or type(checkpoint["technical_failure_count"]) is not int
+            or checkpoint["technical_failure_count"] < 0
+        ):
+            return False
+        checkpoint_json = json.dumps(
+            checkpoint,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+        def canonical_object(raw: object) -> str | None:
+            if not isinstance(raw, str):
+                return None
+            value = json.loads(raw)
+            if not isinstance(value, dict):
+                return None
+            return json.dumps(
+                value,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+
+        con = self._connect()
+        try:
+            con.execute("PRAGMA query_only=ON")
+            con.execute("BEGIN")
+            run = con.execute(
+                "SELECT user_id,status,current_step,report_id,lease_owner,"
+                "lease_expires_at,heartbeat_at,error_code FROM study_runs WHERE id=?",
+                (run_id,),
+            ).fetchone()
+            if (
+                run is None
+                or run["user_id"] != owner_user_id
+                or run["status"] != "report_ready"
+                or run["current_step"] is not None
+                or run["report_id"] != checkpoint["report_id"]
+                or run["lease_owner"] is not None
+                or run["lease_expires_at"] is not None
+                or run["heartbeat_at"] is not None
+                or run["error_code"] is not None
+            ):
+                return False
+
+            panel = con.execute(
+                "SELECT study_run_id FROM study_panel_snapshots WHERE id=?",
+                (checkpoint["panel_snapshot_id"],),
+            ).fetchone()
+            if panel is None or panel["study_run_id"] != run_id:
+                return False
+
+            user_report = con.execute(
+                "SELECT user_id,report_json,source_locale,source_hash "
+                "FROM user_reports WHERE id=?",
+                (checkpoint["report_id"],),
+            ).fetchone()
+            if user_report is None or user_report["user_id"] != owner_user_id:
+                return False
+
+            report_version = con.execute(
+                "SELECT id,report_id,version_no,study_run_id,panel_snapshot_id,"
+                "source_locale,content_json,source_hash FROM report_versions WHERE id=?",
+                (checkpoint["report_version_id"],),
+            ).fetchone()
+            if (
+                report_version is None
+                or report_version["id"] != checkpoint["report_version_id"]
+                or report_version["report_id"] != checkpoint["report_id"]
+                or type(report_version["version_no"]) is not int
+                or report_version["version_no"] <= 0
+                or report_version["study_run_id"] != run_id
+                or report_version["panel_snapshot_id"]
+                != checkpoint["panel_snapshot_id"]
+                or report_version["source_locale"] not in {"en", "zh-CN"}
+                or user_report["source_locale"] != report_version["source_locale"]
+            ):
+                return False
+
+            internal_json = canonical_object(report_version["content_json"])
+            projection_json = canonical_object(user_report["report_json"])
+            if (
+                internal_json is None
+                or projection_json is None
+                or report_version["content_json"] != internal_json
+                or user_report["report_json"] != projection_json
+                or report_version["source_hash"]
+                != hashlib.sha256(internal_json.encode("utf-8")).hexdigest()
+                or user_report["source_hash"]
+                != hashlib.sha256(projection_json.encode("utf-8")).hexdigest()
+            ):
+                return False
+
+            step = con.execute(
+                "SELECT status,checkpoint_json,error_code FROM study_steps "
+                "WHERE study_run_id=? AND step_name='synthesizing'",
+                (run_id,),
+            ).fetchone()
+            if (
+                step is None
+                or step["status"] != "completed"
+                or step["error_code"] is not None
+                or step["checkpoint_json"] != checkpoint_json
+            ):
+                return False
+            durable_checkpoint = json.loads(step["checkpoint_json"])
+            return (
+                isinstance(durable_checkpoint, dict)
+                and set(durable_checkpoint) == expected_keys
+                and durable_checkpoint["panel_snapshot_id"]
+                == checkpoint["panel_snapshot_id"]
+                and durable_checkpoint["report_id"] == checkpoint["report_id"]
+                and durable_checkpoint["report_version_id"]
+                == checkpoint["report_version_id"]
+            )
+        except (json.JSONDecodeError, sqlite3.Error, TypeError, ValueError):
+            return False
+        finally:
+            con.close()
+
     def get_run_by_idempotency_for_user(
         self, user_id, idempotency_key
     ) -> dict | None:
@@ -599,6 +810,375 @@ class StudyRepository:
                 self._claim_tokens[run_id] = (worker_id, now)
                 return True
             return False
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @staticmethod
+    def _localization_source_row(con, localization_id):
+        return con.execute(
+            "SELECT rl.id AS localization_id,rl.report_id,rl.target_locale,"
+            "rl.status,rl.source_hash,rl.translator_version,rl.attempt_count,"
+            "j.study_run_id,j.report_version_id,j.version_source_hash,j.job_key,"
+            "ur.id AS user_report_id,ur.user_id AS report_user_id,ur.report_json,"
+            "ur.source_hash AS user_source_hash,"
+            "ur.source_locale AS user_source_locale,ur.localization_schema,"
+            "sr.id AS run_id,sr.user_id AS run_user_id,"
+            "sr.status AS run_status,sr.report_id AS run_report_id,"
+            "rv.id AS version_id,rv.report_id AS version_report_id,"
+            "rv.study_run_id AS version_run_id,"
+            "rv.content_json AS version_content_json,"
+            "rv.source_hash AS stored_version_source_hash,"
+            "rv.source_locale AS version_source_locale "
+            "FROM report_localizations rl JOIN report_localization_jobs j "
+            "ON j.localization_id=rl.id JOIN user_reports ur ON ur.id=rl.report_id "
+            "JOIN study_runs sr ON sr.id=j.study_run_id "
+            "JOIN report_versions rv ON rv.id=j.report_version_id "
+            "WHERE rl.id=?",
+            (localization_id,),
+        ).fetchone()
+
+    @staticmethod
+    def _fail_localization_source_locked(con, localization_id, now):
+        con.execute(
+            "UPDATE report_localizations SET status='failed',content_json=NULL,"
+            "error_code='source_integrity_failed',updated_at=? WHERE id=?",
+            (now, localization_id),
+        )
+        con.execute(
+            "UPDATE report_localization_jobs SET lease_owner=NULL,"
+            "lease_expires_at=NULL,heartbeat_at=NULL WHERE localization_id=?",
+            (localization_id,),
+        )
+
+    @_claim_locked
+    def claim_next_localization(self, worker_id, now, lease_seconds) -> dict | None:
+        """Claim one pending or stale M3 localization without reopening its run."""
+
+        now = self._time(now)
+        lease_expires_at = self._lease_expiry(now, lease_seconds)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            required_tables = con.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' "
+                "AND name IN ('report_localizations','user_reports')"
+            ).fetchone()[0]
+            if required_tables != 2:
+                con.commit()
+                return None
+            candidate = con.execute(
+                "SELECT rl.id AS localization_id "
+                "FROM report_localizations rl JOIN report_localization_jobs j "
+                "ON j.localization_id=rl.id "
+                "WHERE rl.status='pending' "
+                "AND (j.lease_owner IS NULL OR j.lease_expires_at IS NULL "
+                "OR j.lease_expires_at<=?) "
+                "ORDER BY rl.created_at,rl.id LIMIT 1",
+                (now,),
+            ).fetchone()
+            if candidate is None:
+                con.commit()
+                return None
+            source = self._localization_source_row(
+                con, candidate["localization_id"]
+            )
+            if source is None or not localization_source_is_valid(source):
+                self._fail_localization_source_locked(
+                    con, candidate["localization_id"], now
+                )
+                con.commit()
+                return {
+                    "localization_id": candidate["localization_id"],
+                    "integrity_error": "source_integrity_failed",
+                }
+            cursor = con.execute(
+                "UPDATE report_localization_jobs SET lease_owner=?,lease_expires_at=?,"
+                "heartbeat_at=? WHERE localization_id=? "
+                "AND (lease_owner IS NULL OR lease_expires_at IS NULL "
+                "OR lease_expires_at<=?)",
+                (
+                    worker_id, lease_expires_at, now,
+                    candidate["localization_id"], now,
+                ),
+            )
+            if cursor.rowcount != 1:
+                con.rollback()
+                return None
+            con.execute(
+                "UPDATE report_localizations SET claimed_at=?,"
+                "updated_at=?,attempt_count=attempt_count+1,error_code=NULL "
+                "WHERE id=? AND status='pending'",
+                (now, now, candidate["localization_id"]),
+            )
+            row = con.execute(
+                "SELECT rl.id AS localization_id,rl.report_id,rl.target_locale,"
+                "rl.status,rl.source_hash,rl.translator_version,rl.attempt_count,"
+                "j.study_run_id,j.report_version_id,j.version_source_hash,j.job_key,"
+                "ur.report_json,rv.source_locale "
+                "FROM report_localizations rl JOIN report_localization_jobs j "
+                "ON j.localization_id=rl.id JOIN user_reports ur ON ur.id=rl.report_id "
+                "JOIN report_versions rv ON rv.id=j.report_version_id "
+                "WHERE rl.id=?",
+                (candidate["localization_id"],),
+            ).fetchone()
+            con.commit()
+            result = dict(row)
+            result["report"] = json.loads(result.pop("report_json"))
+            self._localization_claim_tokens[result["study_run_id"]] = (
+                result["localization_id"], worker_id, now
+            )
+            return result
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @_claim_locked
+    def heartbeat_localization(
+        self, localization_id, worker_id, now, lease_seconds
+    ) -> bool:
+        now = self._time(now)
+        lease_expires_at = self._lease_expiry(now, lease_seconds)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            owned = next(
+                (
+                    (run_id, claim)
+                    for run_id, claim in self._localization_claim_tokens.items()
+                    if claim[0] == localization_id and claim[1] == worker_id
+                ),
+                None,
+            )
+            if owned is None:
+                con.commit()
+                return False
+            run_id, claim = owned
+            claim_token = claim[2]
+            old_reference = self._claim_reference(worker_id, claim_token)
+            new_reference = self._claim_reference(worker_id, now)
+            cursor = con.execute(
+                "UPDATE report_localization_jobs SET heartbeat_at=?,lease_expires_at=? "
+                "WHERE localization_id=? AND lease_owner=? AND heartbeat_at=? "
+                "AND lease_expires_at>? AND EXISTS(SELECT 1 FROM report_localizations rl "
+                "WHERE rl.id=localization_id AND rl.status='pending')",
+                (
+                    now, lease_expires_at, localization_id, worker_id,
+                    claim_token, now,
+                ),
+            )
+            if cursor.rowcount == 1:
+                con.execute(
+                    "UPDATE provider_calls SET response_ref_id=? WHERE study_run_id=? "
+                    "AND stage=? AND response_ref_type=? AND response_ref_id=?",
+                    (
+                        new_reference, run_id, REPORT_LOCALIZATION_STAGE,
+                        RESERVATION_REF_TYPE, old_reference,
+                    ),
+                )
+            con.commit()
+            if cursor.rowcount == 1:
+                self._localization_claim_tokens[run_id] = (
+                    localization_id, worker_id, now
+                )
+                return True
+            return False
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def _require_provider_claim(
+        self, con, run_id, stage, now, *, allow_cancel_requested=False
+    ):
+        """Return the live claim reference for a research step or localization."""
+
+        if stage == REPORT_LOCALIZATION_STAGE:
+            claim = self._localization_claim_tokens.get(run_id)
+            if claim is None:
+                raise LeaseOwnershipError(
+                    "this repository instance did not claim the localization"
+                )
+            localization_id, worker_id, claim_token = claim
+            row = con.execute(
+                "SELECT 1 FROM report_localization_jobs j "
+                "JOIN report_localizations rl ON rl.id=j.localization_id "
+                "WHERE j.localization_id=? AND j.study_run_id=? "
+                "AND j.lease_owner=? AND j.heartbeat_at=? AND j.lease_expires_at>? "
+                "AND rl.status='pending'",
+                (
+                    localization_id, run_id, worker_id, claim_token, now,
+                ),
+            ).fetchone()
+            if row is None:
+                raise LeaseOwnershipError(
+                    "worker does not own a live localization claim epoch"
+                )
+            source = self._localization_source_row(con, localization_id)
+            if source is None or not localization_source_is_valid(source):
+                self._fail_localization_source_locked(
+                    con, localization_id, now
+                )
+                return None
+            return self._claim_reference(worker_id, claim_token)
+
+        run = con.execute(
+            "SELECT status,current_step FROM study_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        if run is None:
+            raise LookupError("run not found")
+        allowed_statuses = (
+            LEASED_STATUSES if allow_cancel_requested else ACTIVE_STATUSES
+        )
+        if run["status"] not in allowed_statuses:
+            raise InvalidTransition(
+                f"provider call forbidden while run is {run['status']!r}"
+            )
+        if run["current_step"] != stage:
+            raise InvalidTransition(
+                f"provider stage {stage!r} is not current step {run['current_step']!r}"
+            )
+        claim = self._claim_tokens.get(run_id)
+        if claim is None:
+            raise LeaseOwnershipError("this repository instance did not claim the run")
+        worker_id, claim_token = claim
+        placeholders = ",".join("?" for _ in allowed_statuses)
+        live = con.execute(
+            "SELECT 1 FROM study_runs WHERE id=? AND lease_owner=? "
+            "AND heartbeat_at=? AND lease_expires_at>? AND current_step=? "
+            f"AND status IN ({placeholders})",
+            (
+                run_id, worker_id, claim_token, now, stage,
+                *allowed_statuses,
+            ),
+        ).fetchone()
+        if live is None:
+            raise LeaseOwnershipError("worker does not own a live claim epoch")
+        return self._claim_reference(worker_id, claim_token)
+
+    @_claim_locked
+    def complete_localization(
+        self, localization_id, worker_id, content, now
+    ) -> dict:
+        """Publish validated localized content under the live job lease."""
+
+        if not isinstance(content, dict):
+            raise TypeError("localized content must be an object")
+        content_json = json.dumps(
+            content, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        )
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            owned = next(
+                (
+                    (run_id, claim)
+                    for run_id, claim in self._localization_claim_tokens.items()
+                    if claim[0] == localization_id and claim[1] == worker_id
+                ),
+                None,
+            )
+            if owned is None:
+                raise LeaseOwnershipError(
+                    "this repository instance does not own the localization"
+                )
+            run_id, claim = owned
+            claim_token = claim[2]
+            live = con.execute(
+                "SELECT 1 FROM report_localization_jobs j "
+                "JOIN report_localizations rl ON rl.id=j.localization_id "
+                "WHERE j.localization_id=? AND j.study_run_id=? "
+                "AND j.lease_owner=? AND j.heartbeat_at=? AND j.lease_expires_at>? "
+                "AND rl.status='pending'",
+                (
+                    localization_id, run_id, worker_id, claim_token, now,
+                ),
+            ).fetchone()
+            if live is None:
+                raise LeaseOwnershipError("worker lost the localization lease")
+            source = self._localization_source_row(con, localization_id)
+            if source is None or not localization_source_is_valid(source):
+                self._fail_localization_source_locked(
+                    con, localization_id, now
+                )
+                con.commit()
+                self._localization_claim_tokens.pop(run_id, None)
+                return {
+                    "status": "failed",
+                    "error_code": "source_integrity_failed",
+                }
+            cursor = con.execute(
+                "UPDATE report_localizations SET status='ready',content_json=?,"
+                "updated_at=?,error_code=NULL WHERE id=? AND status='pending'",
+                (content_json, now, localization_id),
+            )
+            if cursor.rowcount != 1:
+                raise LeaseOwnershipError("localization was already finalized")
+            con.execute(
+                "UPDATE report_localization_jobs SET lease_owner=NULL,"
+                "lease_expires_at=NULL,heartbeat_at=NULL WHERE localization_id=?",
+                (localization_id,),
+            )
+            con.commit()
+            self._localization_claim_tokens.pop(run_id, None)
+            return {"status": "ready", "content_json": content_json}
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @_claim_locked
+    def fail_localization(
+        self, localization_id, worker_id, error_code, now
+    ) -> dict:
+        error_code = self._safe_error_code(error_code)
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            owned = next(
+                (
+                    (run_id, claim)
+                    for run_id, claim in self._localization_claim_tokens.items()
+                    if claim[0] == localization_id and claim[1] == worker_id
+                ),
+                None,
+            )
+            if owned is None:
+                raise LeaseOwnershipError(
+                    "this repository instance does not own the localization"
+                )
+            run_id, claim = owned
+            cursor = con.execute(
+                "UPDATE report_localizations SET status='failed',content_json=NULL,"
+                "updated_at=?,error_code=? WHERE id=? AND status='pending' "
+                "AND EXISTS(SELECT 1 FROM report_localization_jobs j "
+                "WHERE j.localization_id=report_localizations.id "
+                "AND j.study_run_id=? AND j.lease_owner=? AND j.heartbeat_at=? "
+                "AND j.lease_expires_at>?)",
+                (
+                    now, error_code, localization_id, run_id, worker_id,
+                    claim[2], now,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise LeaseOwnershipError("worker lost the localization lease")
+            con.execute(
+                "UPDATE report_localization_jobs SET lease_owner=NULL,"
+                "lease_expires_at=NULL,heartbeat_at=NULL WHERE localization_id=?",
+                (localization_id,),
+            )
+            con.commit()
+            self._localization_claim_tokens.pop(run_id, None)
+            return {"status": "failed", "error_code": error_code}
         except Exception:
             con.rollback()
             raise
@@ -1768,13 +2348,19 @@ class StudyRepository:
                     "provider call key refers to different work"
                 )
 
-            claim = self._claim_tokens.get(run_id)
-            if claim is None:
-                raise LeaseOwnershipError(
-                    "this repository instance did not reserve the call"
+            claim_reference = self._require_provider_claim(
+                con,
+                run_id,
+                stage,
+                authorization_now,
+                allow_cancel_requested=True,
+            )
+            if claim_reference is None:
+                con.commit()
+                self._localization_claim_tokens.pop(run_id, None)
+                raise LocalizationSourceIntegrityError(
+                    "localization source failed integrity validation"
                 )
-            worker_id, claim_token = claim
-            claim_reference = self._claim_reference(worker_id, claim_token)
             if (
                 provider_call["response_ref_type"] != RESERVATION_REF_TYPE
                 or provider_call["response_ref_id"] != claim_reference
@@ -1782,18 +2368,6 @@ class StudyRepository:
                 raise LeaseOwnershipError(
                     "provider reservation belongs to a stale claim epoch"
                 )
-            live_claim = con.execute(
-                "SELECT 1 FROM study_runs WHERE id=? AND lease_owner=? "
-                "AND heartbeat_at=? AND lease_expires_at>? AND current_step=? AND "
-                "status IN ('queued','collecting','screening','building_panel',"
-                "'answering','synthesizing','cancel_requested')",
-                (run_id, worker_id, claim_token, authorization_now, stage),
-            ).fetchone()
-            if live_claim is None:
-                raise LeaseOwnershipError(
-                    "provider reservation claim is no longer live"
-                )
-
             existing_cache = con.execute(
                 "SELECT expires_at FROM provider_cache WHERE cache_key=?",
                 (cache_key,),
@@ -1899,40 +2473,24 @@ class StudyRepository:
     ) -> dict:
         """Atomically reserve one external provider attempt before it is made."""
         started_at = self._time(started_at)
-        claim = self._claim_tokens.get(run_id)
-        placeholders = ",".join("?" for _ in ACTIVE_STATUSES)
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
-            run = con.execute(
-                "SELECT status,current_step FROM study_runs WHERE id=?", (run_id,)
-            ).fetchone()
-            if run is None:
-                raise LookupError("run not found")
-            if run["status"] not in ACTIVE_STATUSES:
+            if stage == REPORT_LOCALIZATION_STAGE and (
+                provider != "deepseek" or operation != "localize_report"
+            ):
                 raise InvalidTransition(
-                    f"provider call forbidden while run is {run['status']!r}"
+                    "localization claims authorize only the model localizer"
                 )
-            if run["current_step"] != stage:
-                raise InvalidTransition(
-                    f"provider stage {stage!r} is not current step {run['current_step']!r}"
+            claim_reference = self._require_provider_claim(
+                con, run_id, stage, started_at
+            )
+            if claim_reference is None:
+                con.commit()
+                self._localization_claim_tokens.pop(run_id, None)
+                raise LocalizationSourceIntegrityError(
+                    "localization source failed integrity validation"
                 )
-            if claim is None:
-                raise LeaseOwnershipError("this repository instance did not claim the run")
-            worker_id, claim_token = claim
-            claim_reference = self._claim_reference(worker_id, claim_token)
-            live_claim = con.execute(
-                "SELECT 1 FROM study_runs WHERE id=? AND lease_owner=? "
-                "AND heartbeat_at=? AND lease_expires_at>? "
-                "AND current_step=? "
-                f"AND status IN ({placeholders})",
-                (
-                    run_id, worker_id, claim_token, started_at, stage,
-                    *ACTIVE_STATUSES,
-                ),
-            ).fetchone()
-            if live_claim is None:
-                raise LeaseOwnershipError("worker does not own a live claim epoch")
 
             provider_call = con.execute(
                 "SELECT * FROM provider_calls WHERE idempotency_key=?",
@@ -1940,14 +2498,11 @@ class StudyRepository:
             ).fetchone()
             if provider_call is None:
                 provider_call_id = self._id()
-                cursor = con.execute(
+                con.execute(
                     "INSERT INTO provider_calls("
                     "id,study_run_id,idempotency_key,stage,provider,operation,request_hash,"
                     "status,attempt_count,response_ref_type,response_ref_id,started_at) "
-                    "SELECT ?,?,?,?,?,?,?,'reserved',?,?,?,? FROM study_runs "
-                    "WHERE id=? AND lease_owner=? AND heartbeat_at=? AND lease_expires_at>? "
-                    "AND current_step=? "
-                    f"AND status IN ({placeholders})",
+                    "VALUES(?,?,?,?,?,?,?,'reserved',?,?,?,?)",
                     (
                         provider_call_id,
                         run_id,
@@ -1960,16 +2515,8 @@ class StudyRepository:
                         RESERVATION_REF_TYPE,
                         claim_reference,
                         started_at,
-                        run_id,
-                        worker_id,
-                        claim_token,
-                        started_at,
-                        stage,
-                        *ACTIVE_STATUSES,
                     ),
                 )
-                if cursor.rowcount != 1:
-                    raise LeaseOwnershipError("worker lost the claim before reservation")
             else:
                 provider_call_id = provider_call["id"]
                 if (
@@ -2181,26 +2728,24 @@ class StudyRepository:
             ):
                 raise sqlite3.IntegrityError("provider call key refers to different work")
 
-            claim = self._claim_tokens.get(run_id)
-            if claim is None:
-                raise LeaseOwnershipError("this repository instance did not reserve the call")
-            worker_id, claim_token = claim
-            claim_reference = self._claim_reference(worker_id, claim_token)
+            claim_reference = self._require_provider_claim(
+                con,
+                run_id,
+                stage,
+                authorization_now,
+                allow_cancel_requested=True,
+            )
+            if claim_reference is None:
+                con.commit()
+                self._localization_claim_tokens.pop(run_id, None)
+                raise LocalizationSourceIntegrityError(
+                    "localization source failed integrity validation"
+                )
             if (
                 provider_call["response_ref_type"] != RESERVATION_REF_TYPE
                 or provider_call["response_ref_id"] != claim_reference
             ):
                 raise LeaseOwnershipError("provider reservation belongs to a stale claim epoch")
-            live_claim = con.execute(
-                "SELECT 1 FROM study_runs WHERE id=? AND lease_owner=? "
-                "AND heartbeat_at=? AND lease_expires_at>? AND current_step=? AND "
-                "status IN ('queued','collecting','screening','building_panel',"
-                "'answering','synthesizing','cancel_requested')",
-                (run_id, worker_id, claim_token, authorization_now, stage),
-            ).fetchone()
-            if live_claim is None:
-                raise LeaseOwnershipError("provider reservation claim is no longer live")
-
             cursor = con.execute(
                 "UPDATE usage_ledger SET final_status=?,request_units=?,input_tokens=?,"
                 "output_tokens=?,estimated_cost_microusd=?,started_at=?,completed_at=?,"

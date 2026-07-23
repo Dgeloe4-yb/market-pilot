@@ -12,8 +12,13 @@ import traceback
 
 EXPECTED_TABLES = [
     "app_users",
+    "custom_persona_drafts",
     "email_tokens",
     "evidence_items",
+    "finding_links",
+    "findings",
+    "persona_library_memberships",
+    "persona_responses",
     "persona_search",
     "persona_search_config",
     "persona_search_content",
@@ -25,12 +30,16 @@ EXPECTED_TABLES = [
     "personas",
     "provider_cache",
     "provider_calls",
+    "report_localization_jobs",
     "report_localizations",
+    "report_versions",
     "schema_migrations",
     "sessions",
     "source_snapshots",
     "study_candidates",
     "study_drafts",
+    "study_panel_members",
+    "study_panel_snapshots",
     "study_runs",
     "study_source_observations",
     "study_steps",
@@ -53,6 +62,15 @@ RESEARCH_TABLES = [
     "persona_versions",
     "persona_version_evidence",
     "persona_search",
+    "persona_library_memberships",
+    "custom_persona_drafts",
+    "study_panel_snapshots",
+    "study_panel_members",
+    "persona_responses",
+    "findings",
+    "finding_links",
+    "report_versions",
+    "report_localization_jobs",
 ]
 
 EXPECTED_COLUMNS = {
@@ -121,9 +139,52 @@ EXPECTED_COLUMNS = {
         "persona_version_id", "evidence_id", "evidence_role",
     ],
     "persona_search": ["persona_version_id", "body"],
+    "persona_library_memberships": [
+        "owner_user_id", "persona_id", "private_tags_json", "private_note",
+        "private_group", "created_at", "updated_at",
+    ],
+    "custom_persona_drafts": [
+        "id", "owner_user_id", "source_prompt", "provided_facts_json",
+        "structured_profile_json", "status", "confirmed_persona_id",
+        "created_at", "updated_at",
+    ],
+    "study_panel_snapshots": [
+        "id", "study_run_id", "target_size", "actual_size", "config_version",
+        "frozen_at",
+    ],
+    "study_panel_members": [
+        "id", "panel_snapshot_id", "panel_member_id", "persona_id",
+        "persona_version_id", "persona_type", "source_origin",
+        "selection_reason", "rank_json",
+    ],
+    "persona_responses": [
+        "id", "study_run_id", "panel_snapshot_id", "panel_member_id",
+        "persona_id", "persona_version_id", "persona_type", "response_status",
+        "response_text", "confidence", "evidence_refs_json", "uncertainty",
+        "dynamic_viewpoint_tags_json", "attempt_count", "error_code",
+        "created_at", "updated_at",
+    ],
+    "findings": [
+        "id", "study_run_id", "statement", "business_implication",
+        "evidence_status", "scope_text", "persona_type_breakdown_json",
+        "created_at",
+    ],
+    "finding_links": [
+        "id", "finding_id", "link_type", "response_id", "evidence_id",
+    ],
+    "report_versions": [
+        "id", "report_id", "version_no", "study_run_id", "panel_snapshot_id",
+        "source_locale", "content_json", "source_hash", "created_at",
+    ],
+    "report_localization_jobs": [
+        "localization_id", "study_run_id", "report_version_id",
+        "version_source_hash", "job_key", "lease_owner",
+        "lease_expires_at", "heartbeat_at",
+    ],
 }
 
 EXPECTED_INDEXES = {
+    ("report_localization_jobs", ("lease_expires_at", "localization_id")),
     ("study_runs", ("status", "created_at")),
     ("study_runs", ("user_id", "created_at")),
     ("study_steps", ("study_run_id", "status")),
@@ -138,6 +199,17 @@ EXPECTED_INDEXES = {
     ("personas", ("availability_status", "source_platform")),
     ("persona_versions", ("persona_id", "version_no")),
     ("persona_version_evidence", ("evidence_id",)),
+    ("finding_links", ("finding_id", "link_type", None, None)),
+    ("persona_versions", ("id", "persona_id")),
+    ("personas", ("id", "persona_type", "source_origin")),
+    ("study_panel_snapshots", ("id", "study_run_id")),
+    (
+        "study_panel_members",
+        (
+            "panel_snapshot_id", "panel_member_id", "persona_id",
+            "persona_version_id", "persona_type",
+        ),
+    ),
 }
 
 EXPECTED_FOREIGN_KEYS = {
@@ -173,6 +245,52 @@ EXPECTED_FOREIGN_KEYS = {
         ("persona_version_id", "persona_versions", "id"),
         ("evidence_id", "evidence_items", "id"),
     },
+    "persona_library_memberships": {
+        ("owner_user_id", "app_users", "id"),
+        ("persona_id", "personas", "id"),
+    },
+    "custom_persona_drafts": {
+        ("owner_user_id", "app_users", "id"),
+        ("confirmed_persona_id", "personas", "id"),
+    },
+    "study_panel_snapshots": {("study_run_id", "study_runs", "id")},
+    "study_panel_members": {
+        ("panel_snapshot_id", "study_panel_snapshots", "id"),
+        ("persona_id", "personas", "id"),
+        ("persona_type", "personas", "persona_type"),
+        ("source_origin", "personas", "source_origin"),
+        ("persona_id", "persona_versions", "persona_id"),
+        ("persona_version_id", "persona_versions", "id"),
+    },
+    "persona_responses": {
+        ("study_run_id", "study_runs", "id"),
+        ("study_run_id", "study_panel_snapshots", "study_run_id"),
+        ("panel_snapshot_id", "study_panel_snapshots", "id"),
+        ("panel_snapshot_id", "study_panel_members", "panel_snapshot_id"),
+        ("panel_member_id", "study_panel_members", "panel_member_id"),
+        ("persona_id", "study_panel_members", "persona_id"),
+        ("persona_version_id", "study_panel_members", "persona_version_id"),
+        ("persona_type", "study_panel_members", "persona_type"),
+        ("persona_id", "personas", "id"),
+        ("persona_version_id", "persona_versions", "id"),
+    },
+    "findings": {("study_run_id", "study_runs", "id")},
+    "finding_links": {
+        ("finding_id", "findings", "id"),
+        ("response_id", "persona_responses", "id"),
+        ("evidence_id", "evidence_items", "id"),
+    },
+    "report_versions": {
+        ("report_id", "user_reports", "id"),
+        ("study_run_id", "study_runs", "id"),
+        ("study_run_id", "study_panel_snapshots", "study_run_id"),
+        ("panel_snapshot_id", "study_panel_snapshots", "id"),
+    },
+    "report_localization_jobs": {
+        ("localization_id", "report_localizations", "id"),
+        ("study_run_id", "study_runs", "id"),
+        ("report_version_id", "report_versions", "id"),
+    },
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -192,6 +310,16 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "persona_versions": {
         ("persona_id", "version_no"),
         ("persona_id", "evidence_digest"),
+    },
+    "study_panel_snapshots": {("study_run_id",)},
+    "study_panel_members": {
+        ("panel_snapshot_id", "panel_member_id"),
+        ("panel_snapshot_id", "persona_id"),
+    },
+    "persona_responses": {("study_run_id", "panel_member_id")},
+    "report_versions": {
+        ("report_id", "version_no"),
+        ("study_run_id",),
     },
 }
 
@@ -339,7 +467,7 @@ def run_tests():
             check("wal", con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             check("foreign keys", con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             check("busy timeout", con.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
-            check("migration versions", migration_versions(con), [1, 2])
+            check("migration versions", migration_versions(con), [1, 2, 3, 4])
             check("idempotent schema", table_names(con), EXPECTED_TABLES)
 
             legacy_user = con.execute(
@@ -587,7 +715,7 @@ def run_tests():
                 check(
                     "concurrent initialization records version once",
                     migration_versions(concurrent_con),
-                    [1, 2],
+                    [1, 2, 3, 4],
                 )
                 check(
                     "concurrent initialization schema complete",

@@ -44,7 +44,7 @@ QUESTION = "研究咖啡订阅用户体验"
 PLAN = {
     "research_question": QUESTION,
     "output_locale": "zh-CN",
-    "config_version": "realtime-pipeline-v1-candidate-2",
+    "config_version": "realtime-pipeline-v1-candidate-3",
 }
 
 
@@ -335,7 +335,7 @@ class HandlerContractTests(unittest.TestCase):
             self.assertEqual(planner.calls, 0)
             self.assertEqual(collector.seen_checkpoints, [])
 
-    def test_registry_contains_only_m2_handlers_and_m1_probe_stays_disabled(self):
+    def test_explicit_m2_dependencies_stay_narrow_and_default_registry_is_complete(self):
         handlers = build_handlers(
             self.dependencies(
                 CountingPlanner(),
@@ -350,7 +350,13 @@ class HandlerContractTests(unittest.TestCase):
                     self.config, repo=self.repo, clock=self.clock
                 )
             ),
-            {"collecting", "screening"},
+            {
+                "collecting",
+                "screening",
+                "building_panel",
+                "answering",
+                "synthesizing",
+            },
         )
 
 

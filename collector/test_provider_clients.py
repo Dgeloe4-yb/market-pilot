@@ -23,7 +23,7 @@ from research.config import ConfigSection, PipelineConfig
 from research.dto import AccountDTO, CommentPageDTO, SearchPageDTO
 from research.errors import ProviderError
 from research.evidence import canonical_request_json, provider_request_hash
-from research.model_client import ModelClient, ModelRequest
+from research.model_client import ModelClient, ModelRequest, ModelResult
 from research.rednote_client import REDnoteClient
 from research.repository import (
     LeaseOwnershipError,
@@ -1074,6 +1074,198 @@ class ProviderClientTests(unittest.TestCase):
         )
         self.assertEqual(replay.generate_json(request), result)
         self.assertEqual(len(replay_handler.requests), 0)
+
+    def test_model_batch_uses_configured_concurrency_and_yields_all_results(self):
+        lock = threading.Lock()
+        release = threading.Event()
+        observed = {"active": 0, "maximum": 0, "calls": 0}
+
+        def handler(request):
+            body = json.loads(request.content)
+            marker = body["messages"][0]["content"]
+            with lock:
+                observed["active"] += 1
+                observed["calls"] += 1
+                observed["maximum"] = max(observed["maximum"], observed["active"])
+                if observed["active"] == 2:
+                    release.set()
+            try:
+                if not release.wait(1):
+                    raise AssertionError("model batch did not reach configured concurrency")
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": json.dumps({"marker": marker})}}],
+                        "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                    },
+                    request=request,
+                )
+            finally:
+                with lock:
+                    observed["active"] -= 1
+
+        config = config_with(model={"max_concurrency": 2, "max_retries": 0})
+        client = ModelClient(
+            repository=self.repo,
+            config=config,
+            study_run_id=self.run["id"],
+            stage="collecting",
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+            api_key="fixture",
+            now=lambda: NOW,
+        )
+        keyed = tuple(
+            (
+                marker,
+                ModelRequest(
+                    call_key=f"model:batch:{marker}",
+                    operation="batch_concurrency",
+                    messages=({"role": "user", "content": marker},),
+                    max_tokens=16,
+                    temperature=0.0,
+                ),
+            )
+            for marker in ("a", "b", "c")
+        )
+
+        results = dict(client.generate_json_many(keyed))
+
+        self.assertEqual(observed, {"active": 0, "maximum": 2, "calls": 3})
+        self.assertEqual(set(results), {"a", "b", "c"})
+        self.assertTrue(all(isinstance(result, ModelResult) for result in results.values()))
+        self.assertEqual({result.data["marker"] for result in results.values()}, {"a", "b", "c"})
+
+    def test_model_batch_returns_one_exception_without_aborting_other_keys(self):
+        def handler(request):
+            marker = json.loads(request.content)["messages"][0]["content"]
+            content = "not-json" if marker == "bad" else json.dumps({"marker": marker})
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                },
+                request=request,
+            )
+
+        config = config_with(model={"max_concurrency": 2, "max_retries": 0})
+        client = ModelClient(
+            repository=self.repo,
+            config=config,
+            study_run_id=self.run["id"],
+            stage="collecting",
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+            api_key="fixture",
+            now=lambda: NOW,
+        )
+        keyed = tuple(
+            (
+                marker,
+                ModelRequest(
+                    call_key=f"model:isolated:{marker}",
+                    operation="batch_isolation",
+                    messages=({"role": "user", "content": marker},),
+                    max_tokens=16,
+                    temperature=0.0,
+                ),
+            )
+            for marker in ("bad", "good")
+        )
+
+        results = dict(client.generate_json_many(keyed))
+
+        self.assertIsInstance(results["good"], ModelResult)
+        self.assertIsInstance(results["bad"], ProviderError)
+        self.assertEqual(results["bad"].code, "invalid_response")
+        self.assertEqual(
+            sorted(
+                row["final_status"]
+                for row in rows(
+                    self.db_path,
+                    "SELECT final_status FROM usage_ledger WHERE provider='deepseek'",
+                )
+            ),
+            ["succeeded", "technical_failure"],
+        )
+
+    def test_model_batch_cancel_blocks_queued_http_calls(self):
+        observed = {"http_calls": 0}
+
+        def handler(request):
+            observed["http_calls"] += 1
+            self.repo.request_cancel(1, self.run["id"], NOW)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": "{}"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                },
+                request=request,
+            )
+
+        config = config_with(model={"max_concurrency": 1, "max_retries": 0})
+        client = ModelClient(
+            repository=self.repo,
+            config=config,
+            study_run_id=self.run["id"],
+            stage="collecting",
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+            api_key="fixture",
+            now=lambda: NOW,
+        )
+        keyed = tuple(
+            (
+                marker,
+                ModelRequest(
+                    call_key=f"model:cancel-batch:{marker}",
+                    operation="batch_cancel",
+                    messages=({"role": "user", "content": marker},),
+                    max_tokens=16,
+                    temperature=0.0,
+                ),
+            )
+            for marker in ("first", "second", "third")
+        )
+
+        results = dict(client.generate_json_many(keyed))
+
+        self.assertEqual(observed["http_calls"], 1)
+        self.assertEqual(
+            sum(isinstance(result, ModelResult) for result in results.values()), 1
+        )
+        cancelled = [
+            result for result in results.values() if isinstance(result, ProviderError)
+        ]
+        self.assertEqual([error.code for error in cancelled], ["cancelled", "cancelled"])
+
+    def test_model_batch_interrupt_cancels_queued_calls_and_reraises(self):
+        valid = {
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+        config = config_with(model={"max_concurrency": 1, "max_retries": 0})
+        client, handler = self.model(
+            [KeyboardInterrupt(), valid, valid],
+            config=config,
+        )
+        keyed = tuple(
+            (
+                marker,
+                ModelRequest(
+                    call_key=f"model:interrupt-batch:{marker}",
+                    operation="batch_interrupt",
+                    messages=({"role": "user", "content": marker},),
+                    max_tokens=16,
+                    temperature=0.0,
+                ),
+            )
+            for marker in ("first", "second", "third")
+        )
+
+        with self.assertRaises(KeyboardInterrupt):
+            list(client.generate_json_many(keyed))
+
+        self.assertEqual(len(handler.requests), 1)
 
     def test_model_retries_retryable_failures_and_rejects_invalid_json_without_retry(self):
         request = ModelRequest(

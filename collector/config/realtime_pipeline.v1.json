@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "config_version": "realtime-pipeline-v1-candidate-2",
+  "config_version": "realtime-pipeline-v1-candidate-3",
   "calibration_status": "candidate",
   "allowed_statuses": ["queued", "collecting", "screening", "building_panel", "answering", "synthesizing", "report_ready", "cancel_requested", "cancelled", "failed"],
   "panel": {"target_size": 200},
@@ -8,7 +8,7 @@
   "query_planner": {"max_directions": 8, "max_expansion_rounds": 3, "low_yield_rounds": 2, "max_tokens": 1800},
   "collection": {"time_limit_seconds": 1800, "minimum_new_personas_per_round": 1, "relevance_max_tokens": 160},
   "rednote": {"max_concurrency": 4, "timeout_seconds": 30, "max_retries": 3, "max_pages_per_direction": 5},
-  "model": {"max_concurrency": 8, "timeout_seconds": 120, "max_retries": 2},
+  "model": {"max_concurrency": 8, "timeout_seconds": 120, "max_retries": 2, "response_max_tokens": 700, "response_temperature": 0.2, "report_max_tokens": 4000, "report_temperature": 0.2},
   "budget": {"soft_provider_calls": 480, "hard_provider_calls": 600, "soft_model_calls": 220, "hard_model_calls": 260, "hard_input_tokens": 3000000, "hard_output_tokens": 1500000},
   "retention": {"candidate_days": 7, "raw_response_days": 1, "temporary_file_days": 1, "ephemeral_byte_budget": 2147483648},
   "quality": {"minimum_score": 0.55, "richness_weight": 0.15, "expression_weight": 0.45, "identity_weight": 0.20, "attribution_weight": 0.20},

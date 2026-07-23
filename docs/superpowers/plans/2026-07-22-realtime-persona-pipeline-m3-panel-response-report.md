@@ -24,6 +24,8 @@
 
 **Files:**
 - Modify: `collector/research/schema.py`
+- Modify: `collector/test_research_schema.py`（仅同步 migration 003 的精确版本、对象、列、外键、唯一约束与回滚断言；保留 M1/M2 兼容、并发和 legacy 数据覆盖）
+- Modify: `collector/test_evidence_persona_schema.py`（将 migration 002 专属断言显式隔离到 001→002 前缀；不得把“无个人库”的 M2 契约错误改写成全量 003 期望）
 - Create: `collector/test_panel_report_schema.py`
 
 **Database migration:** migration 003；创建个人 Persona 库、自建 Persona 草稿/版本、面板快照/成员、回答、动态观点、Finding、报告版本和证据关联表。
@@ -168,7 +170,13 @@ CREATE TABLE report_versions(
 
 - [ ] **Step 3: 验证迁移幂等**
 
-Run: `python test_panel_report_schema.py`
+Run:
+
+```powershell
+python test_panel_report_schema.py
+python test_research_schema.py
+python test_evidence_persona_schema.py
+```
 
 Expected: 全部 PASS；旧 `user_reports` 与 `report_localizations` 保持可读。
 
@@ -184,6 +192,8 @@ Expected: 全部 PASS；旧 `user_reports` 与 `report_localizations` 保持可�
 - Create: `collector/test_persona_library.py`
 
 **Database migration:** 无；服务使用 migration 002–003 的 Persona、个人库和自建 Persona 表。
+
+**接口校准（2026-07-23）：** `POST /api/personas/custom/draft` 对外严格接收 child SPEC §5.2 冻结的 `name`、自然语言 `description` 和可选 `provided_facts`。默认路径不产生 DeepSeek 调用，而是仅从这些用户明确输入生成最小安全草稿；可注入纯本地 `structurer.structure(payload) -> dict` 做受限结构化增强，但 Python validator 必须将 `facts` 精确恢复为 `provided_facts`，并只接受可由用户显式文本验证的 trait。原因是 child SPEC §17 要求每次 DeepSeek 调用关联 `study_run_id`，而个人草稿不属于研究运行；Persona Service 不提供无账本 ModelClient 外呼入口，不得绕过账本直连 DeepSeek，也不得伪造 `StudyRun`。此默认领域逻辑不是自动 Mock。
 
 **Interfaces:**
 - `POST /api/personas/{persona_id}/favorite`
@@ -209,12 +219,19 @@ check("core version unchanged", repo.latest_version_id(real_id), original_versio
 
 - [ ] **Step 2: 写自建草稿真实性 RED 测试**
 
-假模型尝试补写收入/家庭事实，Python validator 必须丢弃不在用户输入 `provided_facts` 中的具体事实：
+假本地 structurer 尝试补写收入/家庭事实，Python validator 必须丢弃不在用户输入 `provided_facts` 中的具体事实：
 
 ```python
-draft = service.structure_custom("预算谨慎的学生", provided_facts=["在校学生"], model=fake)
-check("keeps provided", draft.facts, ["在校学生"])
-check("drops invented income", "月收入" in json.dumps(draft.to_dict(), ensure_ascii=False), False)
+draft = service.structure_custom(
+    user_id,
+    "谨慎学生",
+    "预算谨慎的学生",
+    ["在校学生"],
+    now,
+    structurer=fake,
+)
+check("keeps provided", draft["profile"]["facts"], ["在校学生"])
+check("drops invented income", "月收入" in json.dumps(draft, ensure_ascii=False), False)
 ```
 
 - [ ] **Step 3: 实现服务与 API**
@@ -285,10 +302,17 @@ Expected: 0/37/200/205、required、硬条件、去重和确定性测试全部 P
 **Files:**
 - Create: `collector/research/responses.py`
 - Modify: `collector/answer.py`
+- Modify: `collector/gov3_run.py`（两处明确 legacy/demo 调用必须传 `legacy_demo=True`，不得放宽正式路径闸门）
+- Modify: `collector/research/config.py`
+- Modify: `collector/config/realtime_pipeline.v1.json`
+- Modify: `collector/research/model_client.py`（由统一客户端提供受配置约束的批量并发迭代接口；业务服务不得自建并发上限）
+- Modify: `collector/test_research_config.py`
+- Modify: `collector/test_provider_clients.py`
 - Replace: `collector/test_answer.py`
+- Modify: `collector/test_answer_persona_id.py`（legacy 兼容测试必须显式传入 `legacy_demo=True`，不得以 `call_fn` 绕过正式路径闸门）
 - Create: `collector/test_response_service.py`
 
-**Database migration:** 无；回答写入 migration 003 的 `persona_responses`，用量仍写 migration 001 的账本。
+**Database migration:** 使用 migration 003 的 `persona_responses`；成功回答的 `confidence` 必须满足 `low|medium|high` 且非空，pending/retry_wait/technical_failure 必须为 `NULL`。用量仍写 migration 001 的账本。
 
 **Interfaces:**
 - Produces: `build_response_messages(persona_version, evidence, query, persona_type, output_locale) -> list[dict]`
@@ -307,15 +331,15 @@ parsed = parse_response({
 check("unknown is success", parsed.response_status, "success")
 ```
 
-坏 JSON/未知 evidence ref/错误 persona_type 返回技术失败，不得改写成“无相关经验”。模型 prompt 禁止创造收入、家庭、使用史、预算等具体事实；自建 Persona prompt 明确“基于用户设定”。
+坏 JSON/未知 evidence ref/错误 persona_type 返回技术失败，不得改写成“无相关经验”。`confidence` 的 JSON Schema、prompt、parser、数据库、报告验证器和投影统一冻结为 `low|medium|high`；`mid`、`other` 或缺失值必须在持久化前成为 `technical_failure/invalid_response`。模型 prompt 禁止创造收入、家庭、使用史、预算等具体事实；自建 Persona prompt 明确“基于用户设定”。
 
 - [ ] **Step 2: 写部分失败和恢复 RED 测试**
 
-10 个成员：7 success、1 success+uncertainty、2 technical failure。断言 8 个成功进入 summary，失败独立保存；Worker 重启后只重试 pending/retry_wait，已 success 不重复模型调用。
+10 个成员：7 success、1 success+uncertainty、2 technical failure。断言 8 个成功进入 summary，失败独立保存；Worker 重启后只重试 pending/retry_wait，已 success 不重复模型调用。批量接口返回 unknown、duplicate 或 missing member key 时必须报错；`BaseException` 必须取消尚未启动的 future，以 `cancel_futures=True` 关闭 executor 后原样抛出，已运行的原子调用允许完成。
 
 - [ ] **Step 3: 实现最小 Response Service**
 
-并发仅由 `ModelClient` 配置控制。每个调用 key 固定为 `run_id:response:panel_member_id:persona_version_id`；写入前校验 panel member/version 未变。最大重试耗尽后 status=`technical_failure`、error_code 结构化。
+并发仅由 `ModelClient` 配置控制。回答与报告的 `max_tokens`、`temperature` 必须进入同一个版本化 pipeline config；本里程碑将配置版本推进为 `realtime-pipeline-v1-candidate-3`，它们属于真实集成测试校准参数，不是源码常量。每个调用 key 固定为 `run_id:response:panel_member_id:persona_version_id`；写入前校验 panel member/version 未变。最大重试耗尽后 status=`technical_failure`、error_code 结构化。
 
 - [ ] **Step 4: 运行 GREEN**
 
@@ -323,7 +347,11 @@ Run:
 
 ```powershell
 python test_answer.py
+python test_answer_persona_id.py
 python test_response_service.py
+python test_provider_clients.py
+python test_research_config.py
+python test_run.py
 ```
 
 Expected: 契约、双语 prompt、部分失败、恢复幂等、自建边界全部 PASS。
@@ -404,9 +432,14 @@ Expected: 真实分母、Finding link、失败不伪造、自建边界和既有�
 
 **Files:**
 - Create: `collector/research/projection.py`
+- Modify: `collector/research/personas.py`
+- Modify: `collector/api/studies.py`
+- Modify: `collector/research/handlers.py`
+- Modify: `collector/api/personas.py`（个人库出口必须调用统一 Persona 投影，不能长期依赖 Task 2 的临时字段白名单）
 - Modify: `collector/mask.py`
 - Replace: `collector/test_mask.py`
 - Create: `collector/test_user_projection.py`
+- Create: `collector/test_research_read_api.py`
 
 **Database migration:** 无；投影在 API 边界按已有证据/Persona 字段生成，不持久化新的敏感副本。
 
@@ -415,6 +448,7 @@ Expected: 真实分母、Finding link、失败不伪造、自建边界和既有�
 - Produces: `project_response(response, locale) -> dict`
 - Produces: `project_evidence(evidence, locale) -> dict`
 - Produces: `project_report(validated_report, locale) -> dict`
+- Produces: `load_identity_projection_context(con, persona_version_id, persona_type, source_platform, source_account_id) -> dict`
 
 - [ ] **Step 1: 写敏感字段矩阵 RED 测试**
 
@@ -428,6 +462,8 @@ check("no direct url", "xiaohongshu.com" in serialized, False)
 check("money retained", "30多万" in serialized, True)
 check("monthly payment retained", "月供2691" in serialized, True)
 ```
+
+另外用 production-shaped 冻结身份链路覆盖 panel、`evidence_refs=[]` 的成功 response 和 report 三个真实出口：profile 不含 nickname/IP，但 identity/account snapshot 含真实昵称、IP、账号 ID 和内部 URL；四类身份信息必须隐藏，金额 `2691` 必须保留。共享加载器必须精确绑定 frozen PersonaVersion、identity role、account_metadata、平台与账号 object id，不能依赖模型返回的 evidence refs。
 
 - [ ] **Step 2: 删除金额掩码**
 
@@ -454,11 +490,19 @@ Expected: 账号/昵称/IP/URL/联系方式隐藏，金额保持原值，双语�
 
 **Files:**
 - Modify: `collector/api/studies.py`
+- Modify: `collector/api/db.py`
 - Modify: `collector/api/product.py`
 - Modify: `collector/api/report_localization.py`
+- Modify: `collector/research/schema.py`
+- Modify: `collector/research/repository.py`
+- Modify: `collector/research/worker.py`
+- Modify: `collector/test_report_localization.py`
+- Modify: `collector/test_research_schema.py`
+- Modify: `collector/test_research_repository.py`
+- Modify: `collector/test_research_worker.py`
 - Create: `collector/test_research_read_api.py`
 
-**Database migration:** 无；只读 API 使用 migration 002–003 的版本化记录，并复用既有报告本地化机制。
+**Database migration:** migration 004 创建 `report_localization_jobs`，把 M3 本地化 claim 绑定到原 `study_run_id`、`report_version_id`、版本 source hash、目标 locale 和稳定 job key；legacy `report_localizations` 继续兼容读取。
 
 **Interfaces:**
 - `GET /api/studies/{run_id}/panel`
@@ -466,6 +510,8 @@ Expected: 账号/昵称/IP/URL/联系方式隐藏，金额保持原值，双语�
 - `GET /api/studies/{run_id}/report?locale=en|zh-CN`
 - `GET /api/studies/{run_id}/evidence/{evidence_id}`
 - Existing `GET /api/reports/{report_id}?locale=` remains supported
+- `POST /api/reports/{report_id}/localizations` 对 M3 只持久 enqueue，不启动 daemon；legacy 非版本化报告保持原兼容路径
+- `ResearchWorker` 仅在无可执行研究 step 时领取带租约的 M3 localization job；统一 `ModelClient` 以 `run:report_localization:report_version:locale:translator_version` 幂等键写 provider cache、usage ledger 和预算
 
 - [ ] **Step 1: 写 API RED 测试**
 
@@ -473,14 +519,19 @@ Expected: 账号/昵称/IP/URL/联系方式隐藏，金额保持原值，双语�
 
 - [ ] **Step 2: 扩展本地化白名单**
 
-`report_localization.py` 只翻译 `core_judgment`、finding statement/implication/scope、recommended_actions、research_boundaries、representative simulated response text；不得翻译或暴露内部 ID、source account、URL、raw evidence、usage、search directions。
+`report_localization.py` 只翻译 `core_judgment`、finding statement/implication/scope、recommended_actions、research_boundaries、representative simulated response text；不得翻译或暴露内部 ID、source account、URL、raw evidence、usage、search directions。完成前必须验证目标语言，未翻译或目标语言不符时保存 `validation_failed`，不得发布 ready；API 只返回产品级 localization schema version，不返回供应商或模型标识。
 
-- [ ] **Step 3: 实现读取 API 并跑 GREEN**
+- [ ] **Step 3: 写持久本地化 Worker RED 测试并实现最小链路**
+
+覆盖单飞 enqueue、lease/heartbeat、过期恢复、usage/budget、普通 active-step provider 授权不放宽，以及 report/user projection 两侧内容、stored hash、locale、ownership、schema 或 job key 漂移在 claim 后仍必须由 reservation 事务重新校验，并在任何 provider row/usage row 写入前原子 `source_integrity_failed`。模拟 provider success/cache/ledger 已落库但 localization 尚未 publish 就崩溃：过期重领必须命中缓存，新增 HTTP=0、逻辑 provider call=1、usage row=1，最终 ready。研究 schema-only 临时库缺少 legacy app 表时只返回 idle，但真实列漂移/SQL 错误必须暴露。
+
+- [ ] **Step 4: 实现读取 API 并跑 GREEN**
 
 Run:
 
 ```powershell
 python test_research_read_api.py
+python test_report_localization.py
 python -m unittest test_report_localization test_report_persistence -v
 ```
 
@@ -492,14 +543,26 @@ Expected: 所有权、分页、投影、本地化缓存兼容全部 PASS。
 
 **Files:**
 - Modify: `collector/research/handlers.py`
+- Modify: `collector/research/pipeline.py`
+- Modify: `collector/research/worker.py`
+- Modify: `collector/research/repository.py`
+- Modify: `collector/research/reporting.py`
+- Modify: `collector/test_research_pipeline_contract.py`
+- Modify: `collector/test_research_worker.py`
+- Modify: `collector/test_research_repository.py`
+- Modify: `collector/test_report_composer.py`
+- Modify: `collector/test_research_m2_e2e.py` (only the obsolete default production handler-registry assertion; explicit M2-only dependencies remain two-stage)
 - Create: `collector/test_research_m3_e2e.py`
 
-**Database migration:** 无；全链路验收从空临时库依次应用 migration 001–003。
+**Database migration:** 无新增；全链路验收从空临时库依次应用 migration 001–004，并在 app schema 中保留 legacy `user_reports/report_localizations` 兼容表。
 
 **Interfaces:**
 - `building_panel` handler freezes panel or fails `no_valid_persona`
 - `answering` handler persists independent responses and advances if at least one success
 - `synthesizing` handler validates/persists report or fails without fallback
+- `StepFailure(error_code, checkpoint)` carries only validated domain failure codes to `Worker.mark_step_failed`
+- Report persistence atomically completes the `synthesizing` step and publishes `report_ready`; Worker accepts that terminal result only when the durable run, report, completed step, and checkpoint all match the handler result exactly
+- Repository validates the atomically published run/panel/user-report/report-version/hash/step/checkpoint closure in one consistent read; Worker never opens SQLite directly
 
 - [ ] **Step 1: 写三条 E2E RED 测试**
 
@@ -509,9 +572,18 @@ Expected: 所有权、分页、投影、本地化缓存兼容全部 PASS。
 
 - [ ] **Step 2: 实现 handler 并跑 GREEN**
 
-Run: `python test_research_m3_e2e.py`
+Run:
 
-Expected: 三条 case 全部 PASS；无 Mock、无缩放、无伪造 fallback。
+```powershell
+python test_research_m3_e2e.py
+python test_research_pipeline_contract.py
+python test_research_worker.py
+python test_research_repository.py
+python test_report_composer.py
+python test_research_m2_e2e.py
+```
+
+Expected: 三条 case 全部 PASS；领域失败码走显式失败契约；原子报告发布不会被 Worker 二次完成，任何部分态或伪造终态仍失败；无 Mock、无缩放、无伪造 fallback。
 
 - [ ] **Step 3: 运行 M3 完整回归**
 
@@ -528,6 +600,7 @@ python test_aggregate.py
 python test_mask.py
 python test_user_projection.py
 python test_research_read_api.py
+python test_report_localization.py
 python test_research_m3_e2e.py
 python test_research_m2_e2e.py
 python test_research_m1_e2e.py
@@ -540,7 +613,7 @@ Expected: 全部 PASS；真实 API 仍为 `NOT RUN`。
 仅在用户已批准里程碑 commit 时执行：
 
 ```powershell
-git add -- collector/research/schema.py collector/research/personas.py collector/research/panel.py collector/research/responses.py collector/research/reporting.py collector/research/projection.py collector/research/handlers.py collector/api/personas.py collector/api/models.py collector/api/app.py collector/api/studies.py collector/api/product.py collector/api/report_localization.py collector/answer.py collector/induce.py collector/aggregate.py collector/mask.py collector/test_panel_report_schema.py collector/test_persona_library.py collector/test_panel_builder.py collector/test_answer.py collector/test_response_service.py collector/test_report_composer.py collector/test_aggregate.py collector/test_mask.py collector/test_user_projection.py collector/test_research_read_api.py collector/test_research_m3_e2e.py
+git add -- collector/research/schema.py collector/research/config.py collector/config/realtime_pipeline.v1.json collector/research/model_client.py collector/research/personas.py collector/research/panel.py collector/research/responses.py collector/research/reporting.py collector/research/projection.py collector/research/handlers.py collector/research/pipeline.py collector/research/worker.py collector/research/repository.py collector/api/personas.py collector/api/models.py collector/api/app.py collector/api/db.py collector/api/studies.py collector/api/product.py collector/api/report_localization.py collector/answer.py collector/gov3_run.py collector/induce.py collector/aggregate.py collector/mask.py collector/test_research_config.py collector/test_provider_clients.py collector/test_report_localization.py collector/test_research_m2_e2e.py collector/test_study_api.py collector/test_research_schema.py collector/test_evidence_persona_schema.py collector/test_panel_report_schema.py collector/test_persona_library.py collector/test_panel_builder.py collector/test_answer.py collector/test_answer_persona_id.py collector/test_response_service.py collector/test_report_composer.py collector/test_research_pipeline_contract.py collector/test_research_worker.py collector/test_research_repository.py collector/test_aggregate.py collector/test_mask.py collector/test_user_projection.py collector/test_research_read_api.py collector/test_research_m3_e2e.py docs/superpowers/plans/2026-07-22-realtime-persona-pipeline-m3-panel-response-report.md
 git commit -m "feat(research): freeze panels and generate traceable reports"
 ```
 

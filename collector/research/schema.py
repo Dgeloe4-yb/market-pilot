@@ -470,6 +470,221 @@ _MIGRATION_002 = (
 )
 
 
+_MIGRATION_003 = (
+    "CREATE UNIQUE INDEX idx_personas_panel_identity ON personas(id,persona_type,source_origin)",
+    "CREATE UNIQUE INDEX idx_persona_versions_identity ON persona_versions(id,persona_id)",
+    """
+    CREATE TABLE persona_library_memberships(
+      owner_user_id INTEGER NOT NULL,
+      persona_id TEXT NOT NULL,
+      private_tags_json TEXT NOT NULL DEFAULT '[]' CHECK(
+        json_valid(private_tags_json) AND json_type(private_tags_json)='array'
+      ),
+      private_note TEXT NOT NULL DEFAULT '',
+      private_group TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY(owner_user_id,persona_id),
+      FOREIGN KEY(owner_user_id) REFERENCES app_users(id),
+      FOREIGN KEY(persona_id) REFERENCES personas(id)
+    )
+    """,
+    """
+    CREATE TABLE custom_persona_drafts(
+      id TEXT PRIMARY KEY,
+      owner_user_id INTEGER NOT NULL,
+      source_prompt TEXT NOT NULL,
+      provided_facts_json TEXT NOT NULL CHECK(
+        json_valid(provided_facts_json) AND json_type(provided_facts_json)='array'
+      ),
+      structured_profile_json TEXT NOT NULL CHECK(
+        json_valid(structured_profile_json) AND json_type(structured_profile_json)='object'
+      ),
+      status TEXT NOT NULL CHECK(status IN ('draft','confirmed','discarded')),
+      confirmed_persona_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(owner_user_id) REFERENCES app_users(id),
+      FOREIGN KEY(confirmed_persona_id) REFERENCES personas(id)
+    )
+    """,
+    """
+    CREATE TABLE study_panel_snapshots(
+      id TEXT PRIMARY KEY,
+      study_run_id TEXT NOT NULL UNIQUE,
+      target_size INTEGER NOT NULL CHECK(target_size=200),
+      actual_size INTEGER NOT NULL CHECK(actual_size BETWEEN 0 AND 200),
+      config_version TEXT NOT NULL,
+      frozen_at TEXT NOT NULL,
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id)
+    )
+    """,
+    "CREATE UNIQUE INDEX idx_study_panel_snapshots_identity ON study_panel_snapshots(id,study_run_id)",
+    """
+    CREATE TABLE study_panel_members(
+      id TEXT PRIMARY KEY,
+      panel_snapshot_id TEXT NOT NULL,
+      panel_member_id TEXT NOT NULL,
+      persona_id TEXT NOT NULL,
+      persona_version_id TEXT NOT NULL,
+      persona_type TEXT NOT NULL CHECK(persona_type IN ('real','custom')),
+      source_origin TEXT NOT NULL,
+      selection_reason TEXT NOT NULL,
+      rank_json TEXT NOT NULL CHECK(
+        json_valid(rank_json) AND json_type(rank_json)='object'
+      ),
+      UNIQUE(panel_snapshot_id,panel_member_id),
+      UNIQUE(panel_snapshot_id,persona_id),
+      FOREIGN KEY(panel_snapshot_id) REFERENCES study_panel_snapshots(id),
+      FOREIGN KEY(persona_id) REFERENCES personas(id),
+      FOREIGN KEY(persona_version_id) REFERENCES persona_versions(id),
+      FOREIGN KEY(persona_version_id,persona_id)
+        REFERENCES persona_versions(id,persona_id),
+      FOREIGN KEY(persona_id,persona_type,source_origin)
+        REFERENCES personas(id,persona_type,source_origin)
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX idx_study_panel_members_identity
+    ON study_panel_members(
+      panel_snapshot_id,panel_member_id,persona_id,persona_version_id,persona_type
+    )
+    """,
+    """
+    CREATE TABLE persona_responses(
+      id TEXT PRIMARY KEY,
+      study_run_id TEXT NOT NULL,
+      panel_snapshot_id TEXT NOT NULL,
+      panel_member_id TEXT NOT NULL,
+      persona_id TEXT NOT NULL,
+      persona_version_id TEXT NOT NULL,
+      persona_type TEXT NOT NULL CHECK(persona_type IN ('real','custom')),
+      response_status TEXT NOT NULL CHECK(response_status IN ('pending','retry_wait','success','technical_failure')),
+      response_text TEXT,
+      confidence TEXT CHECK(
+        (
+          response_status='success'
+          AND confidence IS NOT NULL
+          AND confidence IN ('low','medium','high')
+        )
+        OR (
+          response_status IN ('pending','retry_wait','technical_failure')
+          AND confidence IS NULL
+        )
+      ),
+      evidence_refs_json TEXT NOT NULL DEFAULT '[]' CHECK(
+        json_valid(evidence_refs_json) AND json_type(evidence_refs_json)='array'
+      ),
+      uncertainty TEXT,
+      dynamic_viewpoint_tags_json TEXT NOT NULL DEFAULT '[]' CHECK(
+        json_valid(dynamic_viewpoint_tags_json)
+        AND json_type(dynamic_viewpoint_tags_json)='array'
+      ),
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      error_code TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(study_run_id,panel_member_id),
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id),
+      FOREIGN KEY(panel_snapshot_id,study_run_id)
+        REFERENCES study_panel_snapshots(id,study_run_id),
+      FOREIGN KEY(
+        panel_snapshot_id,panel_member_id,persona_id,persona_version_id,persona_type
+      ) REFERENCES study_panel_members(
+        panel_snapshot_id,panel_member_id,persona_id,persona_version_id,persona_type
+      ),
+      FOREIGN KEY(persona_id) REFERENCES personas(id),
+      FOREIGN KEY(persona_version_id) REFERENCES persona_versions(id)
+    )
+    """,
+    """
+    CREATE TABLE findings(
+      id TEXT PRIMARY KEY,
+      study_run_id TEXT NOT NULL,
+      statement TEXT NOT NULL,
+      business_implication TEXT NOT NULL,
+      evidence_status TEXT NOT NULL CHECK(
+        evidence_status IN ('supported','contested','limited')
+      ),
+      scope_text TEXT NOT NULL,
+      persona_type_breakdown_json TEXT NOT NULL CHECK(
+        json_valid(persona_type_breakdown_json)
+        AND json_type(persona_type_breakdown_json)='object'
+      ),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id)
+    )
+    """,
+    """
+    CREATE TABLE finding_links(
+      id TEXT PRIMARY KEY,
+      finding_id TEXT NOT NULL,
+      link_type TEXT NOT NULL CHECK(link_type IN ('supports','contradicts','qualifies')),
+      response_id TEXT,
+      evidence_id TEXT,
+      CHECK(response_id IS NOT NULL OR evidence_id IS NOT NULL),
+      FOREIGN KEY(finding_id) REFERENCES findings(id),
+      FOREIGN KEY(response_id) REFERENCES persona_responses(id),
+      FOREIGN KEY(evidence_id) REFERENCES evidence_items(id)
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX finding_links_identity
+    ON finding_links(
+      finding_id,
+      link_type,
+      COALESCE(response_id,''),
+      COALESCE(evidence_id,'')
+    )
+    """,
+    """
+    CREATE TABLE report_versions(
+      id TEXT PRIMARY KEY,
+      report_id INTEGER NOT NULL,
+      version_no INTEGER NOT NULL,
+      study_run_id TEXT NOT NULL,
+      panel_snapshot_id TEXT NOT NULL,
+      source_locale TEXT NOT NULL,
+      content_json TEXT NOT NULL CHECK(
+        json_valid(content_json) AND json_type(content_json)='object'
+      ),
+      source_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(report_id,version_no),
+      UNIQUE(study_run_id),
+      FOREIGN KEY(report_id) REFERENCES user_reports(id),
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id),
+      FOREIGN KEY(panel_snapshot_id) REFERENCES study_panel_snapshots(id),
+      FOREIGN KEY(panel_snapshot_id,study_run_id)
+        REFERENCES study_panel_snapshots(id,study_run_id)
+    )
+    """,
+)
+
+
+_MIGRATION_004 = (
+    """
+    CREATE TABLE report_localization_jobs(
+      localization_id INTEGER PRIMARY KEY,
+      study_run_id TEXT NOT NULL,
+      report_version_id TEXT NOT NULL,
+      version_source_hash TEXT NOT NULL CHECK(length(version_source_hash)=64),
+      job_key TEXT NOT NULL UNIQUE CHECK(length(job_key)>0),
+      lease_owner TEXT,
+      lease_expires_at TEXT,
+      heartbeat_at TEXT,
+      FOREIGN KEY(localization_id) REFERENCES report_localizations(id),
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id),
+      FOREIGN KEY(report_version_id) REFERENCES report_versions(id)
+    )
+    """,
+    """
+    CREATE INDEX idx_report_localization_jobs_claim
+    ON report_localization_jobs(lease_expires_at,localization_id)
+    """,
+)
+
+
 def apply_research_migrations(con: sqlite3.Connection) -> None:
     """Apply pending research schema migrations in a short transaction."""
     con.execute("BEGIN IMMEDIATE")
@@ -491,6 +706,8 @@ def apply_research_migrations(con: sqlite3.Connection) -> None:
         migrations = (
             (1, "research_persistence_core", _MIGRATION_001),
             (2, "research_evidence_personas", _MIGRATION_002),
+            (3, "research_panel_responses_reports", _MIGRATION_003),
+            (4, "research_report_localization_jobs", _MIGRATION_004),
         )
         for version, name, statements in migrations:
             applied = con.execute(

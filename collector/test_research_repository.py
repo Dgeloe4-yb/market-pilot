@@ -2,6 +2,7 @@
 """Repository state and atomicity tests. Run with: python test_research_repository.py"""
 
 import gc
+import hashlib
 import json
 import os
 import sqlite3
@@ -85,6 +86,15 @@ def fetch_one(path, sql, parameters=()):
     try:
         row = con.execute(sql, parameters).fetchone()
         return dict(row) if row is not None else None
+    finally:
+        con.close()
+
+
+def execute_sql(path, sql, parameters=()):
+    con = sqlite3.connect(path)
+    try:
+        con.execute(sql, parameters)
+        con.commit()
     finally:
         con.close()
 
@@ -383,6 +393,103 @@ def insert_newer_external_persona_version(path, run_id):
         con.close()
 
 
+def insert_atomic_report_closure(path, run_id, owner_user_id=1):
+    """Arrange one complete report terminal with distinct internal/projection JSON."""
+
+    checkpoint = {
+        "schema_version": 1,
+        "panel_snapshot_id": "panel-atomic",
+        "report_id": 101,
+        "report_version_id": "report-version-atomic",
+        "success_count": 1,
+        "technical_failure_count": 2,
+    }
+    canonical = lambda value: json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    internal_content = {
+        "run_id": run_id,
+        "private_evidence": {"status": "validated"},
+    }
+    projected_report = {
+        "core_judgment": "Sanitized projection",
+        "run_id": run_id,
+    }
+    internal_json = canonical(internal_content)
+    projection_json = canonical(projected_report)
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS user_reports("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,"
+            "query TEXT NOT NULL,report_json TEXT NOT NULL,"
+            "source_locale TEXT NOT NULL DEFAULT 'en',source_hash TEXT,"
+            "localization_schema TEXT,created_at TEXT NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO study_panel_snapshots("
+            "id,study_run_id,target_size,actual_size,config_version,frozen_at) "
+            "VALUES(?,?,200,1,?,?)",
+            ("panel-atomic", run_id, PLAN["config_version"], NOW),
+        )
+        con.execute(
+            "INSERT INTO user_reports("
+            "id,user_id,query,report_json,source_locale,source_hash,"
+            "localization_schema,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                checkpoint["report_id"],
+                owner_user_id,
+                PLAN["question"],
+                projection_json,
+                "en",
+                hashlib.sha256(projection_json.encode("utf-8")).hexdigest(),
+                "report-localization-v1",
+                NOW,
+            ),
+        )
+        con.execute(
+            "INSERT INTO report_versions("
+            "id,report_id,version_no,study_run_id,panel_snapshot_id,"
+            "source_locale,content_json,source_hash,created_at) "
+            "VALUES(?,?,1,?,?,?,?,?,?)",
+            (
+                checkpoint["report_version_id"],
+                checkpoint["report_id"],
+                run_id,
+                checkpoint["panel_snapshot_id"],
+                "en",
+                internal_json,
+                hashlib.sha256(internal_json.encode("utf-8")).hexdigest(),
+                NOW,
+            ),
+        )
+        con.execute(
+            "INSERT INTO study_steps("
+            "id,study_run_id,step_name,status,idempotency_key,checkpoint_json,"
+            "attempt_count,error_code,created_at,updated_at) "
+            "VALUES(?,?,'synthesizing','completed',?,?,1,NULL,?,?)",
+            (
+                "atomic-synth-step",
+                run_id,
+                f"{run_id}:synthesizing",
+                canonical(checkpoint),
+                NOW,
+                NOW,
+            ),
+        )
+        con.execute(
+            "UPDATE study_runs SET status='report_ready',current_step=NULL,"
+            "report_id=?,lease_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL,"
+            "error_code=NULL,completed_at=?,updated_at=? WHERE id=?",
+            (checkpoint["report_id"], NOW, NOW, run_id),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return checkpoint
+
+
 def raises(error_type, operation):
     try:
         operation()
@@ -434,6 +541,153 @@ def run_tests():
             raises(InvalidTransition, lambda: repo.set_status(run1["id"], "report_ready", NOW)),
             True,
         )
+
+        atomic_path = allocate_database(temp_root)
+        db_paths.append(atomic_path)
+        atomic_repo = StudyRepository(atomic_path)
+        atomic_draft = create_ready_draft(
+            atomic_repo, 1, "atomic report closure", NOW
+        )
+        atomic_run = atomic_repo.confirm_draft(
+            1,
+            atomic_draft["id"],
+            PLAN,
+            "atomic-report-closure",
+            "fixture",
+            NOW,
+        )
+        atomic_checkpoint = insert_atomic_report_closure(
+            atomic_path, atomic_run["id"]
+        )
+        atomic_api = getattr(
+            atomic_repo, "is_atomically_published_report", None
+        )
+        check("atomic report consistency API exists", callable(atomic_api), True)
+        if callable(atomic_api):
+            check(
+                "complete atomic report closure is accepted",
+                atomic_api(atomic_run["id"], 1, atomic_checkpoint),
+                True,
+            )
+            check(
+                "wrong report owner is rejected",
+                atomic_api(atomic_run["id"], 2, atomic_checkpoint),
+                False,
+            )
+            check(
+                "extra synthesis checkpoint field is rejected",
+                atomic_api(
+                    atomic_run["id"],
+                    1,
+                    {**atomic_checkpoint, "extra": True},
+                ),
+                False,
+            )
+
+            execute_sql(
+                atomic_path,
+                "UPDATE report_versions SET source_hash=? WHERE id=?",
+                ("0" * 64, atomic_checkpoint["report_version_id"]),
+            )
+            check(
+                "forged internal report hash is rejected",
+                atomic_api(atomic_run["id"], 1, atomic_checkpoint),
+                False,
+            )
+            internal_json = fetch_one(
+                atomic_path,
+                "SELECT content_json FROM report_versions WHERE id=?",
+                (atomic_checkpoint["report_version_id"],),
+            )["content_json"]
+            execute_sql(
+                atomic_path,
+                "UPDATE report_versions SET source_hash=? WHERE id=?",
+                (
+                    hashlib.sha256(internal_json.encode("utf-8")).hexdigest(),
+                    atomic_checkpoint["report_version_id"],
+                ),
+            )
+
+            execute_sql(
+                atomic_path,
+                "UPDATE user_reports SET source_hash=? WHERE id=?",
+                ("1" * 64, atomic_checkpoint["report_id"]),
+            )
+            check(
+                "forged projected report hash is rejected",
+                atomic_api(atomic_run["id"], 1, atomic_checkpoint),
+                False,
+            )
+            projection_json = fetch_one(
+                atomic_path,
+                "SELECT report_json FROM user_reports WHERE id=?",
+                (atomic_checkpoint["report_id"],),
+            )["report_json"]
+            execute_sql(
+                atomic_path,
+                "UPDATE user_reports SET source_hash=? WHERE id=?",
+                (
+                    hashlib.sha256(projection_json.encode("utf-8")).hexdigest(),
+                    atomic_checkpoint["report_id"],
+                ),
+            )
+
+            execute_sql(
+                atomic_path,
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='synthesizing'",
+                (
+                    json.dumps(
+                        {**atomic_checkpoint, "success_count": 2},
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    atomic_run["id"],
+                ),
+            )
+            check(
+                "forged durable synthesis checkpoint is rejected",
+                atomic_api(atomic_run["id"], 1, atomic_checkpoint),
+                False,
+            )
+            execute_sql(
+                atomic_path,
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='synthesizing'",
+                (
+                    json.dumps(
+                        atomic_checkpoint, sort_keys=True, separators=(",", ":")
+                    ),
+                    atomic_run["id"],
+                ),
+            )
+
+            execute_sql(
+                atomic_path,
+                "UPDATE study_panel_snapshots SET study_run_id=? WHERE id=?",
+                ("other-run", atomic_checkpoint["panel_snapshot_id"]),
+            )
+            check(
+                "panel linked to another run is rejected",
+                atomic_api(atomic_run["id"], 1, atomic_checkpoint),
+                False,
+            )
+            execute_sql(
+                atomic_path,
+                "UPDATE study_panel_snapshots SET study_run_id=? WHERE id=?",
+                (atomic_run["id"], atomic_checkpoint["panel_snapshot_id"]),
+            )
+
+            execute_sql(
+                atomic_path,
+                "DELETE FROM report_versions WHERE id=?",
+                (atomic_checkpoint["report_version_id"],),
+            )
+            check(
+                "missing report version is rejected",
+                atomic_api(atomic_run["id"], 1, atomic_checkpoint),
+                False,
+            )
 
         source_plan = {
             "config_version": "realtime-pipeline-v1-candidate-1",

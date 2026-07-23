@@ -329,7 +329,14 @@ def run_with_progress(query, progress=None, db=DB, sample=FINAL_RESPONDENT_COUNT
         recent.insert(0, {"label": mask.deident_label(r.get("ip"), r.get("decision_stage"), r.get("is_practitioner"), locale), "att": r.get("态度")})
         emit("answer", done=done, total=total, recent=recent[:6], persona_cards=panel_cards)
 
-    answers = answer.answer_all(query, pool, call_fn=answer_call, on_done=on_done, output_locale=locale)
+    answers = answer.answer_all(
+        query,
+        pool,
+        call_fn=answer_call,
+        on_done=on_done,
+        output_locale=locale,
+        legacy_demo=True,
+    )
     emit("aggregate")
     dims = _dims(pool, locale)                               # 决策阶段分群仍用画像
     induced = induce.induce_aspects(query, answers, output_locale=locale)  # ★ 维度从答案归纳（对题、稳定）
@@ -373,7 +380,13 @@ def run_query(query, db=DB, limit=None, gate_fn=None, answer_call=None, summary_
     relevant = cap["relevant"]
     answered_pool = relevant[:limit] if limit else relevant
     locale = display_i18n.normalize_locale(output_locale)
-    answers = answer.answer_all(query, answered_pool, call_fn=answer_call, output_locale=locale)
+    answers = answer.answer_all(
+        query,
+        answered_pool,
+        call_fn=answer_call,
+        output_locale=locale,
+        legacy_demo=True,
+    )
     dims = _dims(answered_pool, locale)
     agg = aggregate.aggregate(query, answers, dims, cap, call_fn=summary_call, output_locale=locale)
 

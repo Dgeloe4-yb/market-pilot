@@ -25,6 +25,7 @@ out = answer.answer_one(
     agent,
     "小红书上特斯拉车主最常吐槽、和最满意的点分别是什么？",
     call_fn=lambda _messages: '{"态度":"中性","表态":"价格会影响选择","证据":"价格","置信":"mid"}',
+    legacy_demo=True,
 )
 
 raise SystemExit(0 if check("persona_id preserved", out.get("persona_id"), "P143") else 1)

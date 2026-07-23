@@ -23,6 +23,14 @@ class PersonaValidationError(ValueError):
     """Raised when a persona profile or quality payload is unsafe."""
 
 
+class PersonaNotFound(LookupError):
+    """Raised for assets unavailable to the current owner."""
+
+
+class PersonaConflict(RuntimeError):
+    """Raised when an append-only edit is based on a stale version."""
+
+
 _SAFE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 _FORBIDDEN_PROFILE_TERMS = frozenset(
     {
@@ -49,6 +57,72 @@ _FORBIDDEN_PROFILE_TERMS = frozenset(
         "video",
     }
 )
+
+_CUSTOM_PROFILE_FIELDS = frozenset({"name", "description", "facts", "traits"})
+
+
+def load_identity_projection_context(
+    con: sqlite3.Connection,
+    *,
+    persona_version_id: str,
+    persona_type: str,
+    source_platform: str | None,
+    source_account_id: str | None,
+) -> dict[str, Any]:
+    """Load masking-only identity data from one frozen real Persona version."""
+
+    if persona_type != "real":
+        return {}
+    if (
+        type(persona_version_id) is not str
+        or not persona_version_id
+        or type(source_platform) is not str
+        or not source_platform
+        or type(source_account_id) is not str
+        or not source_account_id
+    ):
+        return {}
+    identity_rows = con.execute(
+        "SELECT snapshot.structured_json,snapshot.internal_url "
+        "FROM persona_version_evidence link "
+        "JOIN evidence_items evidence ON evidence.id=link.evidence_id "
+        "JOIN source_snapshots snapshot ON snapshot.id=evidence.source_snapshot_id "
+        "WHERE link.persona_version_id=? AND link.evidence_role='identity' "
+        "AND evidence.evidence_type='account_metadata' "
+        "AND snapshot.source_type='account' AND snapshot.source_platform=? "
+        "AND snapshot.source_object_id=? ORDER BY evidence.id",
+        (persona_version_id, source_platform, source_account_id),
+    ).fetchall()
+    accounts = []
+    for identity_row in identity_rows:
+        try:
+            structured = json.loads(identity_row["structured_json"])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if type(structured) is not dict:
+            continue
+        if (
+            structured.get("source_account_id") != source_account_id
+            or structured.get("source_platform") != source_platform
+            or structured.get("source_type") != "account"
+        ):
+            continue
+        account = {}
+        for target, source in (
+            ("id", "source_account_id"),
+            ("nickname", "nickname"),
+            ("ip", "ip_location"),
+            ("source_platform", "source_platform"),
+        ):
+            value = structured.get(source)
+            if type(value) is str and value.strip():
+                account[target] = value.strip()
+        internal_url = identity_row["internal_url"]
+        if type(internal_url) is str and internal_url.strip():
+            account["internal_url"] = internal_url.strip()
+        if account and account not in accounts:
+            accounts.append(account)
+    return {"accounts": accounts} if accounts else {}
 
 
 def _unsafe_field_name(key: str) -> bool:
@@ -121,6 +195,140 @@ def _digest(value: Any) -> str:
         allow_nan=False,
     )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _bounded_text(value: Any, field: str, *, maximum: int) -> str:
+    if not isinstance(value, str):
+        raise PersonaValidationError(f"{field} must be a string")
+    stripped = value.strip()
+    if not stripped or len(stripped) > maximum:
+        raise PersonaValidationError(f"{field} has an invalid length")
+    return stripped
+
+
+def _bounded_text_list(
+    value: Any,
+    field: str,
+    *,
+    maximum_items: int,
+    maximum_length: int,
+) -> list[str]:
+    if not isinstance(value, (list, tuple)) or len(value) > maximum_items:
+        raise PersonaValidationError(f"{field} must be a bounded array")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        text = _bounded_text(item, field, maximum=maximum_length)
+        if text not in seen:
+            seen.add(text)
+            result.append(text)
+    return result
+
+
+def _custom_profile(
+    name: Any,
+    description: Any,
+    facts: Any,
+    traits: Any,
+) -> dict[str, Any]:
+    profile = {
+        "name": _bounded_text(name, "name", maximum=100),
+        "description": _bounded_text(description, "description", maximum=2000),
+        "facts": _bounded_text_list(
+            facts, "facts", maximum_items=50, maximum_length=500
+        ),
+        "traits": _bounded_text_list(
+            traits, "traits", maximum_items=30, maximum_length=64
+        ),
+    }
+    _canonical_json(profile, "profile")
+    return profile
+
+
+def _custom_patch(value: Any) -> dict[str, Any]:
+    if type(value) is not dict or not value or set(value) - _CUSTOM_PROFILE_FIELDS:
+        raise PersonaValidationError("profile patch contains unsupported fields")
+    validated: dict[str, Any] = {}
+    if "name" in value:
+        validated["name"] = _bounded_text(value["name"], "name", maximum=100)
+    if "description" in value:
+        validated["description"] = _bounded_text(
+            value["description"], "description", maximum=2000
+        )
+    if "facts" in value:
+        validated["facts"] = _bounded_text_list(
+            value["facts"], "facts", maximum_items=50, maximum_length=500
+        )
+    if "traits" in value:
+        validated["traits"] = _bounded_text_list(
+            value["traits"], "traits", maximum_items=30, maximum_length=64
+        )
+    return validated
+
+
+def _structured_traits(data: Any, explicit_entries: tuple[str, ...]) -> list[str]:
+    """Accept only labels exactly equal to one complete user-provided entry."""
+
+    if type(data) is not dict or set(data) != {"summary", "traits", "facts"}:
+        return []
+    candidates = data.get("traits")
+    if not isinstance(candidates, list):
+        return []
+    allowed = {entry.strip() for entry in explicit_entries if entry.strip()}
+    accepted: list[str] = []
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+        trait = candidate.strip()
+        if (
+            trait
+            and len(trait) <= 64
+            and trait in allowed
+            and trait not in accepted
+        ):
+            accepted.append(trait)
+        if len(accepted) == 30:
+            break
+    return accepted
+
+
+def _project_real_profile(value: Any) -> dict[str, Any]:
+    """Expose only stable, non-identifying Task 2 fields for real Personas."""
+
+    profile = value if type(value) is dict else {}
+
+    def text_list(field: str, *, evidence_ids: bool = False) -> list[str]:
+        raw = profile.get(field)
+        if not isinstance(raw, list):
+            return []
+        result = []
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            text = item.strip()
+            if evidence_ids and not text.startswith("ev_"):
+                continue
+            if text not in result:
+                result.append(text)
+        return result
+
+    stable_source = profile.get("stable_fields")
+    stable_source = stable_source if type(stable_source) is dict else {}
+    stable_fields: dict[str, Any] = {}
+    for field in ("follower_count", "following_count", "likes_count"):
+        number = stable_source.get(field)
+        if type(number) is int and number >= 0:
+            stable_fields[field] = number
+    if stable_source.get("source_platform") == "rednote":
+        stable_fields["source_platform"] = "rednote"
+
+    return {
+        "evidence_refs": text_list("evidence_refs", evidence_ids=True),
+        "experience_signals": text_list("experience_signals"),
+        "expression_style": text_list("expression_style"),
+        "interest_signals": text_list("interest_signals"),
+        "stable_fields": stable_fields,
+    }
 
 
 class PersonaService:
@@ -313,3 +521,404 @@ class PersonaService:
             raise
         finally:
             con.close()
+
+    def favorite_real(
+        self, owner_user_id: int, persona_id: str, now: str
+    ) -> tuple[dict[str, Any], bool]:
+        now = _canonical_time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            persona = con.execute(
+                "SELECT id FROM personas WHERE id=? AND persona_type='real' "
+                "AND owner_user_id IS NULL AND source_origin IN ('realtime','historical_import') "
+                "AND availability_status='active'",
+                (persona_id,),
+            ).fetchone()
+            if persona is None:
+                raise PersonaNotFound("persona not found")
+            cursor = con.execute(
+                "INSERT INTO persona_library_memberships(owner_user_id,persona_id,created_at,updated_at) "
+                "VALUES(?,?,?,?) ON CONFLICT(owner_user_id,persona_id) DO NOTHING",
+                (owner_user_id, persona_id, now, now),
+            )
+            created = cursor.rowcount == 1
+            row = self._library_row(con, owner_user_id, persona_id)
+            con.commit()
+            return row, created
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def update_membership(
+        self,
+        owner_user_id: int,
+        persona_id: str,
+        tags: list[str] | tuple[str, ...],
+        note: str,
+        group: str,
+        now: str,
+    ) -> dict[str, Any]:
+        tags = _bounded_text_list(
+            tags, "tags", maximum_items=20, maximum_length=64
+        )
+        if not isinstance(note, str) or len(note) > 1000:
+            raise PersonaValidationError("note has an invalid length")
+        if not isinstance(group, str) or len(group) > 128:
+            raise PersonaValidationError("group has an invalid length")
+        now = _canonical_time(now)
+        tags_json = json.dumps(tags, ensure_ascii=False, separators=(",", ":"))
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            cursor = con.execute(
+                "UPDATE persona_library_memberships SET private_tags_json=?,"
+                "private_note=?,private_group=?,updated_at=? "
+                "WHERE owner_user_id=? AND persona_id=? AND EXISTS("
+                "SELECT 1 FROM personas p WHERE p.id=persona_id AND p.persona_type='real')",
+                (tags_json, note, group, now, owner_user_id, persona_id),
+            )
+            if cursor.rowcount != 1:
+                raise PersonaNotFound("membership not found")
+            row = self._library_row(con, owner_user_id, persona_id)
+            con.commit()
+            return row
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def remove_favorite(self, owner_user_id: int, persona_id: str) -> None:
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            cursor = con.execute(
+                "DELETE FROM persona_library_memberships WHERE owner_user_id=? "
+                "AND persona_id=? AND EXISTS(SELECT 1 FROM personas p "
+                "WHERE p.id=persona_id AND p.persona_type='real')",
+                (owner_user_id, persona_id),
+            )
+            if cursor.rowcount != 1:
+                raise PersonaNotFound("membership not found")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def structure_custom(
+        self,
+        owner_user_id: int,
+        name: str,
+        description: str,
+        provided_facts: list[str] | tuple[str, ...],
+        now: str,
+        *,
+        structurer=None,
+    ) -> dict[str, Any]:
+        """Persist a safe draft; optional local output can only select explicit traits."""
+
+        name = _bounded_text(name, "name", maximum=100)
+        description = _bounded_text(description, "description", maximum=2000)
+        facts = _bounded_text_list(
+            provided_facts, "provided_facts", maximum_items=50, maximum_length=500
+        )
+        now = _canonical_time(now)
+        draft_id = f"cpd_{uuid.uuid4().hex}"
+        explicit_entries = (name, description, *facts)
+        traits: list[str] = []
+        if structurer is not None:
+            try:
+                structured = structurer.structure(
+                    {
+                        "name": name,
+                        "description": description,
+                        "provided_facts": list(facts),
+                    }
+                )
+                traits = _structured_traits(structured, explicit_entries)
+            except Exception:
+                traits = []
+
+        profile = _custom_profile(name, description, facts, traits)
+        facts_json = json.dumps(
+            facts, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
+        profile_json = _canonical_json(profile, "profile")
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "INSERT INTO custom_persona_drafts(id,owner_user_id,source_prompt,"
+                "provided_facts_json,structured_profile_json,status,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,'draft',?,?)",
+                (
+                    draft_id,
+                    owner_user_id,
+                    description,
+                    facts_json,
+                    profile_json,
+                    now,
+                    now,
+                ),
+            )
+            con.commit()
+            return {
+                "id": draft_id,
+                "status": "draft",
+                "name": name,
+                "description": description,
+                "provided_facts": facts,
+                "profile": profile,
+                "created_at": now,
+                "updated_at": now,
+            }
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def confirm_custom(
+        self, owner_user_id: int, draft_id: str, now: str
+    ) -> tuple[dict[str, Any], bool]:
+        now = _canonical_time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            draft = con.execute(
+                "SELECT * FROM custom_persona_drafts WHERE id=? AND owner_user_id=?",
+                (draft_id, owner_user_id),
+            ).fetchone()
+            if draft is None:
+                raise PersonaNotFound("draft not found")
+            if draft["status"] == "confirmed":
+                row = self._library_row(
+                    con, owner_user_id, draft["confirmed_persona_id"]
+                )
+                con.commit()
+                return row, False
+            if draft["status"] != "draft":
+                raise PersonaConflict("draft cannot be confirmed")
+
+            profile = json.loads(draft["structured_profile_json"])
+            profile = _custom_profile(
+                profile.get("name"),
+                profile.get("description"),
+                profile.get("facts"),
+                profile.get("traits"),
+            )
+            persona_id = self._persona_id()
+            version_id = self._version_id()
+            profile_json = _canonical_json(profile, "profile")
+            con.execute(
+                "INSERT INTO personas(id,persona_type,owner_user_id,source_platform,"
+                "source_account_id,source_origin,availability_status,created_at,updated_at) "
+                "VALUES(?,'custom',?,NULL,NULL,'custom','active',?,?)",
+                (persona_id, owner_user_id, now, now),
+            )
+            con.execute(
+                "INSERT INTO persona_versions(id,persona_id,version_no,profile_json,"
+                "evidence_digest,quality_json,created_reason,created_at) "
+                "VALUES(?,?,1,?,?,'{}','user_confirmed',?)",
+                (
+                    version_id,
+                    persona_id,
+                    profile_json,
+                    _digest({"custom_profile": profile, "version_no": 1}),
+                    now,
+                ),
+            )
+            con.execute(
+                "UPDATE custom_persona_drafts SET status='confirmed',"
+                "confirmed_persona_id=?,updated_at=? WHERE id=?",
+                (persona_id, now, draft_id),
+            )
+            row = self._library_row(con, owner_user_id, persona_id)
+            con.commit()
+            return row, True
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def update_custom(
+        self,
+        owner_user_id: int,
+        persona_id: str,
+        base_version_id: str,
+        profile_patch: dict[str, Any],
+        now: str,
+    ) -> dict[str, Any]:
+        patch = _custom_patch(profile_patch)
+        now = _canonical_time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            persona = con.execute(
+                "SELECT * FROM personas WHERE id=? AND owner_user_id=? "
+                "AND persona_type='custom' AND source_origin='custom' "
+                "AND availability_status='active'",
+                (persona_id, owner_user_id),
+            ).fetchone()
+            if persona is None:
+                raise PersonaNotFound("persona not found")
+            latest = con.execute(
+                "SELECT * FROM persona_versions WHERE persona_id=? "
+                "ORDER BY version_no DESC LIMIT 1",
+                (persona_id,),
+            ).fetchone()
+            if latest is None or latest["id"] != base_version_id:
+                raise PersonaConflict("persona version conflict")
+            current = json.loads(latest["profile_json"])
+            merged = dict(current)
+            merged.update(patch)
+            profile = _custom_profile(
+                merged.get("name"),
+                merged.get("description"),
+                merged.get("facts"),
+                merged.get("traits"),
+            )
+            version_no = latest["version_no"] + 1
+            version_id = self._version_id()
+            con.execute(
+                "INSERT INTO persona_versions(id,persona_id,version_no,profile_json,"
+                "evidence_digest,quality_json,created_reason,created_at) "
+                "VALUES(?,?,?,?,?,'{}','user_edit',?)",
+                (
+                    version_id,
+                    persona_id,
+                    version_no,
+                    _canonical_json(profile, "profile"),
+                    _digest({"custom_profile": profile, "version_no": version_no}),
+                    now,
+                ),
+            )
+            con.execute("UPDATE personas SET updated_at=? WHERE id=?", (now, persona_id))
+            row = self._library_row(con, owner_user_id, persona_id)
+            con.commit()
+            return row
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def delete_custom(self, owner_user_id: int, persona_id: str, now: str) -> None:
+        now = _canonical_time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            cursor = con.execute(
+                "UPDATE personas SET availability_status='withdrawn',updated_at=? "
+                "WHERE id=? AND owner_user_id=? AND persona_type='custom' "
+                "AND source_origin='custom' AND availability_status='active'",
+                (now, persona_id, owner_user_id),
+            )
+            if cursor.rowcount != 1:
+                raise PersonaNotFound("persona not found")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def library(self, owner_user_id: int) -> list[dict[str, Any]]:
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "WITH latest AS ("
+                "SELECT pv.* FROM persona_versions pv WHERE pv.version_no=("
+                "SELECT MAX(newer.version_no) FROM persona_versions newer "
+                "WHERE newer.persona_id=pv.persona_id)) "
+                "SELECT p.*,latest.id AS latest_version_id,latest.version_no,"
+                "latest.profile_json,m.private_tags_json,m.private_note,m.private_group "
+                "FROM personas p JOIN latest ON latest.persona_id=p.id "
+                "LEFT JOIN persona_library_memberships m ON m.persona_id=p.id "
+                "AND m.owner_user_id=? WHERE "
+                "(p.persona_type='real' AND m.owner_user_id IS NOT NULL) OR "
+                "(p.persona_type='custom' AND p.owner_user_id=? "
+                "AND p.availability_status='active') "
+                "ORDER BY p.updated_at DESC,p.id",
+                (owner_user_id, owner_user_id),
+            ).fetchall()
+            return [
+                self._project_library_row(
+                    row,
+                    self._identity_projection_context(con, row),
+                )
+                for row in rows
+            ]
+        finally:
+            con.close()
+
+    def _library_row(
+        self, con: sqlite3.Connection, owner_user_id: int, persona_id: str
+    ) -> dict[str, Any]:
+        row = con.execute(
+            "SELECT p.*,pv.id AS latest_version_id,pv.version_no,pv.profile_json,"
+            "m.private_tags_json,m.private_note,m.private_group FROM personas p "
+            "JOIN persona_versions pv ON pv.persona_id=p.id AND pv.version_no=("
+            "SELECT MAX(newer.version_no) FROM persona_versions newer "
+            "WHERE newer.persona_id=p.id) "
+            "LEFT JOIN persona_library_memberships m ON m.persona_id=p.id "
+            "AND m.owner_user_id=? WHERE p.id=? AND ("
+            "(p.persona_type='real' AND m.owner_user_id IS NOT NULL) OR "
+            "(p.persona_type='custom' AND p.owner_user_id=?))",
+            (owner_user_id, persona_id, owner_user_id),
+        ).fetchone()
+        if row is None:
+            raise PersonaNotFound("persona not found")
+        return self._project_library_row(
+            row,
+            self._identity_projection_context(con, row),
+        )
+
+    @staticmethod
+    def _identity_projection_context(
+        con: sqlite3.Connection, row: sqlite3.Row
+    ) -> dict[str, Any]:
+        return load_identity_projection_context(
+            con,
+            persona_version_id=row["latest_version_id"],
+            persona_type=row["persona_type"],
+            source_platform=row["source_platform"],
+            source_account_id=row["source_account_id"],
+        )
+
+    @staticmethod
+    def _project_library_row(
+        row: sqlite3.Row, projection_context: dict[str, Any]
+    ) -> dict[str, Any]:
+        membership = None
+        if row["persona_type"] == "real":
+            membership = {
+                "tags": json.loads(row["private_tags_json"]),
+                "note": row["private_note"],
+                "group": row["private_group"],
+            }
+        raw_profile = json.loads(row["profile_json"])
+        profile = raw_profile
+        if row["persona_type"] == "real":
+            profile = _project_real_profile(profile)
+        projected = {
+            "persona_id": row["id"],
+            "persona_type": row["persona_type"],
+            "source_origin": row["source_origin"],
+            "availability_status": row["availability_status"],
+            "latest_version_id": row["latest_version_id"],
+            "version_no": row["version_no"],
+            "profile": profile,
+            "membership": membership,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if projection_context:
+            projected["_projection_context"] = projection_context
+        return projected

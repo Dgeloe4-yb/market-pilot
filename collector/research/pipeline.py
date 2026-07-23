@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Callable, Literal, TypeAlias
 
@@ -22,6 +23,100 @@ StudyStatus = Literal[
     "cancelled",
     "failed",
 ]
+
+
+class StepFailure(Exception):
+    """A safe, non-retryable domain failure with a durable checkpoint."""
+
+    _CHECKPOINT_KEYS = {
+        "no_valid_persona": {
+            "schema_version",
+            "panel_snapshot_id",
+            "target_size",
+            "actual_size",
+            "config_version",
+        },
+        "no_successful_response": {
+            "schema_version",
+            "panel_snapshot_id",
+            "total_count",
+            "success_count",
+            "technical_failure_count",
+            "pending_count",
+            "successful_response_ids",
+            "failed_response_ids",
+        },
+    }
+
+    def __init__(self, public_code: str, checkpoint: dict):
+        if public_code not in self._CHECKPOINT_KEYS:
+            raise ValueError("public_code is not an allowed domain failure")
+        if not isinstance(checkpoint, dict):
+            raise TypeError("checkpoint must be a dict")
+        self._validate_checkpoint(public_code, checkpoint)
+        canonical = json.dumps(
+            checkpoint,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        self.public_code = public_code
+        self.checkpoint = json.loads(canonical)
+        super().__init__(public_code)
+
+    @classmethod
+    def _validate_checkpoint(cls, public_code: str, checkpoint: dict) -> None:
+        if set(checkpoint) != cls._CHECKPOINT_KEYS[public_code]:
+            raise ValueError("checkpoint fields do not match the domain failure")
+        if checkpoint["schema_version"] != 1 or type(checkpoint["schema_version"]) is not int:
+            raise ValueError("checkpoint schema_version must be 1")
+        cls._require_nonempty_id(checkpoint["panel_snapshot_id"], "panel_snapshot_id")
+
+        if public_code == "no_valid_persona":
+            target_size = checkpoint["target_size"]
+            if type(target_size) is not int or not 1 <= target_size <= 200:
+                raise ValueError("target_size must be an integer between 1 and 200")
+            if type(checkpoint["actual_size"]) is not int or checkpoint["actual_size"] != 0:
+                raise ValueError("actual_size must be zero")
+            cls._require_nonempty_id(checkpoint["config_version"], "config_version")
+            return
+
+        for field in (
+            "total_count",
+            "success_count",
+            "technical_failure_count",
+            "pending_count",
+        ):
+            if type(checkpoint[field]) is not int or checkpoint[field] < 0:
+                raise ValueError(f"{field} must be a non-negative integer")
+        if checkpoint["success_count"] != 0 or checkpoint["pending_count"] != 0:
+            raise ValueError("no_successful_response requires zero successful and pending responses")
+        if type(checkpoint["successful_response_ids"]) is not list or checkpoint[
+            "successful_response_ids"
+        ]:
+            raise ValueError("successful_response_ids must be an empty list")
+        failed_ids = checkpoint["failed_response_ids"]
+        if type(failed_ids) is not list or not failed_ids:
+            raise ValueError("failed_response_ids must be a non-empty list")
+        for response_id in failed_ids:
+            cls._require_nonempty_id(response_id, "failed_response_ids")
+        if len(set(failed_ids)) != len(failed_ids):
+            raise ValueError("failed_response_ids must be unique")
+        failure_count = len(failed_ids)
+        if (
+            checkpoint["total_count"] != failure_count
+            or checkpoint["technical_failure_count"] != failure_count
+        ):
+            raise ValueError("response counts must match failed_response_ids")
+
+    @staticmethod
+    def _require_nonempty_id(value: object, field: str) -> None:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} must be a non-empty string")
+
+    def __str__(self) -> str:
+        return f"StepFailure(public_code={self.public_code})"
 
 
 @dataclass(frozen=True)

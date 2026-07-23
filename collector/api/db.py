@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 from research.schema import apply_research_migrations
+from research.repository import localization_source_is_valid
 
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # collector/
 DB_PATH = os.environ.get("APP_DB", os.path.join(_BASE, "data", "app.db"))
@@ -261,6 +262,126 @@ def claim_report_localization(report_id, target_locale, source_hash, translator_
         result = dict(row)
         result["claimed"] = claimed
         return result
+    finally:
+        con.close()
+
+
+def enqueue_m3_report_localization(
+    report_id,
+    study_run_id,
+    report_version_id,
+    target_locale,
+    source_hash,
+    version_source_hash,
+    translator_version,
+    now,
+):
+    """Persist one versioned-report localization job without starting I/O."""
+
+    job_key = (
+        f"{study_run_id}:report_localization:{report_version_id}:"
+        f"{target_locale}:{translator_version}"
+    )
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        source = con.execute(
+            "SELECT ur.id AS user_report_id,ur.user_id AS report_user_id,"
+            "ur.report_json,ur.source_hash AS user_source_hash,"
+            "ur.source_locale AS user_source_locale,ur.localization_schema,"
+            "sr.id AS run_id,sr.user_id AS run_user_id,sr.status AS run_status,"
+            "sr.report_id AS run_report_id,rv.id AS version_id,"
+            "rv.report_id AS version_report_id,rv.study_run_id AS version_run_id,"
+            "rv.content_json AS version_content_json,"
+            "rv.source_hash AS stored_version_source_hash,"
+            "rv.source_locale AS version_source_locale "
+            "FROM user_reports ur JOIN study_runs sr ON sr.report_id=ur.id "
+            "JOIN report_versions rv ON rv.study_run_id=sr.id "
+            "WHERE ur.id=? AND sr.id=? AND rv.id=?",
+            (report_id, study_run_id, report_version_id),
+        ).fetchone()
+        validation_source = dict(source) if source is not None else {}
+        validation_source.update({
+            "report_id": report_id,
+            "source_hash": source_hash,
+            "target_locale": target_locale,
+            "translator_version": translator_version,
+            "study_run_id": study_run_id,
+            "report_version_id": report_version_id,
+            "version_source_hash": version_source_hash,
+            "job_key": job_key,
+        })
+        if source is None or not localization_source_is_valid(validation_source):
+            raise ValueError("invalid versioned localization source")
+        row = con.execute(
+            "SELECT * FROM report_localizations WHERE report_id=? "
+            "AND target_locale=? AND source_hash=? AND translator_version=?",
+            (report_id, target_locale, source_hash, translator_version),
+        ).fetchone()
+        if row is None:
+            cursor = con.execute(
+                "INSERT INTO report_localizations(report_id,target_locale,status,"
+                "source_hash,translator_version,created_at,updated_at,attempt_count) "
+                "VALUES(?,?,'pending',?,?,?,?,0)",
+                (
+                    report_id, target_locale, source_hash, translator_version,
+                    now, now,
+                ),
+            )
+            localization_id = cursor.lastrowid
+            con.execute(
+                "INSERT INTO report_localization_jobs(localization_id,study_run_id,"
+                "report_version_id,version_source_hash,job_key) VALUES(?,?,?,?,?)",
+                (
+                    localization_id, study_run_id, report_version_id,
+                    version_source_hash, job_key,
+                ),
+            )
+        else:
+            localization_id = row["id"]
+            job = con.execute(
+                "SELECT * FROM report_localization_jobs WHERE localization_id=?",
+                (localization_id,),
+            ).fetchone()
+            if (
+                job is None
+                or job["study_run_id"] != study_run_id
+                or job["report_version_id"] != report_version_id
+                or job["version_source_hash"] != version_source_hash
+                or job["job_key"] != job_key
+            ):
+                raise ValueError("localization key refers to different work")
+            validation_source.update({
+                "report_id": row["report_id"],
+                "source_hash": row["source_hash"],
+                "target_locale": row["target_locale"],
+                "translator_version": row["translator_version"],
+                "study_run_id": job["study_run_id"],
+                "report_version_id": job["report_version_id"],
+                "version_source_hash": job["version_source_hash"],
+                "job_key": job["job_key"],
+            })
+            if not localization_source_is_valid(validation_source):
+                raise ValueError("invalid versioned localization source")
+            if row["status"] == "failed":
+                con.execute(
+                    "UPDATE report_localizations SET status='pending',content_json=NULL,"
+                    "error_code=NULL,updated_at=?,claimed_at=NULL WHERE id=?",
+                    (now, localization_id),
+                )
+                con.execute(
+                    "UPDATE report_localization_jobs SET lease_owner=NULL,"
+                    "lease_expires_at=NULL,heartbeat_at=NULL WHERE localization_id=?",
+                    (localization_id,),
+                )
+        result = con.execute(
+            "SELECT * FROM report_localizations WHERE id=?", (localization_id,)
+        ).fetchone()
+        con.commit()
+        return dict(result)
+    except Exception:
+        con.rollback()
+        raise
     finally:
         con.close()
 

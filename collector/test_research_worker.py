@@ -2,6 +2,7 @@
 """Independent worker lifecycle tests. Run with: python test_research_worker.py"""
 
 import gc
+import hashlib
 import json
 import os
 import sqlite3
@@ -11,9 +12,10 @@ import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from research.config import PipelineConfig
 from research.errors import ProviderError
-from research.pipeline import StepResult
-from research.repository import StudyRepository
+from research.pipeline import StepFailure, StepResult
+from research.repository import LeaseOwnershipError, StudyRepository
 from research.schema import apply_research_migrations
 from research.worker import (
     ResearchWorker,
@@ -556,6 +558,54 @@ def run_tests():
             (permanent_run["id"],)
         ), {"status": "failed", "error_code": "authentication_failed"})
 
+        domain_path = allocate_database(temp_root)
+        db_paths.append(domain_path)
+        domain_repo = StudyRepository(domain_path)
+        domain_run = create_run(domain_repo, "domain-step-failure")
+        domain_checkpoint = {
+            "schema_version": 1,
+            "panel_snapshot_id": "panel-empty",
+            "target_size": 200,
+            "actual_size": 0,
+            "config_version": "realtime-pipeline-v1-candidate-1",
+        }
+
+        def domain_failure(_context):
+            raise StepFailure("no_valid_persona", domain_checkpoint)
+
+        domain_worker = ResearchWorker(
+            domain_repo, config(), {"collecting": domain_failure},
+            "domain-failure-worker", FrozenClock(NOW)
+        )
+        check("domain failure fails the run", domain_worker.run_once(), "failed")
+        check("domain failure keeps its exact public code", fetch_one(
+            domain_path, "SELECT status,error_code FROM study_runs WHERE id=?",
+            (domain_run["id"],)
+        ), {"status": "failed", "error_code": "no_valid_persona"})
+        check(
+            "domain failure keeps its exact checkpoint",
+            domain_repo.get_step(domain_run["id"], "collecting")["checkpoint"],
+            domain_checkpoint,
+        )
+
+        domain_cancel_path = allocate_database(temp_root)
+        db_paths.append(domain_cancel_path)
+        domain_cancel_repo = CancelBeforeFailedRepository(domain_cancel_path)
+        domain_cancel_run = create_run(domain_cancel_repo, "domain-failure-cancel")
+        domain_cancel_worker = ResearchWorker(
+            domain_cancel_repo, config(), {"collecting": domain_failure},
+            "domain-failure-cancel-worker", FrozenClock(later(NOW, 1))
+        )
+        check(
+            "cancel still wins over a domain failure",
+            domain_cancel_worker.run_once(),
+            "cancelled",
+        )
+        check("domain failure cancellation is terminal", fetch_one(
+            domain_cancel_path, "SELECT status FROM study_runs WHERE id=?",
+            (domain_cancel_run["id"],)
+        )["status"], "cancelled")
+
         failed_cancel_path = allocate_database(temp_root)
         db_paths.append(failed_cancel_path)
         failed_cancel_repo = CancelBeforeFailedRepository(failed_cancel_path)
@@ -754,6 +804,274 @@ def run_tests():
             for thread in threading.enumerate()
         ), False)
 
+        def make_synthesizing(path, run_id):
+            con = sqlite3.connect(path)
+            try:
+                con.execute(
+                    "UPDATE study_runs SET status='synthesizing',"
+                    "current_step='synthesizing' WHERE id=?",
+                    (run_id,),
+                )
+                con.commit()
+            finally:
+                con.close()
+
+        def atomically_publish_report(context, repository, checkpoint):
+            checkpoint_json = json.dumps(
+                checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+            internal_json = json.dumps(
+                {"internal_finding": "validated", "run_id": context.run["id"]},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            projection_json = json.dumps(
+                {"core_judgment": "Sanitized", "run_id": context.run["id"]},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            con = sqlite3.connect(repository.db_path)
+            try:
+                con.execute("PRAGMA foreign_keys=ON")
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS user_reports("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,"
+                    "query TEXT NOT NULL,report_json TEXT NOT NULL,"
+                    "source_locale TEXT NOT NULL DEFAULT 'en',source_hash TEXT,"
+                    "localization_schema TEXT,created_at TEXT NOT NULL)"
+                )
+                con.execute(
+                    "INSERT INTO study_panel_snapshots("
+                    "id,study_run_id,target_size,actual_size,config_version,frozen_at) "
+                    "VALUES(?,?,200,2,?,?)",
+                    (
+                        checkpoint["panel_snapshot_id"],
+                        context.run["id"],
+                        PLAN["config_version"],
+                        NOW,
+                    ),
+                )
+                con.execute(
+                    "INSERT INTO user_reports("
+                    "id,user_id,query,report_json,source_locale,source_hash,"
+                    "localization_schema,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        checkpoint["report_id"],
+                        context.run["user_id"],
+                        PLAN["question"],
+                        projection_json,
+                        "en",
+                        hashlib.sha256(projection_json.encode("utf-8")).hexdigest(),
+                        "report-localization-v1",
+                        NOW,
+                    ),
+                )
+                con.execute(
+                    "INSERT INTO report_versions("
+                    "id,report_id,version_no,study_run_id,panel_snapshot_id,"
+                    "source_locale,content_json,source_hash,created_at) "
+                    "VALUES(?,?,1,?,?,?,?,?,?)",
+                    (
+                        checkpoint["report_version_id"],
+                        checkpoint["report_id"],
+                        context.run["id"],
+                        checkpoint["panel_snapshot_id"],
+                        "en",
+                        internal_json,
+                        hashlib.sha256(internal_json.encode("utf-8")).hexdigest(),
+                        NOW,
+                    ),
+                )
+                updated = con.execute(
+                    "UPDATE study_runs SET status='report_ready',current_step=NULL,"
+                    "report_id=?,lease_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL "
+                    "WHERE id=? AND status='synthesizing' AND current_step='synthesizing' "
+                    "AND lease_owner=?",
+                    (checkpoint["report_id"], context.run["id"], context.worker_id),
+                )
+                if updated.rowcount != 1:
+                    raise AssertionError("fixture lost its claimed run")
+                con.execute(
+                    "INSERT INTO study_steps("
+                    "id,study_run_id,step_name,status,idempotency_key,checkpoint_json,"
+                    "attempt_count,created_at,updated_at) "
+                    "VALUES(?,?,?,'completed',?,?,1,?,?)",
+                    (
+                        f"terminal-step-{context.run['id']}",
+                        context.run["id"],
+                        "synthesizing",
+                        f"{context.run['id']}:synthesizing",
+                        checkpoint_json,
+                        NOW,
+                        NOW,
+                    ),
+                )
+                con.commit()
+            finally:
+                con.close()
+            return StepResult(checkpoint, "report_ready")
+
+        def forge_terminal_without_report_assets(context, repository, checkpoint):
+            checkpoint_json = json.dumps(
+                checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+            con = sqlite3.connect(repository.db_path)
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute(
+                    "UPDATE study_runs SET status='report_ready',current_step=NULL,"
+                    "report_id=?,lease_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL "
+                    "WHERE id=?",
+                    (checkpoint["report_id"], context.run["id"]),
+                )
+                con.execute(
+                    "INSERT INTO study_steps("
+                    "id,study_run_id,step_name,status,idempotency_key,checkpoint_json,"
+                    "attempt_count,created_at,updated_at) "
+                    "VALUES(?,?,?,'completed',?,?,1,?,?)",
+                    (
+                        f"forged-terminal-step-{context.run['id']}",
+                        context.run["id"],
+                        "synthesizing",
+                        f"{context.run['id']}:synthesizing",
+                        checkpoint_json,
+                        NOW,
+                        NOW,
+                    ),
+                )
+                con.commit()
+            finally:
+                con.close()
+            return StepResult(checkpoint, "report_ready")
+
+        published_checkpoint = {
+            "schema_version": 1,
+            "panel_snapshot_id": "panel-1",
+            "report_id": 123,
+            "report_version_id": "report-version-1",
+            "success_count": 2,
+            "technical_failure_count": 1,
+        }
+        published_path = allocate_database(temp_root)
+        db_paths.append(published_path)
+        published_repo = StudyRepository(published_path)
+        published_run = create_run(published_repo, "atomically-published")
+        make_synthesizing(published_path, published_run["id"])
+        published_worker = ResearchWorker(
+            published_repo,
+            config(),
+            {"synthesizing": lambda context: atomically_publish_report(
+                context, published_repo, published_checkpoint
+            )},
+            "published-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "worker accepts an exact atomically published terminal step",
+            published_worker.run_once(),
+            "completed",
+        )
+        check("atomically published run remains ready", fetch_one(
+            published_path, "SELECT status,report_id FROM study_runs WHERE id=?",
+            (published_run["id"],)
+        ), {"status": "report_ready", "report_id": 123})
+
+        published_lost_path = allocate_database(temp_root)
+        db_paths.append(published_lost_path)
+        published_lost_repo = ObservingRepository(
+            published_lost_path, heartbeat_succeeds=False
+        )
+        published_lost_run = create_run(
+            published_lost_repo, "atomically-published-lost-heartbeat"
+        )
+        make_synthesizing(published_lost_path, published_lost_run["id"])
+
+        def publish_after_lost_heartbeat(context):
+            if not published_lost_repo.heartbeat_called.wait(timeout=2):
+                raise AssertionError("lost heartbeat did not run before publish")
+            return atomically_publish_report(
+                context, published_lost_repo, published_checkpoint
+            )
+
+        published_lost_worker = ResearchWorker(
+            published_lost_repo,
+            config(heartbeat_seconds=0.01),
+            {"synthesizing": publish_after_lost_heartbeat},
+            "published-lost-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "atomic terminal publish wins even when heartbeat reports lost",
+            published_lost_worker.run_once(),
+            "completed",
+        )
+
+        partial_path = allocate_database(temp_root)
+        db_paths.append(partial_path)
+        partial_repo = StudyRepository(partial_path)
+        partial_run = create_run(partial_repo, "partial-terminal-publish")
+        make_synthesizing(partial_path, partial_run["id"])
+
+        def partial_terminal(context):
+            con = sqlite3.connect(partial_path)
+            try:
+                con.execute(
+                    "UPDATE study_runs SET status='report_ready',current_step=NULL,"
+                    "report_id=123,lease_owner=NULL,lease_expires_at=NULL,heartbeat_at=NULL "
+                    "WHERE id=?",
+                    (context.run["id"],),
+                )
+                con.commit()
+            finally:
+                con.close()
+            return StepResult(published_checkpoint, "report_ready")
+
+        partial_worker = ResearchWorker(
+            partial_repo, config(), {"synthesizing": partial_terminal},
+            "partial-terminal-worker", FrozenClock(NOW)
+        )
+        try:
+            partial_worker.run_once()
+        except LeaseOwnershipError:
+            partial_rejected = True
+        else:
+            partial_rejected = False
+        check("worker rejects a partial terminal publish", partial_rejected, True)
+        check(
+            "partial terminal publish did not fabricate a completed step",
+            partial_repo.get_step(partial_run["id"], "synthesizing"),
+            None,
+        )
+
+        forged_path = allocate_database(temp_root)
+        db_paths.append(forged_path)
+        forged_repo = StudyRepository(forged_path)
+        forged_run = create_run(forged_repo, "forged-terminal-publish")
+        make_synthesizing(forged_path, forged_run["id"])
+        forged_worker = ResearchWorker(
+            forged_repo,
+            config(),
+            {
+                "synthesizing": lambda context: forge_terminal_without_report_assets(
+                    context, forged_repo, published_checkpoint
+                )
+            },
+            "forged-terminal-worker",
+            FrozenClock(NOW),
+        )
+        try:
+            forged_worker.run_once()
+        except LeaseOwnershipError:
+            forged_rejected = True
+        else:
+            forged_rejected = False
+        check(
+            "worker rejects matching run and step without report assets",
+            forged_rejected,
+            True,
+        )
+
         check("CLI once flag parses", parse_worker_args(["--once"]).once, True)
         check("CLI defaults to loop", parse_worker_args([]).once, False)
         check(
@@ -766,12 +1084,25 @@ def run_tests():
         db_paths.append(cli_path)
         cli_repo = StudyRepository(cli_path)
         cli_run = create_run(cli_repo, "cli-fail-closed")
+        production_config = PipelineConfig.load()
+        production_plan = {
+            "research_question": "CLI verifies real handler preconditions",
+            "output_locale": "en",
+            "target_constraints": [],
+            "required_persona_ids": [],
+            "config_version": production_config.config_version,
+        }
         con = sqlite3.connect(cli_path)
         try:
             con.execute(
                 "UPDATE study_runs SET status='building_panel',"
-                "current_step='building_panel' WHERE id=?",
-                (cli_run["id"],),
+                "current_step='building_panel',execution_mode='production',"
+                "plan_json=?,config_version=? WHERE id=?",
+                (
+                    json.dumps(production_plan, sort_keys=True),
+                    production_config.config_version,
+                    cli_run["id"],
+                ),
             )
             con.commit()
         finally:
@@ -785,15 +1116,16 @@ def run_tests():
                 os.environ.pop("APP_DB", None)
             else:
                 os.environ["APP_DB"] = prior_app_db
-        check("incomplete production registry exits nonzero", cli_exit, 2)
-        check("incomplete registry leaves building panel untouched", fetch_one(
+        check("complete production registry runs through CLI", cli_exit, 0)
+        check("real handler fails closed without completed screening assets", fetch_one(
             cli_path,
-            "SELECT status,current_step,lease_owner FROM study_runs WHERE id=?",
+            "SELECT status,current_step,lease_owner,error_code FROM study_runs WHERE id=?",
             (cli_run["id"],),
         ), {
-            "status": "building_panel",
-            "current_step": "building_panel",
+            "status": "failed",
+            "current_step": "failed",
             "lease_owner": None,
+            "error_code": "unknown",
         })
     finally:
         gc.collect()

@@ -1,0 +1,363 @@
+"""Durable, independent Persona responses for a frozen study panel."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from answer import (
+    RESPONSE_JSON_SCHEMA,
+    PersonaResponseResult,
+    build_response_messages,
+    parse_response,
+)
+
+from .errors import ProviderError
+from .model_client import ModelRequest, ModelResult
+
+
+@dataclass(frozen=True)
+class ResponseSummary:
+    panel_snapshot_id: str
+    total_count: int
+    success_count: int
+    technical_failure_count: int
+    pending_count: int
+    successful_response_ids: tuple[str, ...]
+    failed_response_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Member:
+    panel_member_id: str
+    persona_id: str
+    persona_version_id: str
+    persona_type: str
+    profile_json: str
+    evidence: tuple[dict[str, str], ...]
+
+
+def _time(value: Any) -> str:
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("response clock must be timezone-aware")
+        return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("response clock must return an ISO string or datetime")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("response clock must include a timezone")
+    return value
+
+
+def _response_id(run_id: str, member: _Member) -> str:
+    identity = (
+        f"{run_id}\0{member.panel_member_id}\0{member.persona_version_id}"
+    ).encode("utf-8")
+    return "resp_" + hashlib.sha256(identity).hexdigest()[:32]
+
+
+class ResponseService:
+    """Answer only pending frozen members and persist each outcome independently."""
+
+    def __init__(self, model_client: Any, *, now: Callable[[], Any]):
+        if not callable(getattr(model_client, "generate_json_many", None)):
+            raise TypeError("model_client must provide generate_json_many")
+        if not callable(now):
+            raise TypeError("now must be callable")
+        self.model_client = model_client
+        self.now = now
+
+    @staticmethod
+    def _connect(db_path: str) -> sqlite3.Connection:
+        con = sqlite3.connect(db_path)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA foreign_keys=ON")
+        return con
+
+    def _load_members(self, con, run_id: str, panel_snapshot_id: str, config_version: str):
+        snapshot = con.execute(
+            "SELECT * FROM study_panel_snapshots WHERE id=? AND study_run_id=?",
+            (panel_snapshot_id, run_id),
+        ).fetchone()
+        if snapshot is None:
+            raise ValueError("panel snapshot does not belong to the study run")
+        if snapshot["config_version"] != config_version:
+            raise ValueError("panel snapshot config differs from the frozen run")
+        rows = con.execute(
+            "SELECT m.panel_member_id,m.persona_id,m.persona_version_id,"
+            "m.persona_type,v.profile_json "
+            "FROM study_panel_members m "
+            "JOIN persona_versions v ON v.id=m.persona_version_id "
+            "WHERE m.panel_snapshot_id=? ORDER BY m.panel_member_id",
+            (panel_snapshot_id,),
+        ).fetchall()
+        if len(rows) != snapshot["actual_size"]:
+            raise ValueError("panel snapshot member count differs from actual_size")
+        members = []
+        for row in rows:
+            evidence = con.execute(
+                "SELECT e.id AS evidence_id,e.text "
+                "FROM persona_version_evidence link "
+                "JOIN evidence_items e ON e.id=link.evidence_id "
+                "WHERE link.persona_version_id=? ORDER BY e.id",
+                (row["persona_version_id"],),
+            ).fetchall()
+            members.append(
+                _Member(
+                    panel_member_id=row["panel_member_id"],
+                    persona_id=row["persona_id"],
+                    persona_version_id=row["persona_version_id"],
+                    persona_type=row["persona_type"],
+                    profile_json=row["profile_json"],
+                    evidence=tuple(
+                        {"evidence_id": item["evidence_id"], "text": item["text"]}
+                        for item in evidence
+                    ),
+                )
+            )
+        return members
+
+    def _ensure_pending_rows(self, con, run_id, panel_snapshot_id, members, now):
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for member in members:
+                con.execute(
+                    "INSERT OR IGNORE INTO persona_responses("
+                    "id,study_run_id,panel_snapshot_id,panel_member_id,persona_id,"
+                    "persona_version_id,persona_type,response_status,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,'pending',?,?)",
+                    (
+                        _response_id(run_id, member), run_id, panel_snapshot_id,
+                        member.panel_member_id, member.persona_id,
+                        member.persona_version_id, member.persona_type, now, now,
+                    ),
+                )
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+
+    @staticmethod
+    def _technical_failure(member: _Member, error: Exception) -> PersonaResponseResult:
+        error_code = (
+            error.code
+            if isinstance(error, ProviderError)
+            else getattr(error, "code", "unknown")
+        )
+        if not isinstance(error_code, str) or not error_code:
+            error_code = "unknown"
+        return PersonaResponseResult(
+            response_status="technical_failure",
+            response_text=None,
+            confidence=None,
+            evidence_refs=(),
+            uncertainty=None,
+            dynamic_viewpoint_tags=(),
+            persona_type=member.persona_type,
+            error_code=error_code,
+        )
+
+    @staticmethod
+    def _request_for_member(ctx, member: _Member) -> ModelRequest:
+        messages = build_response_messages(
+            {"id": member.persona_version_id, "profile_json": member.profile_json},
+            list(member.evidence),
+            ctx.plan["research_question"],
+            member.persona_type,
+            ctx.plan["output_locale"],
+        )
+        return ModelRequest(
+            call_key=(
+                f"{ctx.run['id']}:response:{member.panel_member_id}:"
+                f"{member.persona_version_id}"
+            ),
+            operation="persona_response",
+            messages=tuple(messages),
+            max_tokens=ctx.config.model.response_max_tokens,
+            temperature=ctx.config.model.response_temperature,
+            json_schema=RESPONSE_JSON_SCHEMA,
+        )
+
+    def _outcome_for_result(
+        self, ctx, member: _Member, result: ModelResult | Exception
+    ) -> PersonaResponseResult | None:
+        try:
+            if isinstance(result, Exception):
+                raise result
+            if not isinstance(result, ModelResult):
+                return PersonaResponseResult.invalid()
+            return parse_response(
+                result.data,
+                allowed_evidence_refs={
+                    item["evidence_id"] for item in member.evidence
+                },
+                expected_persona_type=member.persona_type,
+            )
+        except Exception as error:
+            if ctx.repo.is_cancel_requested(ctx.run["id"]):
+                return None
+            return self._technical_failure(member, error)
+
+    def _persist_outcome(self, con, run_id, panel_snapshot_id, member, outcome, now):
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            frozen = con.execute(
+                "SELECT 1 FROM study_panel_members WHERE panel_snapshot_id=? "
+                "AND panel_member_id=? AND persona_id=? AND persona_version_id=? "
+                "AND persona_type=?",
+                (
+                    panel_snapshot_id, member.panel_member_id, member.persona_id,
+                    member.persona_version_id, member.persona_type,
+                ),
+            ).fetchone()
+            if frozen is None:
+                raise ValueError("frozen panel member identity changed before response write")
+            row = con.execute(
+                "SELECT response_status FROM persona_responses "
+                "WHERE study_run_id=? AND panel_member_id=?",
+                (run_id, member.panel_member_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("pending response record disappeared")
+            if row["response_status"] not in {"pending", "retry_wait"}:
+                con.commit()
+                return
+            con.execute(
+                "UPDATE persona_responses SET response_status=?,response_text=?,"
+                "confidence=?,evidence_refs_json=?,uncertainty=?,"
+                "dynamic_viewpoint_tags_json=?,attempt_count=attempt_count+1,"
+                "error_code=?,updated_at=? WHERE study_run_id=? AND panel_member_id=?",
+                (
+                    outcome.response_status, outcome.response_text, outcome.confidence,
+                    json.dumps(list(outcome.evidence_refs), ensure_ascii=False),
+                    outcome.uncertainty,
+                    json.dumps(
+                        list(outcome.dynamic_viewpoint_tags), ensure_ascii=False
+                    ),
+                    outcome.error_code, now, run_id, member.panel_member_id,
+                ),
+            )
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+
+    def _summary(self, con, run_id, panel_snapshot_id):
+        rows = con.execute(
+            "SELECT id,response_status FROM persona_responses "
+            "WHERE study_run_id=? AND panel_snapshot_id=? ORDER BY panel_member_id",
+            (run_id, panel_snapshot_id),
+        ).fetchall()
+        successful = tuple(row["id"] for row in rows if row["response_status"] == "success")
+        failed = tuple(
+            row["id"] for row in rows
+            if row["response_status"] == "technical_failure"
+        )
+        pending = sum(
+            row["response_status"] in {"pending", "retry_wait"} for row in rows
+        )
+        return ResponseSummary(
+            panel_snapshot_id=panel_snapshot_id,
+            total_count=len(rows),
+            success_count=len(successful),
+            technical_failure_count=len(failed),
+            pending_count=pending,
+            successful_response_ids=successful,
+            failed_response_ids=failed,
+        )
+
+    def answer_panel(self, ctx, panel_snapshot_id: str) -> ResponseSummary:
+        run_id = ctx.run.get("id")
+        if (
+            not isinstance(run_id, str)
+            or ctx.run.get("status") != "answering"
+            or ctx.run.get("current_step") != "answering"
+        ):
+            raise ValueError("ResponseService requires an answering step context")
+        if (
+            ctx.run.get("config_version") != ctx.config.config_version
+            or ctx.plan.get("config_version") != ctx.config.config_version
+        ):
+            raise ValueError("response inputs differ from the frozen config")
+        if getattr(self.model_client, "study_run_id", None) != run_id:
+            raise ValueError("model client is bound to another study run")
+        if getattr(self.model_client, "stage", None) != "answering":
+            raise ValueError("model client is bound to another stage")
+        con = self._connect(ctx.repo.db_path)
+        try:
+            members = self._load_members(
+                con, run_id, panel_snapshot_id, ctx.config.config_version
+            )
+            now = _time(self.now())
+            self._ensure_pending_rows(con, run_id, panel_snapshot_id, members, now)
+            states = {
+                row["panel_member_id"]: row["response_status"]
+                for row in con.execute(
+                    "SELECT panel_member_id,response_status FROM persona_responses "
+                    "WHERE study_run_id=? AND panel_snapshot_id=?",
+                    (run_id, panel_snapshot_id),
+                ).fetchall()
+            }
+            pending = [
+                member for member in members
+                if states.get(member.panel_member_id) in {"pending", "retry_wait"}
+            ]
+            prepared = []
+            for member in pending:
+                if ctx.repo.is_cancel_requested(run_id):
+                    break
+                try:
+                    request = self._request_for_member(ctx, member)
+                except Exception as error:
+                    if ctx.repo.is_cancel_requested(run_id):
+                        break
+                    self._persist_outcome(
+                        con,
+                        run_id,
+                        panel_snapshot_id,
+                        member,
+                        self._technical_failure(member, error),
+                        _time(self.now()),
+                    )
+                    continue
+                prepared.append((member.panel_member_id, member, request))
+
+            if ctx.repo.is_cancel_requested(run_id):
+                return self._summary(con, run_id, panel_snapshot_id)
+
+            by_key = {key: member for key, member, _request in prepared}
+            expected_keys = set(by_key)
+            seen_keys = set()
+            keyed_requests = tuple(
+                (key, request) for key, _member, request in prepared
+            )
+            for key, result in self.model_client.generate_json_many(keyed_requests):
+                member = by_key.get(key)
+                if member is None:
+                    raise ValueError("model batch returned an unknown member key")
+                if key in seen_keys:
+                    raise ValueError("model batch returned a duplicate member key")
+                seen_keys.add(key)
+                if ctx.repo.is_cancel_requested(run_id):
+                    continue
+                outcome = self._outcome_for_result(ctx, member, result)
+                if outcome is None or ctx.repo.is_cancel_requested(run_id):
+                    continue
+                self._persist_outcome(
+                    con, run_id, panel_snapshot_id, member, outcome, _time(self.now())
+                )
+            missing_keys = expected_keys - seen_keys
+            if missing_keys:
+                raise ValueError(
+                    "model batch returned missing member keys: "
+                    + ", ".join(sorted(missing_keys))
+                )
+            return self._summary(con, run_id, panel_snapshot_id)
+        finally:
+            con.close()

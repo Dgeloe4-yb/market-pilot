@@ -1,15 +1,19 @@
 """Authenticated API for persistent realtime research studies."""
 
+import hashlib
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from api import db, models
 from api.deps import current_user
+from api.locale import resolve_locale
 from research.config import ConfigNotCalibrated, PipelineConfig
+from research.personas import load_identity_projection_context
 from research.preflight import PreflightService
+from research.projection import project_evidence, project_persona, project_response
 from research.repository import (
     DraftDecisionConflict,
     FrozenPlanError,
@@ -65,6 +69,233 @@ def _terminal_error(run: dict) -> str | None:
     if error_code in _PUBLIC_ERROR_CODES:
         return error_code
     return "unknown"
+
+
+def _owned_run(user_id: int, study_run_id: str) -> dict:
+    run = _repository().get_run_for_user(user_id, study_run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="study_not_found")
+    return run
+
+
+def _invalid_artifact(detail: str):
+    raise HTTPException(status_code=404, detail=detail)
+
+
+def _reject_json_constant(_value):
+    raise ValueError("non-finite JSON value")
+
+
+def _json_object(value, detail: str) -> dict:
+    try:
+        parsed = (
+            json.loads(value, parse_constant=_reject_json_constant)
+            if isinstance(value, str)
+            else value
+        )
+    except (TypeError, ValueError, json.JSONDecodeError):
+        _invalid_artifact(detail)
+    if type(parsed) is not dict:
+        _invalid_artifact(detail)
+    return parsed
+
+
+def _json_array(value, detail: str) -> list:
+    try:
+        parsed = (
+            json.loads(value, parse_constant=_reject_json_constant)
+            if isinstance(value, str)
+            else value
+        )
+    except (TypeError, ValueError, json.JSONDecodeError):
+        _invalid_artifact(detail)
+    if type(parsed) is not list:
+        _invalid_artifact(detail)
+    return parsed
+
+
+def _string_array(value, detail: str) -> list[str]:
+    parsed = _json_array(value, detail)
+    if (
+        any(type(item) is not str or not item.strip() for item in parsed)
+        or len(parsed) != len(set(parsed))
+    ):
+        _invalid_artifact(detail)
+    return parsed
+
+
+def _step_completed(con, study_run_id: str, step_name: str) -> bool:
+    return con.execute(
+        "SELECT 1 FROM study_steps WHERE study_run_id=? AND step_name=? "
+        "AND status='completed'",
+        (study_run_id, step_name),
+    ).fetchone() is not None
+
+
+def _require_panel_ready(con, run: dict) -> None:
+    if run["status"] in {"answering", "synthesizing", "report_ready"}:
+        return
+    if run["status"] in {"cancel_requested", "cancelled", "failed"} and _step_completed(
+        con, run["id"], "building_panel"
+    ):
+        return
+    raise HTTPException(status_code=409, detail="panel_not_ready")
+
+
+def _require_responses_ready(con, run: dict) -> None:
+    if run["status"] in {"synthesizing", "report_ready"}:
+        return
+    if run["status"] in {"cancel_requested", "cancelled", "failed"} and _step_completed(
+        con, run["id"], "answering"
+    ):
+        return
+    raise HTTPException(status_code=409, detail="responses_not_ready")
+
+
+def _response_cursor(study_run_id: str, panel_snapshot_id: str, response_id: str) -> str:
+    payload = f"{study_run_id}\x1f{panel_snapshot_id}\x1f{response_id}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _response_sensitive_context(
+    con, response: dict, evidence_ids: list[str]
+) -> dict:
+    sources = []
+    if evidence_ids:
+        placeholders = ",".join("?" for _ in evidence_ids)
+        rows = con.execute(
+            "SELECT ei.attributed_source_account_id,ss.author_source_account_id,"
+            "ss.structured_json,ss.internal_url FROM evidence_items ei "
+            "JOIN source_snapshots ss ON ss.id=ei.source_snapshot_id "
+            f"WHERE ei.id IN ({placeholders})",
+            evidence_ids,
+        ).fetchall()
+        if len(rows) != len(evidence_ids):
+            _invalid_artifact("responses_not_found")
+        for row in rows:
+            source = _json_object(row["structured_json"], "responses_not_found")
+            source.update(
+                {
+                    "attributed_source_account_id": row[
+                        "attributed_source_account_id"
+                    ],
+                    "author_source_account_id": row["author_source_account_id"],
+                    "internal_url": row["internal_url"],
+                }
+            )
+            sources.append(source)
+    context = {
+        "profile": _json_object(
+            response.get("profile_json"), "responses_not_found"
+        ),
+        "source_account_id": response.get("source_account_id"),
+        "sources": sources,
+    }
+    context.update(
+        load_identity_projection_context(
+            con,
+            persona_version_id=response.get("persona_version_id"),
+            persona_type=response.get("persona_type"),
+            source_platform=response.get("source_platform"),
+            source_account_id=response.get("source_account_id"),
+        )
+    )
+    return context
+
+
+def _load_panel_artifact(con, run: dict, user_id: int):
+    _require_panel_ready(con, run)
+    snapshot = con.execute(
+        "SELECT id,target_size,actual_size,config_version,frozen_at "
+        "FROM study_panel_snapshots WHERE study_run_id=?",
+        (run["id"],),
+    ).fetchone()
+    if snapshot is None or snapshot["config_version"] != run["config_version"]:
+        _invalid_artifact("panel_not_found")
+    rows = con.execute(
+        "SELECT pm.panel_member_id,pm.persona_id,pm.persona_version_id,"
+        "pm.persona_type,pm.source_origin,p.owner_user_id,p.availability_status,"
+        "p.created_at,p.updated_at,p.source_platform,p.source_account_id,pv.version_no,"
+        "pv.profile_json,m.private_tags_json,m.private_note,m.private_group,"
+        "m.owner_user_id AS membership_owner "
+        "FROM study_panel_members pm "
+        "JOIN persona_versions pv ON pv.id=pm.persona_version_id "
+        "AND pv.persona_id=pm.persona_id "
+        "JOIN personas p ON p.id=pm.persona_id "
+        "LEFT JOIN persona_library_memberships m ON m.persona_id=pm.persona_id "
+        "AND m.owner_user_id=? "
+        "WHERE pm.panel_snapshot_id=? ORDER BY pm.panel_member_id",
+        (user_id, snapshot["id"]),
+    ).fetchall()
+    if len(rows) != snapshot["actual_size"]:
+        _invalid_artifact("panel_not_found")
+    artifacts = []
+    for row in rows:
+        if row["persona_type"] == "custom" and row["owner_user_id"] != user_id:
+            _invalid_artifact("panel_not_found")
+        profile = _json_object(row["profile_json"], "panel_not_found")
+        membership = None
+        if row["membership_owner"] is not None:
+            tags = _string_array(row["private_tags_json"], "panel_not_found")
+            membership = {
+                "tags": tags,
+                "note": row["private_note"],
+                "group": row["private_group"],
+            }
+        artifacts.append((row, profile, membership))
+    return snapshot, artifacts
+
+
+def _load_frozen_responses(con, run: dict, user_id: int):
+    _require_responses_ready(con, run)
+    snapshot, _members = _load_panel_artifact(con, run, user_id)
+    rows = con.execute(
+        "SELECT pr.*,pv.profile_json,p.source_platform,p.source_account_id,p.owner_user_id "
+        "FROM persona_responses pr "
+        "JOIN persona_versions pv ON pv.id=pr.persona_version_id "
+        "AND pv.persona_id=pr.persona_id "
+        "JOIN personas p ON p.id=pr.persona_id "
+        "WHERE pr.study_run_id=? ORDER BY pr.id",
+        (run["id"],),
+    ).fetchall()
+    if len(rows) != snapshot["actual_size"] or any(
+        row["response_status"] not in {"success", "technical_failure"}
+        for row in rows
+    ):
+        _invalid_artifact("responses_not_found")
+    successful = []
+    for row in rows:
+        if row["persona_type"] == "custom" and row["owner_user_id"] != user_id:
+            _invalid_artifact("responses_not_found")
+        _json_object(row["profile_json"], "responses_not_found")
+        evidence_ids = _string_array(
+            row["evidence_refs_json"], "responses_not_found"
+        )
+        _string_array(row["dynamic_viewpoint_tags_json"], "responses_not_found")
+        if evidence_ids:
+            placeholders = ",".join("?" for _ in evidence_ids)
+            linked = con.execute(
+                "SELECT count(DISTINCT evidence_id) FROM persona_version_evidence "
+                f"WHERE persona_version_id=? AND evidence_id IN ({placeholders})",
+                [row["persona_version_id"], *evidence_ids],
+            ).fetchone()[0]
+            if linked != len(evidence_ids):
+                _invalid_artifact("responses_not_found")
+        if row["persona_type"] == "custom" and evidence_ids:
+            _invalid_artifact("responses_not_found")
+        if row["response_status"] == "success":
+            if (
+                type(row["response_text"]) is not str
+                or not row["response_text"].strip()
+                or row["confidence"] not in {"low", "medium", "high"}
+                or (
+                    row["uncertainty"] is not None
+                    and type(row["uncertainty"]) is not str
+                )
+            ):
+                _invalid_artifact("responses_not_found")
+            successful.append((row, evidence_ids))
+    return snapshot, successful
 
 
 def _existing_submission(
@@ -251,3 +482,197 @@ def cancel_study(study_run_id: str, user=Depends(current_user)):
     if cancelled is None:
         raise HTTPException(status_code=409, detail="study_already_terminal")
     return project_study_run(cancelled)
+
+
+@router.get("/{study_run_id}/panel")
+def study_panel(
+    study_run_id: str,
+    request: Request,
+    user=Depends(current_user),
+):
+    run = _owned_run(user["id"], study_run_id)
+    locale, _ = resolve_locale(request, user)
+    con = db.connect()
+    try:
+        snapshot, artifacts = _load_panel_artifact(con, run, user["id"])
+        members = []
+        for row, profile, membership in artifacts:
+            projection_context = load_identity_projection_context(
+                con,
+                persona_version_id=row["persona_version_id"],
+                persona_type=row["persona_type"],
+                source_platform=row["source_platform"],
+                source_account_id=row["source_account_id"],
+            )
+            persona = project_persona(
+                {
+                    "persona_id": row["persona_id"],
+                    "persona_type": row["persona_type"],
+                    "source_origin": row["source_origin"],
+                    "source_account_id": row["source_account_id"],
+                    "availability_status": row["availability_status"],
+                    "latest_version_id": row["persona_version_id"],
+                    "version_no": row["version_no"],
+                    "profile": profile,
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "_projection_context": projection_context,
+                },
+                membership,
+                locale,
+            )
+            members.append(
+                {
+                    "panel_member_id": row["panel_member_id"],
+                    "persona_id": persona.get("persona_id"),
+                    "persona_version_id": row["persona_version_id"],
+                    "persona_type": persona.get("persona_type"),
+                    "persona_type_label": persona.get("persona_type_label"),
+                    "source_origin": persona.get("source_origin"),
+                    "profile": persona.get("profile", {}),
+                    "membership": persona.get("membership"),
+                }
+            )
+    finally:
+        con.close()
+    return {
+        "panel_snapshot_id": snapshot["id"],
+        "target_size": snapshot["target_size"],
+        "actual_size": snapshot["actual_size"],
+        "config_version": snapshot["config_version"],
+        "frozen_at": snapshot["frozen_at"],
+        "members": members,
+    }
+
+
+@router.get("/{study_run_id}/responses")
+def study_responses(
+    study_run_id: str,
+    request: Request,
+    cursor: str | None = None,
+    limit: int | None = None,
+    user=Depends(current_user),
+):
+    run = _owned_run(user["id"], study_run_id)
+    page_size = int(PipelineConfig.load().presentation.response_page_size)
+    effective_limit = page_size if limit is None else limit
+    if effective_limit < 1 or effective_limit > page_size:
+        raise HTTPException(status_code=422, detail="invalid_response_page_limit")
+    locale, _ = resolve_locale(request, user)
+    con = db.connect()
+    try:
+        snapshot, rows = _load_frozen_responses(con, run, user["id"])
+        cursor_positions = {
+            _response_cursor(study_run_id, snapshot["id"], row["id"]): index + 1
+            for index, (row, _evidence_ids) in enumerate(rows)
+        }
+        if cursor is not None and cursor not in cursor_positions:
+            raise HTTPException(status_code=422, detail="invalid_response_cursor")
+        start = 0 if cursor is None else cursor_positions[cursor]
+        visible_rows = rows[start : start + effective_limit]
+        has_more = start + effective_limit < len(rows)
+        responses = []
+        for row, evidence_ids in visible_rows:
+            raw = dict(row)
+            responses.append(
+                project_response(
+                    raw,
+                    locale,
+                    sensitive_context=_response_sensitive_context(
+                        con, raw, evidence_ids
+                    ),
+                )
+            )
+    finally:
+        con.close()
+    return {
+        "responses": responses,
+        "next_cursor": (
+            _response_cursor(study_run_id, snapshot["id"], visible_rows[-1][0]["id"])
+            if has_more and visible_rows
+            else None
+        ),
+        "has_more": has_more,
+    }
+
+
+@router.get("/{study_run_id}/report")
+def study_report(
+    study_run_id: str,
+    locale: str = "en",
+    user=Depends(current_user),
+):
+    from api import product
+
+    return product.get_study_report_for_locale(study_run_id, user["id"], locale)
+
+
+@router.get("/{study_run_id}/evidence/{evidence_id}")
+def study_evidence(
+    study_run_id: str,
+    evidence_id: str,
+    request: Request,
+    user=Depends(current_user),
+):
+    run = _owned_run(user["id"], study_run_id)
+    locale, _ = resolve_locale(request, user)
+    con = db.connect()
+    try:
+        _load_panel_artifact(con, run, user["id"])
+        row = con.execute(
+            "SELECT ei.id,ei.evidence_type,ei.text,ei.attributed_source_account_id,"
+            "ss.source_type,ss.source_object_id,ss.author_source_account_id,"
+            "ss.structured_json,ss.fetched_at,ss.internal_url,"
+            "EXISTS(SELECT 1 FROM personas p WHERE p.source_platform='rednote' "
+            "AND p.source_account_id=ei.attributed_source_account_id "
+            "AND p.availability_status<>'active') AS source_unavailable "
+            "FROM evidence_items ei "
+            "JOIN source_snapshots ss ON ss.id=ei.source_snapshot_id "
+            "WHERE ei.id=? AND ("
+            "EXISTS(SELECT 1 FROM study_source_observations o "
+            "WHERE o.study_run_id=? AND o.source_snapshot_id=ei.source_snapshot_id) "
+            "OR EXISTS(SELECT 1 FROM persona_version_evidence pve "
+            "JOIN study_panel_members pm ON pm.persona_version_id=pve.persona_version_id "
+            "JOIN study_panel_snapshots ps ON ps.id=pm.panel_snapshot_id "
+            "WHERE ps.study_run_id=? AND pve.evidence_id=ei.id) "
+            "OR EXISTS(SELECT 1 FROM finding_links fle "
+            "JOIN findings f ON f.id=fle.finding_id "
+            "WHERE f.study_run_id=? AND fle.evidence_id=ei.id "
+            "AND EXISTS(SELECT 1 FROM finding_links flr "
+            "JOIN persona_responses pr ON pr.id=flr.response_id "
+            "JOIN study_panel_snapshots rps ON rps.id=pr.panel_snapshot_id "
+            "AND rps.study_run_id=pr.study_run_id "
+            "JOIN study_panel_members rpm ON rpm.panel_snapshot_id=pr.panel_snapshot_id "
+            "AND rpm.panel_member_id=pr.panel_member_id "
+            "AND rpm.persona_id=pr.persona_id "
+            "AND rpm.persona_version_id=pr.persona_version_id "
+            "WHERE flr.finding_id=f.id AND pr.study_run_id=f.study_run_id "
+            "AND pr.response_status='success' "
+            "AND EXISTS(SELECT 1 FROM persona_version_evidence rpve "
+            "WHERE rpve.persona_version_id=pr.persona_version_id "
+            "AND rpve.evidence_id=ei.id) "
+            "AND EXISTS(SELECT 1 FROM json_each(pr.evidence_refs_json) refs "
+            "WHERE refs.type='text' AND refs.value=ei.id))))",
+            (evidence_id, study_run_id, study_run_id, study_run_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="evidence_not_found")
+        structured = _json_object(row["structured_json"], "evidence_not_found")
+        raw = {
+            "evidence_id": row["id"],
+            "content_type": row["source_type"] or row["evidence_type"],
+            "text": row["text"],
+            "published_at": structured.get("published_at"),
+            "fetched_at": row["fetched_at"],
+            "source_unavailable": bool(row["source_unavailable"]),
+            "attributed_source_account_id": row[
+                "attributed_source_account_id"
+            ],
+            "source_object_id": row["source_object_id"],
+            "author_source_account_id": row["author_source_account_id"],
+            "source_context": structured,
+            "internal_url": row["internal_url"],
+        }
+        return project_evidence(raw, locale)
+    finally:
+        con.close()

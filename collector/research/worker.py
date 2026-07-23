@@ -11,8 +11,18 @@ from typing import Callable, Literal, Sequence
 
 from .config import PipelineConfig
 from .errors import ProviderError
-from .pipeline import StepContext, StepHandler, StepResult, validate_step_result
-from .repository import LeaseOwnershipError, StudyRepository
+from .pipeline import (
+    StepContext,
+    StepFailure,
+    StepHandler,
+    StepResult,
+    validate_step_result,
+)
+from .repository import (
+    LeaseOwnershipError,
+    LocalizationSourceIntegrityError,
+    StudyRepository,
+)
 from .state import InvalidTransition
 
 
@@ -71,13 +81,53 @@ class _HeartbeatLoop:
         return not self.lost_event.is_set()
 
 
+class _LocalizationHeartbeatLoop(_HeartbeatLoop):
+    def _run(self) -> None:
+        while not self.stop_event.wait(self.interval):
+            try:
+                renewed = self.repo.heartbeat_localization(
+                    self.run_id,
+                    self.worker_id,
+                    self.clock.now(),
+                    self.lease_seconds,
+                )
+            except Exception:
+                renewed = False
+            if not renewed:
+                self.lost_event.set()
+                return
+
+
 class ResearchWorker:
-    def __init__(self, repo, config, handlers, worker_id, clock=None):
+    def __init__(
+        self,
+        repo,
+        config,
+        handlers,
+        worker_id,
+        clock=None,
+        localization_model_client_factory=None,
+    ):
         self.repo = repo
         self.config = config
         self.handlers: dict[str, StepHandler] = dict(handlers)
         self.worker_id = worker_id
         self.clock = clock or SystemClock()
+        self.localization_model_client_factory = (
+            localization_model_client_factory
+            or self._default_localization_model_client
+        )
+
+    def _default_localization_model_client(self, run_id, stage):
+        from .model_client import ModelClient
+
+        return ModelClient(
+            repository=self.repo,
+            config=self.config,
+            study_run_id=run_id,
+            stage=stage,
+            now=self.clock.now,
+        )
 
     def run_once(self) -> WorkerResult:
         now = self.clock.now()
@@ -85,7 +135,7 @@ class ResearchWorker:
             self.worker_id, now, self.config.worker.lease_seconds
         )
         if run is None:
-            return "idle"
+            return self._run_localization_once()
         if self.repo.is_cancel_requested(run["id"]):
             self.repo.mark_cancelled(run["id"], self.worker_id, self.clock.now())
             return "cancelled"
@@ -143,9 +193,28 @@ class ResearchWorker:
         finally:
             lease_retained = heartbeat.stop_and_join()
 
+        if (
+            failure is None
+            and result is not None
+            and step["step_name"] == "synthesizing"
+            and result.next_status == "report_ready"
+            and self.repo.is_atomically_published_report(
+                run["id"], run["user_id"], result.checkpoint
+            )
+        ):
+            return "completed"
         if not lease_retained:
             return "failed"
         if failure is not None:
+            if isinstance(failure, StepFailure):
+                outcome = self.repo.mark_step_failed(
+                    run["id"],
+                    step["step_name"],
+                    failure.checkpoint,
+                    failure.public_code,
+                    self.clock.now(),
+                )
+                return "cancelled" if outcome["status"] == "cancelled" else "failed"
             error = (
                 failure
                 if isinstance(failure, ProviderError)
@@ -183,6 +252,69 @@ class ResearchWorker:
             self.repo.mark_cancelled(run["id"], self.worker_id, self.clock.now())
             return "cancelled"
         return "cancelled" if outcome["status"] == "cancelled" else "completed"
+
+    def _run_localization_once(self) -> WorkerResult:
+        job = self.repo.claim_next_localization(
+            self.worker_id, self.clock.now(), self.config.worker.lease_seconds
+        )
+        if job is None:
+            return "idle"
+        if job.get("integrity_error") == "source_integrity_failed":
+            return "failed"
+        heartbeat = _LocalizationHeartbeatLoop(
+            self.repo,
+            job["localization_id"],
+            self.worker_id,
+            self.clock,
+            self.config.worker.heartbeat_seconds,
+            self.config.worker.lease_seconds,
+        )
+        heartbeat.start()
+        localized = None
+        failure = None
+        try:
+            from api.report_localization import localize_m3_with_model
+
+            model_client = self.localization_model_client_factory(
+                job["study_run_id"], "report_localization"
+            )
+            localized = localize_m3_with_model(
+                job["report"],
+                job["target_locale"],
+                model_client,
+                job["job_key"],
+                self.config.model.report_max_tokens,
+            )
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            failure = exc
+        finally:
+            lease_retained = heartbeat.stop_and_join()
+        if not lease_retained:
+            return "failed"
+        if failure is not None:
+            if isinstance(failure, LocalizationSourceIntegrityError):
+                return "failed"
+            error_code = (
+                "validation_failed"
+                if isinstance(failure, (TypeError, ValueError))
+                else "translator_failed"
+            )
+            self.repo.fail_localization(
+                job["localization_id"],
+                self.worker_id,
+                error_code,
+                self.clock.now(),
+            )
+            return "failed"
+        published = self.repo.complete_localization(
+            job["localization_id"],
+            self.worker_id,
+            localized,
+            self.clock.now(),
+        )
+        return "completed" if published["status"] == "ready" else "failed"
 
     def run_forever(self, stop_event=None) -> None:
         stop_event = stop_event or threading.Event()

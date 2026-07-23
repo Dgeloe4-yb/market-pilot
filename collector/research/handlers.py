@@ -1,22 +1,32 @@
-"""Production collecting and screening handlers for the realtime pipeline."""
+"""Production step handlers for the realtime research pipeline."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
+import sqlite3
 from typing import Any, Callable
 
 from .collector_service import CollectionCheckpoint, RealtimeCollector
 from .evidence import EvidenceService
 from .model_client import ModelClient
-from .personas import PersonaService
-from .pipeline import StepContext, StepHandler, StepResult
+from .panel import NoValidPersona, PanelBuilder
+from .personas import PersonaService, load_identity_projection_context
+from .pipeline import StepContext, StepFailure, StepHandler, StepResult
+from .projection import project_report
 from .query_planner import (
     QueryPlan,
     QueryPlanner,
     restore_query_plan,
 )
 from .rednote_client import REDnoteClient
+from .reporting import (
+    ReportComposer,
+    _synthesis_checkpoint,
+    persist_report_version,
+)
+from .responses import ResponseService
 
 
 _ENVELOPE_FIELDS = {
@@ -42,6 +52,7 @@ class HandlerDependencies:
     evidence_service_factory: Callable[[], Any]
     persona_service_factory: Callable[[], Any]
     collector_factory: Callable[..., Any]
+    enable_m3: bool = False
 
     def __post_init__(self) -> None:
         factories = (
@@ -56,6 +67,8 @@ class HandlerDependencies:
             raise ValueError("handler repository and clock are required")
         if any(not callable(factory) for factory in factories):
             raise TypeError("handler dependency factories must be callable")
+        if type(self.enable_m3) is not bool:
+            raise TypeError("enable_m3 must be a bool")
 
 
 def build_default_dependencies(repo, config, clock) -> HandlerDependencies:
@@ -96,6 +109,7 @@ def build_default_dependencies(repo, config, clock) -> HandlerDependencies:
         evidence_service_factory=lambda: EvidenceService(repo.db_path),
         persona_service_factory=lambda: PersonaService(repo.db_path),
         collector_factory=lambda **kwargs: RealtimeCollector(**kwargs),
+        enable_m3=True,
     )
 
 
@@ -252,6 +266,91 @@ def _assert_config_version(ctx: StepContext) -> None:
         )
 
 
+def _completed_checkpoint(repo, run_id: str, step_name: str) -> dict[str, Any]:
+    step = repo.get_step(run_id, step_name)
+    if step is None or step.get("status") != "completed":
+        raise ValueError(f"{step_name} requires its preceding completed assets")
+    checkpoint = step.get("checkpoint")
+    if not isinstance(checkpoint, dict):
+        raise ValueError(f"{step_name} checkpoint must be an object")
+    return checkpoint
+
+
+def _identifier_list(value: Any, field_name: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{field_name} must be a list")
+    result = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field_name} must contain non-empty strings")
+        result.append(item)
+    if len(result) != len(set(result)):
+        raise ValueError(f"{field_name} must not contain duplicates")
+    return result
+
+
+def _panel_checkpoint(snapshot) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "panel_snapshot_id": snapshot.id,
+        "target_size": snapshot.target_size,
+        "actual_size": snapshot.actual_size,
+        "config_version": snapshot.config_version,
+    }
+
+
+def _response_checkpoint(summary) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "panel_snapshot_id": summary.panel_snapshot_id,
+        "total_count": summary.total_count,
+        "success_count": summary.success_count,
+        "technical_failure_count": summary.technical_failure_count,
+        "pending_count": summary.pending_count,
+        "successful_response_ids": list(summary.successful_response_ids),
+        "failed_response_ids": list(summary.failed_response_ids),
+    }
+
+
+def _report_sensitive_context(db_path: str, panel_snapshot_id: str) -> dict[str, Any]:
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute(
+            "SELECT m.persona_version_id,m.persona_type,p.source_platform,"
+            "p.source_account_id,v.profile_json FROM study_panel_members m "
+            "JOIN personas p ON p.id=m.persona_id "
+            "JOIN persona_versions v ON v.id=m.persona_version_id "
+            "WHERE m.panel_snapshot_id=? ORDER BY m.panel_member_id",
+            (panel_snapshot_id,),
+        ).fetchall()
+        accounts = []
+        for row in rows:
+            try:
+                profile = json.loads(row["profile_json"])
+            except (TypeError, json.JSONDecodeError):
+                profile = {}
+            accounts.append(
+                {
+                    "source_account_id": row["source_account_id"],
+                    "profile": profile if isinstance(profile, dict) else {},
+                }
+            )
+            identity_context = load_identity_projection_context(
+                con,
+                persona_version_id=row["persona_version_id"],
+                persona_type=row["persona_type"],
+                source_platform=row["source_platform"],
+                source_account_id=row["source_account_id"],
+            )
+            for account in identity_context.get("accounts", []):
+                if account not in accounts:
+                    accounts.append(account)
+    finally:
+        con.close()
+    return {"accounts": accounts}
+
+
 class _EnvelopeRepository:
     """Wrap collector checkpoint writes without exposing SQLite to handlers."""
 
@@ -385,4 +484,157 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
             "building_panel",
         )
 
-    return {"collecting": collecting, "screening": screening}
+    handlers: dict[str, StepHandler] = {
+        "collecting": collecting,
+        "screening": screening,
+    }
+    if not deps.enable_m3:
+        return handlers
+
+    def building_panel(ctx: StepContext) -> StepResult:
+        _assert_config_version(ctx)
+        if ctx.repo is not deps.repository:
+            raise ValueError("handler repository differs from worker repository")
+        if (
+            ctx.run.get("status") != "building_panel"
+            or ctx.run.get("current_step") != "building_panel"
+            or ctx.run.get("execution_mode") != "production"
+        ):
+            raise ValueError(
+                "building_panel handler requires a production building_panel run"
+            )
+        screening_checkpoint = _completed_checkpoint(
+            deps.repository, ctx.run["id"], "screening"
+        )
+        if screening_checkpoint.get("used_mock") is not False:
+            raise ValueError("formal panel input must explicitly exclude Mock data")
+        discovered_persona_ids = _identifier_list(
+            screening_checkpoint.get("persona_ids"), "screening persona_ids"
+        )
+        builder = PanelBuilder(
+            deps.repository,
+            ctx.config,
+            clock=deps.clock,
+            model_client=deps.model_client_factory(
+                ctx.run["id"], "building_panel"
+            ),
+        )
+        try:
+            snapshot = builder.build(
+                ctx.run["id"], ctx.plan, discovered_persona_ids
+            )
+        except NoValidPersona as failure:
+            raise StepFailure(
+                "no_valid_persona", _panel_checkpoint(failure.snapshot)
+            ) from None
+        return StepResult(_panel_checkpoint(snapshot), "answering")
+
+    def answering(ctx: StepContext) -> StepResult:
+        _assert_config_version(ctx)
+        if ctx.repo is not deps.repository:
+            raise ValueError("handler repository differs from worker repository")
+        if (
+            ctx.run.get("status") != "answering"
+            or ctx.run.get("current_step") != "answering"
+            or ctx.run.get("execution_mode") != "production"
+        ):
+            raise ValueError("answering handler requires a production answering run")
+        panel_checkpoint = _completed_checkpoint(
+            deps.repository, ctx.run["id"], "building_panel"
+        )
+        panel_snapshot_id = _required_text(
+            panel_checkpoint.get("panel_snapshot_id"), "panel snapshot id"
+        )
+        service = ResponseService(
+            deps.model_client_factory(ctx.run["id"], "answering"),
+            now=deps.clock.now,
+        )
+        summary = service.answer_panel(ctx, panel_snapshot_id)
+        checkpoint = _response_checkpoint(summary)
+        if summary.pending_count:
+            if deps.repository.is_cancel_requested(ctx.run["id"]):
+                return StepResult(checkpoint, "synthesizing")
+            raise ValueError("answering completed with pending responses")
+        if summary.success_count == 0:
+            raise StepFailure("no_successful_response", checkpoint)
+        return StepResult(checkpoint, "synthesizing")
+
+    def synthesizing(ctx: StepContext) -> StepResult:
+        _assert_config_version(ctx)
+        if ctx.repo is not deps.repository:
+            raise ValueError("handler repository differs from worker repository")
+        if (
+            ctx.run.get("status") != "synthesizing"
+            or ctx.run.get("current_step") != "synthesizing"
+            or ctx.run.get("execution_mode") != "production"
+        ):
+            raise ValueError(
+                "synthesizing handler requires a production synthesizing run"
+            )
+        response_checkpoint = _completed_checkpoint(
+            deps.repository, ctx.run["id"], "answering"
+        )
+        panel_snapshot_id = _required_text(
+            response_checkpoint.get("panel_snapshot_id"), "panel snapshot id"
+        )
+        durable_responses = ReportComposer._load_durable_responses(
+            deps.repository.db_path, ctx.run["id"], panel_snapshot_id
+        )
+        successful_responses = [
+            response
+            for response in durable_responses
+            if response.get("response_status") == "success"
+        ]
+        technical_failure_count = sum(
+            response.get("response_status") == "technical_failure"
+            for response in durable_responses
+        )
+        if not successful_responses:
+            raise StepFailure(
+                "no_successful_response",
+                {
+                    "schema_version": 1,
+                    "panel_snapshot_id": panel_snapshot_id,
+                    "total_count": len(durable_responses),
+                    "success_count": 0,
+                    "technical_failure_count": technical_failure_count,
+                    "pending_count": 0,
+                    "successful_response_ids": [],
+                    "failed_response_ids": [
+                        response["id"]
+                        for response in durable_responses
+                        if response.get("response_status") == "technical_failure"
+                    ],
+                },
+            )
+        composer = ReportComposer(
+            deps.model_client_factory(ctx.run["id"], "synthesizing")
+        )
+        report = composer.compose(ctx, successful_responses)
+        projection = project_report(
+            report.to_content(),
+            ctx.plan["output_locale"],
+            sensitive_context=_report_sensitive_context(
+                deps.repository.db_path, panel_snapshot_id
+            ),
+        )
+        report_id, report_version_id = persist_report_version(
+            ctx, report, projection, now=deps.clock.now()
+        )
+        checkpoint = _synthesis_checkpoint(
+            panel_snapshot_id=panel_snapshot_id,
+            report_id=report_id,
+            report_version_id=report_version_id,
+            success_count=len(successful_responses),
+            technical_failure_count=technical_failure_count,
+        )
+        return StepResult(checkpoint, "report_ready")
+
+    handlers.update(
+        {
+            "building_panel": building_panel,
+            "answering": answering,
+            "synthesizing": synthesizing,
+        }
+    )
+    return handlers

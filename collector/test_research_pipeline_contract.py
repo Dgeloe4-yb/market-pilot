@@ -7,7 +7,7 @@ import sys
 import httpx
 
 from research.errors import ContentUnavailableError, ProviderError
-from research.pipeline import StepContext, StepResult, validate_step_result
+from research.pipeline import StepContext, StepFailure, StepResult, validate_step_result
 from research.state import InvalidTransition
 
 
@@ -134,6 +134,70 @@ def run_tests():
     else:
         paused_rejected = False
     check("paused status rejected", paused_rejected, True)
+
+    original_checkpoint = {
+        "schema_version": 1,
+        "panel_snapshot_id": "panel-empty",
+        "target_size": 200,
+        "actual_size": 0,
+        "config_version": "cfg-v1",
+    }
+    domain_failure = StepFailure("no_valid_persona", original_checkpoint)
+    original_checkpoint["actual_size"] = 99
+    check("step failure retains stable public code", domain_failure.public_code, "no_valid_persona")
+    check(
+        "step failure freezes a canonical checkpoint copy",
+        domain_failure.checkpoint,
+        {
+            "schema_version": 1,
+            "panel_snapshot_id": "panel-empty",
+            "target_size": 200,
+            "actual_size": 0,
+            "config_version": "cfg-v1",
+        },
+    )
+    no_success_checkpoint = {
+        "schema_version": 1,
+        "panel_snapshot_id": "panel-five",
+        "total_count": 2,
+        "success_count": 0,
+        "technical_failure_count": 2,
+        "pending_count": 0,
+        "successful_response_ids": [],
+        "failed_response_ids": ["response-1", "response-2"],
+    }
+    check(
+        "no-success domain failure accepts the exact response checkpoint",
+        StepFailure("no_successful_response", no_success_checkpoint).checkpoint,
+        no_success_checkpoint,
+    )
+    invalid_step_failures = (
+        ("", original_checkpoint),
+        ("unknown", original_checkpoint),
+        ("No Valid Persona", original_checkpoint),
+        ("a" * 65, original_checkpoint),
+        ("no_valid_persona", []),
+        ("no_valid_persona", {**domain_failure.checkpoint, "extra": True}),
+        ("no_valid_persona", {**domain_failure.checkpoint, "target_size": True}),
+        ("no_valid_persona", {**domain_failure.checkpoint, "actual_size": 1}),
+        ("no_valid_persona", {**domain_failure.checkpoint, "config_version": ""}),
+        ("no_valid_persona", {**domain_failure.checkpoint, "value": float("nan")}),
+        ("no_successful_response", {**no_success_checkpoint, "success_count": 1}),
+        ("no_successful_response", {**no_success_checkpoint, "pending_count": 1}),
+        ("no_successful_response", {**no_success_checkpoint, "total_count": 3}),
+        (
+            "no_successful_response",
+            {**no_success_checkpoint, "failed_response_ids": ["response-1", "response-1"]},
+        ),
+        ("no_successful_response", {**no_success_checkpoint, "extra": True}),
+    )
+    rejected = 0
+    for public_code, checkpoint in invalid_step_failures:
+        try:
+            StepFailure(public_code, checkpoint)
+        except (TypeError, ValueError):
+            rejected += 1
+    check("step failure rejects unstable fields", rejected, len(invalid_step_failures))
 
     print(f"\n{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
