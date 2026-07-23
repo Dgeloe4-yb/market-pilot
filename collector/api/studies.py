@@ -11,7 +11,11 @@ from api import db, models
 from api.deps import current_user
 from api.locale import resolve_locale
 from research.config import ConfigNotCalibrated, PipelineConfig
-from research.personas import load_identity_projection_context
+from research.personas import (
+    PersonaNotFound,
+    PersonaService,
+    load_identity_projection_context,
+)
 from research.preflight import PreflightService
 from research.projection import project_evidence, project_persona, project_response
 from research.repository import (
@@ -19,6 +23,9 @@ from research.repository import (
     FrozenPlanError,
     FrozenPlanMismatch,
     IdempotencyConflict,
+    RequiredPersonaDuplicate,
+    RequiredPersonaLimitExceeded,
+    RequiredPersonaUnavailable,
     StudyRepository,
     TERMINAL_STATUSES,
 )
@@ -48,6 +55,8 @@ _PUBLIC_ERROR_CODES = frozenset(
         "provider_unavailable",
         "invalid_response",
         "content_unavailable",
+        "no_valid_persona",
+        "no_successful_response",
         "cancelled",
         "unknown",
     }
@@ -203,6 +212,18 @@ def _response_sensitive_context(
     return context
 
 
+def _response_finding_ids(con, study_run_id: str, response_id: str) -> list[str]:
+    rows = con.execute(
+        "SELECT fl.finding_id,f.study_run_id FROM finding_links fl "
+        "JOIN findings f ON f.id=fl.finding_id WHERE fl.response_id=? "
+        "ORDER BY fl.finding_id",
+        (response_id,),
+    ).fetchall()
+    if any(row["study_run_id"] != study_run_id for row in rows):
+        _invalid_artifact("responses_not_found")
+    return list(dict.fromkeys(row["finding_id"] for row in rows))
+
+
 def _load_panel_artifact(con, run: dict, user_id: int):
     _require_panel_ready(con, run)
     snapshot = con.execute(
@@ -305,6 +326,7 @@ def _existing_submission(
     plan: dict,
     idempotency_key: str,
     execution_mode: str,
+    required_persona_ids: list[str],
 ) -> dict | None:
     if repo.get_run_by_idempotency_for_user(user_id, idempotency_key) is None:
         return None
@@ -315,6 +337,7 @@ def _existing_submission(
         idempotency_key,
         execution_mode,
         _now(),
+        required_persona_ids,
     )
 
 
@@ -400,6 +423,7 @@ def confirm_study(
             plan,
             body.idempotency_key,
             body.execution_mode,
+            list(body.required_persona_ids),
         )
         if existing is not None:
             return _confirmation_response(existing)
@@ -413,6 +437,7 @@ def confirm_study(
                 plan,
                 body.idempotency_key,
                 body.execution_mode,
+                list(body.required_persona_ids),
             )
             if existing is not None:
                 return _confirmation_response(existing)
@@ -427,6 +452,7 @@ def confirm_study(
                 plan,
                 body.idempotency_key,
                 body.execution_mode,
+                list(body.required_persona_ids),
             )
             if existing is not None:
                 return _confirmation_response(existing)
@@ -441,6 +467,8 @@ def confirm_study(
             body.idempotency_key,
             body.execution_mode,
             _now(),
+            list(body.required_persona_ids),
+            int(config.panel.target_size),
         )
     except IdempotencyConflict:
         raise HTTPException(status_code=409, detail="idempotency_key_conflict") from None
@@ -448,6 +476,16 @@ def confirm_study(
         raise HTTPException(status_code=409, detail="study_plan_mismatch") from None
     except FrozenPlanError:
         raise HTTPException(status_code=409, detail="study_plan_invalid") from None
+    except RequiredPersonaDuplicate:
+        raise HTTPException(status_code=422, detail="required_persona_duplicate") from None
+    except RequiredPersonaLimitExceeded:
+        raise HTTPException(
+            status_code=422, detail="required_persona_limit_exceeded"
+        ) from None
+    except RequiredPersonaUnavailable:
+        raise HTTPException(
+            status_code=422, detail="required_persona_unavailable"
+        ) from None
     except InvalidTransition:
         raise HTTPException(status_code=409, detail="study_not_ready") from None
     except LookupError:
@@ -524,11 +562,10 @@ def study_panel(
             members.append(
                 {
                     "panel_member_id": row["panel_member_id"],
-                    "persona_id": persona.get("persona_id"),
-                    "persona_version_id": row["persona_version_id"],
                     "persona_type": persona.get("persona_type"),
                     "persona_type_label": persona.get("persona_type_label"),
                     "source_origin": persona.get("source_origin"),
+                    "availability_status": row["availability_status"],
                     "profile": persona.get("profile", {}),
                     "membership": persona.get("membership"),
                 }
@@ -543,6 +580,42 @@ def study_panel(
         "frozen_at": snapshot["frozen_at"],
         "members": members,
     }
+
+
+@router.post("/{study_run_id}/panel/{panel_member_id}/favorite")
+def favorite_panel_member(
+    study_run_id: str,
+    panel_member_id: str,
+    user=Depends(current_user),
+):
+    run = _owned_run(user["id"], study_run_id)
+    con = db.connect()
+    try:
+        _snapshot, artifacts = _load_panel_artifact(con, run, user["id"])
+        selected = next(
+            (row for row, _profile, _membership in artifacts
+             if row["panel_member_id"] == panel_member_id),
+            None,
+        )
+        if (
+            selected is None
+            or selected["persona_type"] != "real"
+            or selected["availability_status"] != "active"
+        ):
+            raise HTTPException(status_code=404, detail="panel_member_not_found")
+        persona_id = selected["persona_id"]
+    finally:
+        con.close()
+    try:
+        _persona, created = PersonaService(db.DB_PATH).favorite_real(
+            user["id"], persona_id, _now().isoformat()
+        )
+    except PersonaNotFound:
+        raise HTTPException(status_code=404, detail="panel_member_not_found") from None
+    return JSONResponse(
+        {"panel_member_id": panel_member_id, "favorited": True},
+        status_code=201 if created else 200,
+    )
 
 
 @router.get("/{study_run_id}/responses")
@@ -574,15 +647,17 @@ def study_responses(
         responses = []
         for row, evidence_ids in visible_rows:
             raw = dict(row)
-            responses.append(
-                project_response(
-                    raw,
-                    locale,
-                    sensitive_context=_response_sensitive_context(
-                        con, raw, evidence_ids
-                    ),
-                )
+            projected = project_response(
+                raw,
+                locale,
+                sensitive_context=_response_sensitive_context(
+                    con, raw, evidence_ids
+                ),
             )
+            projected["finding_ids"] = _response_finding_ids(
+                con, study_run_id, row["id"]
+            )
+            responses.append(projected)
     finally:
         con.close()
     return {

@@ -294,6 +294,46 @@ Expected: 全部 PASS。
 
 ---
 
+### Task 7A（实施校准）: 冻结必选 Persona，并提供精确 Finding 下钻关联
+
+**校准原因:** 子 SPEC 10.2、11 和 14.4 已明确要求“指定个人库 Persona 必须参与”以及 Finding 可下钻到人设模拟回答。M3 后端能够消费 `required_persona_ids`，但原计划中的确认请求没有把该选择写入冻结计划；公开报告又按安全契约隐藏内部 `response_ids`，导致前端无法精确下钻。这两项不是产品 TBD，而是当前代码与已确认 SPEC 的缺口。
+
+**Files:**
+- Modify: `collector/api/models.py`
+- Modify: `collector/api/product.py`
+- Modify: `collector/api/studies.py`
+- Modify: `collector/research/repository.py`
+- Modify: `collector/test_study_api.py`
+- Modify: `collector/test_research_read_api.py`
+- Modify: `src/research/api.js`
+- Modify: `src/research/studyState.test.mjs`
+- Modify: `src/research/reportStats.js`
+- Modify: `src/research/reportStats.test.mjs`
+- Modify: `src/research/ResponsesPanel.jsx`
+- Modify: `src/research/EvidenceDrawer.jsx`
+- Modify: `src/pages/Research.jsx`
+- Modify: `src/workbench/Result.jsx`
+- Modify: `scripts/private-locale.test.mjs`
+
+**Database migration:** 无；复用 `study_runs.plan_json`、`findings` 和 `finding_links`。
+
+**Interfaces:**
+- `POST /api/studies/{draft_id}/confirm` 接受唯一的 `required_persona_ids`，先校验当前用户所有权、个人库关系、可用状态与目标人数上限，再与幂等键一起原子冻结；同一键改变选择返回 `409 idempotency_key_conflict`。
+- `GET /api/studies/{run_id}/responses` 不公开内部 `response_id`，仅为每个投影回答增加同一研究内的 opaque `finding_ids`，用于 Finding 精确筛选。
+- `GET /api/studies/{run_id}/panel` 只公开本次研究的 `panel_member_id` 和安全画像投影；收藏入口通过 `POST /api/studies/{run_id}/panel/{panel_member_id}/favorite` 在服务端解析稳定 Persona，回执严格收窄为 `{panel_member_id,favorited}`，不向浏览器暴露 `persona_id`、`latest_version_id` 或 `persona_version_id`。
+- `Research` 在 `plan_ready` 时读取并操作 Persona 个人库，将选择传给 `PlanConfirmation`；界面只显示选择数量，不渲染稳定 Persona ID。
+- `GET /api/reports/{report_id}` 对 M3 报告直接返回所属 `study_run_id`；live report 与 history report 都保留该运行关系，语言切换只本地化同一报告版本，不重新创建研究。
+- 旧报告继续展示 `practitioner_note`、`aspects_uncovered` 和 `机会与风险`；回答类型标签由前端按 `persona_type + locale` 生成，不沿用旧语言 DTO 标签。
+- `confidence`、`evidence_status` 和证据 `content_type` 使用前端封闭双语映射，未知值显示本地化 fallback；回答/证据加载失败只显示固定双语文案，不回显 raw API error。
+- Pipeline 定义的 `no_valid_persona`、`no_successful_response` 作为安全业务错误原样投影；其他非白名单内部错误继续降级为 `unknown`。
+
+- [x] RED：必选 Persona 字段尚未接受时 `test_study_api.py` 返回 422；Finding 精确关联测试返回 0 个匹配回答。
+- [x] GREEN：`python test_study_api.py` 为 16/16；`python test_research_read_api.py` 为 25/25；`node src/research/studyState.test.mjs`、`node src/research/personaLibraryState.test.mjs`、`node src/research/reportStats.test.mjs` 与 `node src/research/historyState.test.mjs` PASS。
+- [x] 回归：`python test_research_repository.py` 为 205/205；`python test_persona_library.py` 为 17/17。
+- [x] 独立复审：生命周期、Persona/Panel、报告/历史三路复审及修复后复核均为 `Critical 0 / Important 0 / Minor 0`。
+
+---
+
 ### Task 8: 前端完整回归与 UI 证据
 
 **Files:**
@@ -305,7 +345,7 @@ Expected: 全部 PASS。
 - `npm.cmd test` includes new pure tests
 - `npm.cmd run build` produces production bundle
 
-- [ ] **Step 1: 运行全部前端测试**
+- [x] **Step 1: 运行全部前端测试**
 
 Run:
 
@@ -313,9 +353,9 @@ Run:
 npm.cmd test
 ```
 
-Expected: 最新双语/SEO/locale/报告现有测试与 M4 新测试全部 PASS。
+Result: PASS。最新双语/SEO/locale/报告现有测试与 M4 新测试全部通过。
 
-- [ ] **Step 2: 运行生产构建**
+- [x] **Step 2: 运行生产构建**
 
 Run:
 
@@ -323,20 +363,20 @@ Run:
 npm.cmd run build
 ```
 
-Expected: build PASS；既有 chunk 警告可记录但不得通过无关依赖重构处理。
+Result: build PASS；保留既有 `three.module` 大 chunk 警告，没有做无关依赖重构。
 
-- [ ] **Step 3: 浏览器验收（本地假客户端）**
+- [x] **Step 3: 浏览器验收（本地假客户端）**
 
 在不调用真实 API 的 fixture server 下验证：中文/英文一次性来源确认、plan confirm、离页后历史恢复、取消、37 人面板、34 成功回答、Finding 下钻、金额保留、无 ID/昵称/IP/URL、语言切换不重跑。保留浏览器会话，不主动 close。
 
-Expected: DOM/state 与最终像素均符合；若浏览器工具不可用，明确标记 browser evidence `NOT RUN`，不能用 build 代替。
+Result: DOM/state 与最终像素均符合。验证了一次性来源确认中英切换且 `preflight_calls=1`、计划必选只显示数量、URL 恢复、取消终态、37 人冻结面板、34 成功回答、Finding 精确下钻 `21/25 -> 21/34`、金额 `2691` 保留、面板收藏、历史报告直接 `study_run_id` 下钻、无稳定 ID/昵称/IP/URL。fixture 仅存在于 ignored `.local/`，未调用真实 API。
 
 - [ ] **Step 4: 里程碑 commit 授权门**
 
 仅在用户已批准里程碑 commit 时执行：
 
 ```powershell
-git add -- src/research/api.js src/research/studyState.js src/research/studyState.test.mjs src/research/copy.js src/research/copy.test.mjs src/research/PreflightPanel.jsx src/research/PlanConfirmation.jsx src/research/preflightView.js src/research/preflightView.test.mjs src/research/useStudyRun.js src/research/StudyProgress.jsx src/research/studyProgress.js src/research/studyProgress.test.mjs src/research/PersonaLibrary.jsx src/research/personaLibraryState.js src/research/personaLibraryState.test.mjs src/research/ResponsesPanel.jsx src/research/EvidenceDrawer.jsx src/research/reportStats.js src/research/reportStats.test.mjs src/research/historyState.js src/research/historyState.test.mjs src/i18n/copy.js src/pages/Research.jsx src/pages/Account.jsx src/pages/ReportView.jsx src/workbench/PersonaCluster.jsx src/workbench/Result.jsx src/auth/api.js package.json
+git add -- collector/api/models.py collector/api/product.py collector/api/studies.py collector/research/repository.py collector/test_study_api.py collector/test_research_read_api.py docs/superpowers/plans/2026-07-22-realtime-persona-pipeline-m4-bilingual-product-ui.md src/research/api.js src/research/studyState.js src/research/studyState.test.mjs src/research/copy.js src/research/copy.test.mjs src/research/PreflightPanel.jsx src/research/PlanConfirmation.jsx src/research/preflightView.js src/research/preflightView.test.mjs src/research/useStudyRun.js src/research/StudyProgress.jsx src/research/studyProgress.js src/research/studyProgress.test.mjs src/research/PersonaLibrary.jsx src/research/personaLibraryState.js src/research/personaLibraryState.test.mjs src/research/ResponsesPanel.jsx src/research/EvidenceDrawer.jsx src/research/reportStats.js src/research/reportStats.test.mjs src/research/historyState.js src/research/historyState.test.mjs src/i18n/copy.js src/pages/Research.jsx src/pages/Account.jsx src/pages/ReportView.jsx src/workbench/PersonaCluster.jsx src/workbench/Result.jsx src/auth/api.js scripts/private-locale.test.mjs package.json
 git add -u -- src/workbench/segmentCounts.js src/workbench/segmentCounts.test.mjs
 git commit -m "feat(research): add bilingual realtime study experience"
 ```

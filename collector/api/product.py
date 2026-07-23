@@ -121,6 +121,8 @@ def get_report_for_locale(report_id, user_id, target_locale):
     response.update({'report': report, 'source_locale': source_locale,
                      'display_locale': source_locale,
                      'localization': {'status': 'original', 'version': None, 'error_code': None}})
+    if metadata is not None:
+        response['study_run_id'] = metadata['study_run_id']
     if source_locale == target_locale:
         return response
     cached = db.get_report_localization(report_id, target_locale, digest, localization.TRANSLATOR_VERSION)

@@ -41,6 +41,10 @@ class ConfirmStudyIn(BaseModel):
 
     idempotency_key: constr(min_length=16, max_length=128)
     execution_mode: Literal["fixture", "integration", "production"] = "production"
+    required_persona_ids: conlist(
+        constr(strip_whitespace=True, min_length=8, max_length=128),
+        max_length=200,
+    ) = Field(default_factory=list)
 
 
 class PreflightIn(BaseModel):

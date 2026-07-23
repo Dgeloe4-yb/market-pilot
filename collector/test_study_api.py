@@ -23,6 +23,7 @@ import gov3_run
 from api import app as app_mod
 from api import db, product, security, studies
 from research.config import ConfigNotCalibrated
+from research.personas import PersonaService
 from research.repository import StudyRepository
 
 
@@ -124,14 +125,29 @@ class StudyApiTests(unittest.TestCase):
             con.close()
         return self.repo.get_draft_for_user(user_id, draft["id"])
 
-    def _confirm(self, client, draft_id, key=None, mode="fixture"):
+    def _confirm(
+        self, client, draft_id, key=None, mode="fixture", required_persona_ids=None
+    ):
         return client.post(
             f"/api/studies/{draft_id}/confirm",
             json={
                 "idempotency_key": key or f"client-submit-{uuid.uuid4().hex}",
                 "execution_mode": mode,
+                "required_persona_ids": required_persona_ids or [],
             },
         )
+
+    def _custom_persona(self, user_id, name="Required custom persona"):
+        service = PersonaService(db.DB_PATH)
+        now = _aware_now().isoformat()
+        draft = service.structure_custom(
+            user_id,
+            name,
+            "A user-defined respondent required for this study.",
+            ["The user explicitly supplied this fact."],
+            now,
+        )
+        return service.confirm_custom(user_id, draft["id"], now)[0]
 
     def _set_run_state(self, run_id, status, error_code=None, report_id=None):
         con = db.connect()
@@ -243,6 +259,87 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(different_mode.status_code, 409)
         self.assertEqual(different_mode.json(), {"detail": "idempotency_key_conflict"})
         self.assertEqual(self.repo.count_runs(user_id), 1)
+
+    def test_confirm_freezes_owned_required_personas_and_rejects_selection_drift(self):
+        user_id, client = self._user_client()
+        required = self._custom_persona(user_id)
+        draft = self._ready_draft(user_id, "required persona study")
+        key = "client-submit-required-persona-0001"
+
+        first = self._confirm(
+            client,
+            draft["id"],
+            key,
+            required_persona_ids=[required["persona_id"]],
+        )
+
+        self.assertEqual(first.status_code, 201)
+        run = self.repo.get_run_for_user(user_id, first.json()["id"])
+        self.assertEqual(
+            json.loads(run["plan_json"])["required_persona_ids"],
+            [required["persona_id"]],
+        )
+        replay = self._confirm(
+            client,
+            draft["id"],
+            key,
+            required_persona_ids=[required["persona_id"]],
+        )
+        self.assertEqual(replay.status_code, 200)
+        drift = self._confirm(client, draft["id"], key, required_persona_ids=[])
+        self.assertEqual(drift.status_code, 409)
+        self.assertEqual(drift.json(), {"detail": "idempotency_key_conflict"})
+
+    def test_required_persona_final_validation_runs_inside_freeze_transaction(self):
+        user_id, client = self._user_client()
+        required = self._custom_persona(user_id, "Atomically required persona")
+        draft = self._ready_draft(user_id, "atomic required selection")
+        observed_transactions = []
+        original = StudyRepository._validate_required_personas
+
+        def observe(con, owner_id, persona_ids, target_size):
+            observed_transactions.append(con.in_transaction)
+            return original(con, owner_id, persona_ids, target_size)
+
+        with patch.object(
+            StudyRepository,
+            "_validate_required_personas",
+            side_effect=observe,
+        ):
+            response = self._confirm(
+                client,
+                draft["id"],
+                required_persona_ids=[required["persona_id"]],
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(observed_transactions, [True])
+
+    def test_confirm_rejects_unowned_or_duplicate_required_personas(self):
+        owner_id, owner = self._user_client()
+        other_id, _other = self._user_client()
+        unowned = self._custom_persona(other_id, "Another user's persona")
+        draft = self._ready_draft(owner_id, "ownership protected selection")
+
+        unavailable = self._confirm(
+            owner,
+            draft["id"],
+            required_persona_ids=[unowned["persona_id"]],
+        )
+        self.assertEqual(unavailable.status_code, 422)
+        self.assertEqual(
+            unavailable.json(), {"detail": "required_persona_unavailable"}
+        )
+        duplicate = self._confirm(
+            owner,
+            draft["id"],
+            required_persona_ids=[unowned["persona_id"], unowned["persona_id"]],
+        )
+        self.assertEqual(duplicate.status_code, 422)
+        self.assertEqual(
+            duplicate.json(), {"detail": "required_persona_duplicate"}
+        )
+        self.assertEqual(self.repo.count_runs(owner_id), 0)
 
     def test_first_confirm_rejects_a_stale_frozen_config_snapshot(self):
         user_id, client = self._user_client()
@@ -474,6 +571,8 @@ class StudyApiTests(unittest.TestCase):
             "provider_unavailable",
             "invalid_response",
             "content_unavailable",
+            "no_valid_persona",
+            "no_successful_response",
             "cancelled",
             "unknown",
         }

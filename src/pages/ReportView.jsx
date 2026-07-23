@@ -1,13 +1,27 @@
+import { useEffect, useMemo, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import Research from './Research.jsx'
 import { useLocale } from '../i18n/LocaleContext.jsx'
 import { useLocalizedReport } from '../workbench/useLocalizedReport.js'
+import { authApi } from '../auth/api.js'
+import { reportReplay } from '../research/historyState.js'
 
 export default function ReportView() {
   const { id } = useParams()
   const { locale } = useLocale()
   const zh = locale === 'zh-CN'
   const { detail, error, loading, retry } = useLocalizedReport(id, locale)
+  const [studies, setStudies] = useState([])
+
+  useEffect(() => {
+    let alive = true
+    authApi.studies()
+      .then((result) => { if (alive) setStudies(Array.isArray(result?.studies) ? result.studies : []) })
+      .catch(() => { if (alive) setStudies([]) })
+    return () => { alive = false }
+  }, [id])
+
+  const replay = useMemo(() => reportReplay(detail, studies), [detail, studies])
 
   if (loading) return <div className="flex min-h-screen items-center justify-center text-ink-400">{zh ? '正在加载报告…' : 'Loading report...'}</div>
   if (error || !detail?.report) {
@@ -18,5 +32,5 @@ export default function ReportView() {
       </div>
     )
   }
-  return <Research replay={detail.report} localization={detail.localization} onRetryLocalization={retry} />
+  return <Research replay={replay} localization={detail.localization} onRetryLocalization={retry} />
 }

@@ -57,6 +57,18 @@ class DraftDecisionConflict(ValueError):
     """Raised when a source decision conflicts with a draft's final decision."""
 
 
+class RequiredPersonaDuplicate(ValueError):
+    """Raised when a required Persona selection repeats an identifier."""
+
+
+class RequiredPersonaLimitExceeded(ValueError):
+    """Raised when required Personas exceed the frozen panel target."""
+
+
+class RequiredPersonaUnavailable(ValueError):
+    """Raised when a required Persona is not active in the user's library."""
+
+
 class ProviderBudgetExceeded(RuntimeError):
     """Raised before reservation when a hard provider budget is exhausted."""
 
@@ -201,6 +213,33 @@ class StudyRepository:
         except json.JSONDecodeError as exc:
             raise FrozenPlanError("draft frozen plan is invalid JSON") from exc
         return cls._canonical_plan(plan, "draft frozen plan")
+
+    @staticmethod
+    def _validate_required_personas(
+        con, user_id, required_persona_ids, target_size
+    ) -> None:
+        if len(required_persona_ids) != len(set(required_persona_ids)):
+            raise RequiredPersonaDuplicate("required Persona IDs must be unique")
+        if not required_persona_ids:
+            return
+        if target_size is None or len(required_persona_ids) > target_size:
+            raise RequiredPersonaLimitExceeded(
+                "required Personas exceed the panel target"
+            )
+        placeholders = ",".join("?" for _ in required_persona_ids)
+        rows = con.execute(
+            "SELECT DISTINCT p.id FROM personas p "
+            "LEFT JOIN persona_library_memberships m ON m.persona_id=p.id "
+            "AND m.owner_user_id=? "
+            f"WHERE p.id IN ({placeholders}) AND p.availability_status='active' "
+            "AND ((p.persona_type='custom' AND p.owner_user_id=?) "
+            "OR (p.persona_type='real' AND m.owner_user_id=?))",
+            [user_id, *required_persona_ids, user_id, user_id],
+        ).fetchall()
+        if {row["id"] for row in rows} != set(required_persona_ids):
+            raise RequiredPersonaUnavailable(
+                "one or more required Personas are unavailable"
+            )
 
     @staticmethod
     def _claim_reference(worker_id, claim_token) -> str:
@@ -619,11 +658,26 @@ class StudyRepository:
             con.close()
 
     def confirm_draft(
-        self, user_id, draft_id, plan, idempotency_key, execution_mode, now
+        self,
+        user_id,
+        draft_id,
+        plan,
+        idempotency_key,
+        execution_mode,
+        now,
+        required_persona_ids=(),
+        required_persona_limit=None,
     ) -> dict:
         now = self._time(now)
         submitted_plan_json, _submitted_config_version = self._canonical_plan(
             plan, "submitted plan"
+        )
+        confirmed_plan = dict(plan)
+        required_ids = list(required_persona_ids)
+        if required_ids:
+            confirmed_plan["required_persona_ids"] = required_ids
+        confirmed_plan_json, _ = self._canonical_plan(
+            confirmed_plan, "confirmed plan"
         )
         con = self._connect()
         try:
@@ -649,7 +703,7 @@ class StudyRepository:
                 if (
                     existing["draft_id"] != draft_id
                     or existing["execution_mode"] != execution_mode
-                    or existing["plan_json"] != frozen_plan_json
+                    or existing["plan_json"] != confirmed_plan_json
                     or existing["config_version"] != frozen_config_version
                 ):
                     raise IdempotencyConflict(
@@ -661,6 +715,9 @@ class StudyRepository:
                 return result
             if draft["status"] != "plan_ready":
                 raise InvalidTransition(f"draft cannot be confirmed from {draft['status']!r}")
+            self._validate_required_personas(
+                con, user_id, required_ids, required_persona_limit
+            )
 
             run_id = self._id()
             con.execute(
@@ -673,7 +730,7 @@ class StudyRepository:
                     user_id,
                     draft_id,
                     idempotency_key,
-                    frozen_plan_json,
+                    confirmed_plan_json,
                     frozen_config_version,
                     execution_mode,
                     now,

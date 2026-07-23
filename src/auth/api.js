@@ -38,6 +38,14 @@ export const authApi = {
   logout: () => call('/api/auth/logout', { method: 'POST' }),
   me: () => call('/api/auth/me'),
   reports: () => call('/api/reports'),
+  studies: () => call('/api/studies'),
+  studyResponses: (studyRunId, cursor = null) => {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+    return call(`/api/studies/${encodeURIComponent(studyRunId)}/responses${query}`)
+  },
+  studyEvidence: (studyRunId, evidenceId) => call(
+    `/api/studies/${encodeURIComponent(studyRunId)}/evidence/${encodeURIComponent(evidenceId)}`,
+  ),
   report: (id, locale = 'en') => call(`/api/reports/${id}?locale=${encodeURIComponent(locale)}`),
   localizeReport: (id, locale) => call(`/api/reports/${id}/localizations`, {
     method: 'POST', body: JSON.stringify({ locale }),

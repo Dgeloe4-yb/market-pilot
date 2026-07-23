@@ -506,8 +506,8 @@ class ResearchReadApiTests(unittest.TestCase):
         self.assertEqual(payload["panel_snapshot_id"], seeded["panel_id"])
         self.assertEqual((payload["target_size"], payload["actual_size"]), (200, 28))
         self.assertEqual(payload["config_version"], CONFIG_VERSION)
-        self.assertEqual(payload["members"][0]["persona_version_id"], seeded["first_version_id"])
-        self.assertNotEqual(payload["members"][0]["persona_version_id"], seeded["second_version_id"])
+        self.assertNotIn("persona_id", payload["members"][0])
+        self.assertNotIn("persona_version_id", payload["members"][0])
         self.assertNotIn("rank_json", json.dumps(payload))
         self.assertNotIn("rnsensitive", json.dumps(payload, ensure_ascii=False))
 
@@ -520,6 +520,55 @@ class ResearchReadApiTests(unittest.TestCase):
         self.assertEqual([other.get(path).status_code for path in paths], [404] * 4)
         anonymous = TestClient(app_mod.app)
         self.assertEqual([anonymous.get(path).status_code for path in paths], [401] * 4)
+
+    def test_real_panel_member_can_be_favorited_without_exposing_stable_persona_id(self):
+        user_id, client = self._user_client()
+        _other_id, other = self._user_client()
+        seeded = self._seed_run(user_id)
+        con = db.connect()
+        try:
+            panel_persona_id = con.execute(
+                "SELECT persona_id FROM study_panel_members "
+                "WHERE panel_snapshot_id=? AND panel_member_id='P001'",
+                (seeded["panel_id"],),
+            ).fetchone()["persona_id"]
+            con.execute(
+                "DELETE FROM persona_library_memberships "
+                "WHERE owner_user_id=? AND persona_id=?",
+                (user_id, panel_persona_id),
+            )
+            con.commit()
+        finally:
+            con.close()
+        member = client.get(f"/api/studies/{seeded['run_id']}/panel").json()[
+            "members"
+        ][0]
+
+        self.assertEqual(member["persona_type"], "real")
+        self.assertNotIn("persona_id", member)
+        response = client.post(
+            f"/api/studies/{seeded['run_id']}/panel/"
+            f"{member['panel_member_id']}/favorite"
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json(),
+            {"panel_member_id": member["panel_member_id"], "favorited": True},
+        )
+        self.assertNotIn("persona_id", response.json())
+        self.assertNotIn("latest_version_id", response.json())
+        self.assertNotIn("persona_version_id", response.json())
+        replay = client.post(
+            f"/api/studies/{seeded['run_id']}/panel/"
+            f"{member['panel_member_id']}/favorite"
+        )
+        self.assertEqual(replay.status_code, 200)
+        hidden = other.post(
+            f"/api/studies/{seeded['run_id']}/panel/"
+            f"{member['panel_member_id']}/favorite"
+        )
+        self.assertEqual(hidden.status_code, 404)
 
     def test_panel_masks_frozen_identity_snapshot_without_profile_identity_fields(self):
         user_id, client = self._user_client()
@@ -621,6 +670,51 @@ class ResearchReadApiTests(unittest.TestCase):
             ).status_code,
             422,
         )
+
+    def test_responses_expose_only_opaque_finding_links_for_exact_drill_down(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(user_id)
+        finding_id = seeded["report"]["findings"][0]["finding_id"]
+        con = db.connect()
+        try:
+            con.execute(
+                "INSERT INTO findings("
+                "id,study_run_id,statement,business_implication,evidence_status,"
+                "scope_text,persona_type_breakdown_json,created_at"
+                ") VALUES(?,?, 'exact link','act','supported','scope',?,?)",
+                (
+                    finding_id,
+                    seeded["run_id"],
+                    json.dumps({"real": 1, "custom": 0}),
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO finding_links("
+                "id,finding_id,link_type,response_id,evidence_id"
+                ") VALUES(?,?,'supports',?,?)",
+                (
+                    f"finding-link-{uuid.uuid4().hex}",
+                    finding_id,
+                    seeded["response_ids"][0],
+                    seeded["evidence_id"],
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        payload = client.get(
+            f"/api/studies/{seeded['run_id']}/responses", params={"limit": 25}
+        ).json()
+
+        linked = [
+            response
+            for response in payload["responses"]
+            if finding_id in response.get("finding_ids", [])
+        ]
+        self.assertEqual(len(linked), 1)
+        self.assertTrue(all("response_id" not in item for item in payload["responses"]))
 
     def test_panel_and_responses_fail_closed_on_foreign_custom_persona(self):
         owner_id, owner = self._user_client()
@@ -924,6 +1018,7 @@ class ResearchReadApiTests(unittest.TestCase):
         self.assertEqual(legacy.status_code, 200)
         self.assertEqual(legacy.json()["report"], chinese.json()["report"])
         self.assertEqual(legacy.json()["display_locale"], "zh-CN")
+        self.assertEqual(legacy.json()["study_run_id"], seeded["run_id"])
 
         con = db.connect()
         try:

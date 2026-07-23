@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict'
+import {
+  canCancel,
+  canPause,
+  createSingleFlight,
+  initialStudyRunId,
+  restoreStudyRunId,
+  shouldCreateStudy,
+  shouldPollStudy,
+  studyUrl,
+  visibleStages,
+} from './studyProgress.js'
+
+assert.deepEqual(visibleStages({ status: 'collecting' }), ['collecting'])
+assert.deepEqual(visibleStages({ status: 'report_ready' }), ['report_ready'])
+assert.equal(canCancel({ status: 'answering' }), true)
+assert.equal(canCancel({ status: 'cancel_requested' }), false)
+assert.equal(canCancel({ status: 'report_ready' }), false)
+assert.equal(canPause({ status: 'collecting' }), false)
+assert.equal(shouldPollStudy({ status: 'queued' }), true)
+assert.equal(shouldPollStudy({ status: 'failed' }), false)
+
+assert.equal(restoreStudyRunId('?run=run_url', 'run_session'), 'run_url')
+assert.equal(restoreStudyRunId('', 'run_session'), 'run_session')
+assert.equal(restoreStudyRunId('?run=', 'run_session'), 'run_session')
+assert.equal(restoreStudyRunId('?run=run%20one', null), 'run one')
+assert.equal(initialStudyRunId({ search: '', sessionRunId: 'old-run', prompt: 'New study' }), null)
+assert.equal(initialStudyRunId({ search: '?run=url-run', sessionRunId: 'old-run', prompt: 'New study' }), null)
+assert.equal(initialStudyRunId({ search: '', sessionRunId: 'old-run', prompt: '', replay: null }), 'old-run')
+assert.equal(initialStudyRunId({ search: '?run=url-run', sessionRunId: null, prompt: '', replay: null }), 'url-run')
+assert.equal(initialStudyRunId({ search: '', sessionRunId: 'old-run', prompt: '', replay: {} }), null)
+assert.equal(studyUrl('run / one'), '/research?run=run%20%2F%20one')
+
+assert.equal(shouldCreateStudy({ prompt: 'A study', runId: null, replay: null }), true)
+assert.equal(shouldCreateStudy({ prompt: 'A study', runId: 'run_1', replay: null }), false)
+assert.equal(shouldCreateStudy({ prompt: 'A study', runId: null, replay: {} }), false)
+
+let factoryCalls = 0
+const singleFlight = createSingleFlight()
+const firstFlight = singleFlight.run(async () => { factoryCalls += 1; return 'draft_1' })
+const secondFlight = singleFlight.run(async () => { factoryCalls += 1; return 'draft_2' })
+assert.equal(firstFlight, secondFlight)
+assert.equal(await secondFlight, 'draft_1')
+assert.equal(factoryCalls, 1)
+
+console.log('studyProgress tests passed')
