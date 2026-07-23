@@ -1,0 +1,388 @@
+"""Production collecting and screening handlers for the realtime pipeline."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from .collector_service import CollectionCheckpoint, RealtimeCollector
+from .evidence import EvidenceService
+from .model_client import ModelClient
+from .personas import PersonaService
+from .pipeline import StepContext, StepHandler, StepResult
+from .query_planner import (
+    QueryPlan,
+    QueryPlanner,
+    restore_query_plan,
+)
+from .rednote_client import REDnoteClient
+
+
+_ENVELOPE_FIELDS = {
+    "schema_version",
+    "query_plan",
+    "collection_checkpoint",
+}
+_PLAN_FIELDS = {
+    "research_question",
+    "requested_sources",
+    "target_constraints",
+    "search_directions",
+}
+
+
+@dataclass(frozen=True)
+class HandlerDependencies:
+    repository: Any
+    clock: Any
+    model_client_factory: Callable[[str, str], Any]
+    rednote_client_factory: Callable[[str, str], Any]
+    query_planner_factory: Callable[[Any, str], Any]
+    evidence_service_factory: Callable[[], Any]
+    persona_service_factory: Callable[[], Any]
+    collector_factory: Callable[..., Any]
+
+    def __post_init__(self) -> None:
+        factories = (
+            self.model_client_factory,
+            self.rednote_client_factory,
+            self.query_planner_factory,
+            self.evidence_service_factory,
+            self.persona_service_factory,
+            self.collector_factory,
+        )
+        if self.repository is None or self.clock is None:
+            raise ValueError("handler repository and clock are required")
+        if any(not callable(factory) for factory in factories):
+            raise TypeError("handler dependency factories must be callable")
+
+
+def build_default_dependencies(repo, config, clock) -> HandlerDependencies:
+    """Build lazy production dependencies without performing provider I/O."""
+
+    def model_client(run_id, stage):
+        return ModelClient(
+            repository=repo,
+            config=config,
+            study_run_id=run_id,
+            stage=stage,
+            now=clock.now,
+        )
+
+    def rednote_client(run_id, stage):
+        return REDnoteClient(
+            repository=repo,
+            config=config,
+            study_run_id=run_id,
+            stage=stage,
+            now=clock.now,
+        )
+
+    def query_planner(model, run_id):
+        return QueryPlanner(
+            model,
+            study_run_id=run_id,
+            max_directions=config.query_planner.max_directions,
+            max_tokens=config.query_planner.max_tokens,
+        )
+
+    return HandlerDependencies(
+        repository=repo,
+        clock=clock,
+        model_client_factory=model_client,
+        rednote_client_factory=rednote_client,
+        query_planner_factory=query_planner,
+        evidence_service_factory=lambda: EvidenceService(repo.db_path),
+        persona_service_factory=lambda: PersonaService(repo.db_path),
+        collector_factory=lambda **kwargs: RealtimeCollector(**kwargs),
+    )
+
+
+def _required_text(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return value.strip()
+
+
+def _canonical_time(value: Any) -> str:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise ValueError("handler clock must return an aware ISO value")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("handler clock must include a timezone")
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _serialize_plan(plan: QueryPlan) -> dict[str, Any]:
+    if not isinstance(plan, QueryPlan):
+        raise TypeError("query planner must return QueryPlan")
+    return {
+        "research_question": plan.research_question,
+        "requested_sources": [
+            {
+                "platform": source.platform,
+                "is_evidence_source": source.is_evidence_source,
+            }
+            for source in plan.requested_sources
+        ],
+        "target_constraints": [
+            {
+                "field": constraint.field,
+                "operator": constraint.operator,
+                "value": constraint.value,
+            }
+            for constraint in plan.target_constraints
+        ],
+        "search_directions": [
+            {
+                "direction_id": direction.direction_id,
+                "query_zh": direction.query_zh,
+                "rationale_internal": direction.rationale_internal,
+            }
+            for direction in plan.search_directions
+        ],
+    }
+
+
+def _deserialize_plan(
+    payload: Any, frozen_plan: dict, max_directions: int
+) -> QueryPlan:
+    if not isinstance(payload, dict) or set(payload) != _PLAN_FIELDS:
+        raise ValueError("query plan fields do not match the v1 contract")
+    return restore_query_plan(
+        payload,
+        _required_text(
+            frozen_plan.get("research_question"), "frozen research question"
+        ),
+        max_directions,
+    )
+
+
+def _envelope(plan: QueryPlan, checkpoint: CollectionCheckpoint) -> dict:
+    return {
+        "schema_version": 1,
+        "query_plan": _serialize_plan(plan),
+        "collection_checkpoint": checkpoint.to_dict(),
+    }
+
+
+def _restore_envelope(payload: Any, frozen_plan: dict, max_directions: int):
+    if not isinstance(payload, dict) or set(payload) != _ENVELOPE_FIELDS:
+        raise ValueError("collecting checkpoint envelope fields do not match v1")
+    if payload["schema_version"] != 1:
+        raise ValueError("unsupported collecting checkpoint schema version")
+    plan = _deserialize_plan(
+        payload["query_plan"], frozen_plan, max_directions
+    )
+    checkpoint = CollectionCheckpoint.from_dict(payload["collection_checkpoint"])
+    for field_name, identifiers in (
+        ("observations", checkpoint.observations),
+        ("valid_persona_ids", checkpoint.valid_persona_ids),
+        ("accepted_account_ids", checkpoint.accepted_account_ids),
+    ):
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError(f"collection checkpoint {field_name} must be unique")
+    planned_ids = {direction.direction_id for direction in plan.search_directions}
+    expanded_ids = {
+        direction_id
+        for direction_id, _query, _rationale in checkpoint.expanded_directions
+    }
+    if len(expanded_ids) != len(checkpoint.expanded_directions):
+        raise ValueError("expanded direction ids must be unique")
+    if planned_ids & expanded_ids:
+        raise ValueError("expanded direction ids must not replace base directions")
+    all_ids = planned_ids | expanded_ids
+    if set(checkpoint.direction_cursors) != all_ids:
+        raise ValueError("collection checkpoint direction maps are not exact")
+    combined_payload = _serialize_plan(plan)
+    combined_payload["search_directions"].extend(
+        {
+            "direction_id": direction_id,
+            "query_zh": query_zh,
+            "rationale_internal": rationale,
+        }
+        for direction_id, query_zh, rationale in checkpoint.expanded_directions
+    )
+    restore_query_plan(
+        combined_payload,
+        plan.research_question,
+        max_directions,
+    )
+    return plan, checkpoint
+
+
+def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
+    direction_ids = [direction.direction_id for direction in plan.search_directions]
+    return CollectionCheckpoint(
+        direction_cursors={direction_id: None for direction_id in direction_ids},
+        direction_pages={direction_id: 0 for direction_id in direction_ids},
+        exhausted_direction_ids=(),
+        expanded_directions=(),
+        observations=(),
+        valid_persona_ids=(),
+        accepted_account_ids=(),
+        rounds=0,
+        expansion_rounds=0,
+        stop_reason=None,
+        used_mock=False,
+        provider_calls_made=0,
+        model_calls_made=0,
+        ambiguous_model_calls=0,
+        consecutive_low_yield_rounds=0,
+        started_at=_canonical_time(now),
+    )
+
+
+def _assert_config_version(ctx: StepContext) -> None:
+    plan_version = ctx.plan.get("config_version")
+    run_version = ctx.run.get("config_version")
+    config_version = getattr(ctx.config, "config_version", None)
+    if (
+        not isinstance(plan_version, str)
+        or not plan_version
+        or plan_version != run_version
+        or plan_version != config_version
+    ):
+        raise ValueError(
+            "run, frozen plan, and active pipeline config versions must match"
+        )
+
+
+class _EnvelopeRepository:
+    """Wrap collector checkpoint writes without exposing SQLite to handlers."""
+
+    def __init__(self, repo, plan):
+        self._repo = repo
+        self._plan = plan
+
+    def __getattr__(self, name):
+        return getattr(self._repo, name)
+
+    def save_step_checkpoint(self, run_id, step_name, checkpoint, now):
+        if step_name != "collecting":
+            raise ValueError("M2 collector may only checkpoint collecting")
+        collection = CollectionCheckpoint.from_dict(checkpoint)
+        return self._repo.save_step_checkpoint(
+            run_id, step_name, _envelope(self._plan, collection), now
+        )
+
+
+def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
+    if not isinstance(deps, HandlerDependencies):
+        raise TypeError("deps must be HandlerDependencies")
+
+    def collecting(ctx: StepContext) -> StepResult:
+        _assert_config_version(ctx)
+        if ctx.repo is not deps.repository:
+            raise ValueError("handler repository differs from worker repository")
+        if (
+            ctx.run.get("status") != "collecting"
+            or ctx.run.get("current_step") != "collecting"
+            or ctx.run.get("execution_mode") != "production"
+        ):
+            raise ValueError("collecting handler requires a production collecting run")
+        raw_checkpoint = ((ctx.run.get("step") or {}).get("checkpoint"))
+        if raw_checkpoint:
+            plan, checkpoint = _restore_envelope(
+                raw_checkpoint,
+                ctx.plan,
+                ctx.config.query_planner.max_directions,
+            )
+            model = None
+        else:
+            model = deps.model_client_factory(ctx.run["id"], "collecting")
+            planner = deps.query_planner_factory(model, ctx.run["id"])
+            plan = planner.plan(
+                ctx.plan["research_question"], ctx.plan["output_locale"]
+            )
+            plan = _deserialize_plan(
+                _serialize_plan(plan),
+                ctx.plan,
+                ctx.config.query_planner.max_directions,
+            )
+            checkpoint = _initial_checkpoint(plan, deps.clock.now())
+            deps.repository.save_step_checkpoint(
+                ctx.run["id"],
+                "collecting",
+                _envelope(plan, checkpoint),
+                deps.clock.now(),
+            )
+
+        if model is None:
+            model = deps.model_client_factory(ctx.run["id"], "collecting")
+        planner = deps.query_planner_factory(model, ctx.run["id"])
+        proxy = _EnvelopeRepository(deps.repository, plan)
+        run = dict(ctx.run)
+        run["step"] = dict(run.get("step") or {})
+        run["step"]["checkpoint"] = checkpoint.to_dict()
+        collection_context = StepContext(
+            run=run,
+            plan=ctx.plan,
+            config=ctx.config,
+            repo=proxy,
+            worker_id=ctx.worker_id,
+        )
+        collector = deps.collector_factory(
+            rednote_client=deps.rednote_client_factory(
+                ctx.run["id"], "collecting"
+            ),
+            model_client=model,
+            evidence_service=deps.evidence_service_factory(),
+            persona_service=deps.persona_service_factory(),
+            query_plan=plan,
+            clock=deps.clock,
+            feedback_planner=planner,
+        )
+        final_checkpoint = collector.collect(collection_context)
+        if not isinstance(final_checkpoint, CollectionCheckpoint):
+            raise TypeError("collector must return CollectionCheckpoint")
+        if final_checkpoint.stop_reason is None:
+            raise ValueError("completed collection requires a stop reason")
+        return StepResult(_envelope(plan, final_checkpoint), "screening")
+
+    def screening(ctx: StepContext) -> StepResult:
+        _assert_config_version(ctx)
+        if ctx.repo is not deps.repository:
+            raise ValueError("handler repository differs from worker repository")
+        if (
+            ctx.run.get("status") != "screening"
+            or ctx.run.get("current_step") != "screening"
+            or ctx.run.get("execution_mode") != "production"
+        ):
+            raise ValueError("screening handler requires a production screening run")
+        collecting_step = deps.repository.get_step(ctx.run["id"], "collecting")
+        if collecting_step is None or collecting_step.get("status") != "completed":
+            raise ValueError("screening requires completed collecting assets")
+        plan, checkpoint = _restore_envelope(
+            collecting_step.get("checkpoint"),
+            ctx.plan,
+            ctx.config.query_planner.max_directions,
+        )
+        if checkpoint.stop_reason is None:
+            raise ValueError("screening requires a completed collection checkpoint")
+        validated = deps.repository.validate_collection_assets(
+            ctx.run["id"],
+            list(checkpoint.observations),
+            list(checkpoint.valid_persona_ids),
+            deps.clock.now(),
+        )
+        return StepResult(
+            {
+                "schema_version": 1,
+                "source_step": "collecting",
+                "collection_stop_reason": checkpoint.stop_reason,
+                "query_plan": _serialize_plan(plan),
+                "observation_ids": validated["observation_ids"],
+                "persona_ids": validated["persona_ids"],
+                "observation_count": validated["observation_count"],
+                "persona_count": validated["persona_count"],
+                "used_mock": False,
+            },
+            "building_panel",
+        )
+
+    return {"collecting": collecting, "screening": screening}

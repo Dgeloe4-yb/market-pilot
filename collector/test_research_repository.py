@@ -10,7 +10,12 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 
-from research.repository import LeaseOwnershipError, StudyRepository
+from research.config import PipelineConfig
+from research.repository import (
+    DraftDecisionConflict,
+    LeaseOwnershipError,
+    StudyRepository,
+)
 from research.schema import apply_research_migrations
 from research.state import ALLOWED, InvalidTransition
 
@@ -123,6 +128,261 @@ def set_raw_ready_plan(repo, draft_id, raw_plan_json):
         con.close()
 
 
+def insert_valid_collection_assets(path, run_id):
+    """Arrange one minimal realtime persona backed by this run's observation."""
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute(
+            "INSERT INTO provider_cache("
+            "cache_key,provider,operation,request_json,response_json,fetched_at,"
+            "expires_at,byte_count) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "asset-cache",
+                "tikhub",
+                "fetch_account",
+                "{}",
+                "{}",
+                NOW,
+                later(NOW, 60),
+                2,
+            ),
+        )
+        con.execute(
+            "INSERT INTO provider_calls("
+            "id,study_run_id,idempotency_key,stage,provider,operation,"
+            "request_hash,status,attempt_count,response_ref_type,response_ref_id,"
+            "started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "asset-call",
+                run_id,
+                f"{run_id}:asset-call",
+                "collecting",
+                "tikhub",
+                "fetch_account",
+                "a" * 64,
+                "succeeded",
+                1,
+                "provider_cache",
+                "asset-cache",
+                NOW,
+                later(NOW, 5),
+            ),
+        )
+        con.execute(
+            "INSERT INTO source_snapshots("
+            "id,source_platform,source_type,source_object_id,"
+            "author_source_account_id,content_text,structured_json,content_hash,"
+            "fetched_at,provider_call_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                "asset-snapshot",
+                "rednote",
+                "account",
+                "asset-account",
+                "asset-account",
+                "sanitized account profile",
+                "{}",
+                "b" * 64,
+                later(NOW, 2),
+                "asset-call",
+            ),
+        )
+        con.execute(
+            "INSERT INTO study_source_observations("
+            "id,study_run_id,source_snapshot_id,direction_id,fetched_at,"
+            "provider_call_id) VALUES(?,?,?,?,?,?)",
+            (
+                "asset-observation",
+                run_id,
+                "asset-snapshot",
+                "direction-1",
+                later(NOW, 2),
+                "asset-call",
+            ),
+        )
+        con.execute(
+            "INSERT INTO evidence_items("
+            "id,evidence_type,source_snapshot_id,context_snapshot_id,"
+            "attributed_source_account_id,text,content_hash,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "asset-evidence",
+                "account_metadata",
+                "asset-snapshot",
+                None,
+                "asset-account",
+                "sanitized account profile",
+                "c" * 64,
+                later(NOW, 3),
+            ),
+        )
+        con.execute(
+            "INSERT INTO personas("
+            "id,persona_type,owner_user_id,source_platform,source_account_id,"
+            "source_origin,availability_status,created_at,updated_at) "
+            "VALUES(?,'real',NULL,'rednote',?,'realtime','active',?,?)",
+            (
+                "asset-persona",
+                "asset-account",
+                later(NOW, 3),
+                later(NOW, 3),
+            ),
+        )
+        con.execute(
+            "INSERT INTO persona_versions("
+            "id,persona_id,version_no,profile_json,evidence_digest,quality_json,"
+            "created_reason,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "asset-version",
+                "asset-persona",
+                1,
+                "{}",
+                "d" * 64,
+                "{}",
+                "realtime_collection",
+                later(NOW, 3),
+            ),
+        )
+        con.execute(
+            "INSERT INTO persona_version_evidence("
+            "persona_version_id,evidence_id,evidence_role) VALUES(?,?,?)",
+            ("asset-version", "asset-evidence", "identity"),
+        )
+        con.execute(
+            "INSERT INTO study_candidates("
+            "id,study_run_id,source_platform,source_account_id,"
+            "account_snapshot_id,filter_status,filter_reason_code,audit_json,"
+            "ephemeral_body_json,accepted_persona_id,expires_at) "
+            "VALUES(?,?,'rednote',?,?, 'accepted',?,?,NULL,?,?)",
+            (
+                "asset-candidate",
+                run_id,
+                "asset-account",
+                "asset-snapshot",
+                "relevant_literal",
+                "{}",
+                "asset-persona",
+                later(NOW, 3600),
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def insert_newer_external_persona_version(path, run_id):
+    """Arrange a newer global persona version attributable only to another run."""
+    con = sqlite3.connect(path)
+    try:
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute(
+            "INSERT INTO provider_cache("
+            "cache_key,provider,operation,request_json,response_json,fetched_at,"
+            "expires_at,byte_count) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "external-cache",
+                "tikhub",
+                "fetch_account",
+                "{}",
+                "{}",
+                NOW,
+                later(NOW, 60),
+                2,
+            ),
+        )
+        con.execute(
+            "INSERT INTO provider_calls("
+            "id,study_run_id,idempotency_key,stage,provider,operation,"
+            "request_hash,status,attempt_count,response_ref_type,response_ref_id,"
+            "started_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "external-call",
+                run_id,
+                f"{run_id}:external-call",
+                "collecting",
+                "tikhub",
+                "fetch_account",
+                "e" * 64,
+                "succeeded",
+                1,
+                "provider_cache",
+                "external-cache",
+                NOW,
+                later(NOW, 5),
+            ),
+        )
+        con.execute(
+            "INSERT INTO source_snapshots("
+            "id,source_platform,source_type,source_object_id,"
+            "author_source_account_id,content_text,structured_json,content_hash,"
+            "fetched_at,provider_call_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                "external-snapshot",
+                "rednote",
+                "account",
+                "asset-account",
+                "asset-account",
+                "newer external profile",
+                "{}",
+                "f" * 64,
+                later(NOW, 2),
+                "external-call",
+            ),
+        )
+        con.execute(
+            "INSERT INTO study_source_observations("
+            "id,study_run_id,source_snapshot_id,direction_id,fetched_at,"
+            "provider_call_id) VALUES(?,?,?,?,?,?)",
+            (
+                "external-observation",
+                run_id,
+                "external-snapshot",
+                "external-direction",
+                later(NOW, 2),
+                "external-call",
+            ),
+        )
+        con.execute(
+            "INSERT INTO evidence_items("
+            "id,evidence_type,source_snapshot_id,context_snapshot_id,"
+            "attributed_source_account_id,text,content_hash,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "external-evidence",
+                "account_metadata",
+                "external-snapshot",
+                None,
+                "asset-account",
+                "newer external profile",
+                "1" * 64,
+                later(NOW, 3),
+            ),
+        )
+        con.execute(
+            "INSERT INTO persona_versions("
+            "id,persona_id,version_no,profile_json,evidence_digest,quality_json,"
+            "created_reason,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "external-version",
+                "asset-persona",
+                2,
+                "{}",
+                "2" * 64,
+                "{}",
+                "other_realtime_collection",
+                later(NOW, 3),
+            ),
+        )
+        con.execute(
+            "INSERT INTO persona_version_evidence("
+            "persona_version_id,evidence_id,evidence_role) VALUES(?,?,?)",
+            ("external-version", "external-evidence", "identity"),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
 def raises(error_type, operation):
     try:
         operation()
@@ -173,6 +433,166 @@ def run_tests():
             "illegal transition",
             raises(InvalidTransition, lambda: repo.set_status(run1["id"], "report_ready", NOW)),
             True,
+        )
+
+        source_plan = {
+            "config_version": "realtime-pipeline-v1-candidate-1",
+            "research_question": "请使用微博评论研究这个服务",
+            "requested_sources": ["rednote"],
+            "output_locale": "zh-CN",
+            "source_boundary": {
+                "evidence_source": "rednote",
+                "confirmation": "accepted_rednote",
+            },
+            "target_boundary": {
+                "constraint_policy": "explicit_query_only",
+            },
+        }
+        source_confirmation = {
+            "required": True,
+            "prompted_once": True,
+            "output_locale": "zh-CN",
+            "config_version": "realtime-pipeline-v1-candidate-1",
+            "last_decision": None,
+            "final_decision": None,
+        }
+        source_draft = repo.create_draft(
+            1, source_plan["research_question"], NOW
+        )
+        check(
+            "non-owner cannot complete preflight",
+            repo.complete_preflight(
+                2,
+                source_draft["id"],
+                "source_confirmation_required",
+                None,
+                source_confirmation,
+                NOW,
+            ),
+            None,
+        )
+        pending_source = repo.complete_preflight(
+            1,
+            source_draft["id"],
+            "source_confirmation_required",
+            None,
+            source_confirmation,
+            NOW,
+        )
+        check(
+            "preflight freezes one confirmation prompt",
+            (
+                pending_source["status"],
+                json.loads(pending_source["source_confirmation_json"])[
+                    "prompted_once"
+                ],
+            ),
+            ("source_confirmation_required", True),
+        )
+        check(
+            "non-owner cannot decide source",
+            repo.decide_source(
+                2, source_draft["id"], "accept_rednote", source_plan, NOW
+            ),
+            None,
+        )
+        unclear_source = repo.decide_source(
+            1, source_draft["id"], "unclear", None, NOW
+        )
+        check(
+            "unclear remains decidable",
+            (
+                unclear_source["status"],
+                json.loads(unclear_source["source_confirmation_json"])[
+                    "final_decision"
+                ],
+            ),
+            ("source_confirmation_required", None),
+        )
+        accepted_source = repo.decide_source(
+            1, source_draft["id"], "accept_rednote", source_plan, NOW
+        )
+        repeated_source = repo.decide_source(
+            1, source_draft["id"], "accept_rednote", source_plan, NOW
+        )
+        check(
+            "same terminal source decision is idempotent",
+            repeated_source,
+            accepted_source,
+        )
+        mismatched_source_plan = dict(source_plan)
+        mismatched_source_plan["research_question"] = "different frozen plan"
+        check(
+            "replayed accept rejects a different canonical plan",
+            raises(
+                DraftDecisionConflict,
+                lambda: repo.decide_source(
+                    1,
+                    source_draft["id"],
+                    "accept_rednote",
+                    mismatched_source_plan,
+                    NOW,
+                ),
+            ),
+            True,
+        )
+        check(
+            "different terminal source decision conflicts",
+            raises(
+                DraftDecisionConflict,
+                lambda: repo.decide_source(
+                    1, source_draft["id"], "decline", None, NOW
+                ),
+            ),
+            True,
+        )
+
+        race_draft = repo.create_draft(
+            1, "Compare discussion across Weibo and Zhihu", NOW
+        )
+        repo.complete_preflight(
+            1,
+            race_draft["id"],
+            "source_confirmation_required",
+            None,
+            source_confirmation,
+            NOW,
+        )
+        decision_barrier = threading.Barrier(2)
+        decision_results = []
+
+        def decide_race(decision):
+            contender = StudyRepository(db_path)
+            try:
+                decision_barrier.wait(timeout=5)
+                row = contender.decide_source(
+                    1,
+                    race_draft["id"],
+                    decision,
+                    source_plan if decision == "accept_rednote" else None,
+                    NOW,
+                )
+                decision_results.append(("success", row["status"]))
+            except DraftDecisionConflict:
+                decision_results.append(("conflict", decision))
+
+        decision_threads = [
+            threading.Thread(target=decide_race, args=(decision,))
+            for decision in ("accept_rednote", "decline")
+        ]
+        for thread in decision_threads:
+            thread.start()
+        for thread in decision_threads:
+            thread.join(timeout=10)
+        check(
+            "competing terminal decisions have one winner",
+            sorted(result[0] for result in decision_results),
+            ["conflict", "success"],
+        )
+        check(
+            "source decisions never create a run",
+            repo.count_runs(1),
+            1,
         )
 
         other_draft = create_ready_draft(repo, 2, "other fixture query", NOW)
@@ -447,6 +867,42 @@ def run_tests():
         check("claim starts collection", claimed["status"], "collecting")
         check("non-owner heartbeat rejected", loser.heartbeat(claimed["id"], loser_id, later(NOW, 3), 10), False)
         check("owner heartbeat accepted", winner.heartbeat(claimed["id"], winner_id, later(NOW, 3), 10), True)
+        checkpoint_api_supported = callable(
+            getattr(winner, "save_step_checkpoint", None)
+        )
+        check("running checkpoint API exists", checkpoint_api_supported, True)
+        if checkpoint_api_supported:
+            saved = winner.save_step_checkpoint(
+                claimed["id"], "collecting", {"rounds": 1}, later(NOW, 3)
+            )
+            check("running checkpoint stays running", saved["status"], "running")
+            check("running checkpoint keeps attempt count", saved["attempt_count"], 0)
+            check("running checkpoint payload persists", saved["checkpoint"], {"rounds": 1})
+            check(
+                "non-owner running checkpoint rejected",
+                raises(
+                    LeaseOwnershipError,
+                    lambda: loser.save_step_checkpoint(
+                        claimed["id"], "collecting", {"rounds": 2}, later(NOW, 3)
+                    ),
+                ),
+                True,
+            )
+            check(
+                "wrong-stage running checkpoint rejected",
+                raises(
+                    InvalidTransition,
+                    lambda: winner.save_step_checkpoint(
+                        claimed["id"], "screening", {"rounds": 2}, later(NOW, 3)
+                    ),
+                ),
+                True,
+            )
+            check(
+                "rejected checkpoint leaves payload unchanged",
+                winner.get_step(claimed["id"], "collecting")["checkpoint"],
+                {"rounds": 1},
+            )
         check(
             "non-owner checkpoint rejected",
             raises(
@@ -463,6 +919,303 @@ def run_tests():
         check("owner advances state", advanced["status"], "screening")
         checkpoint = repo.get_step(claimed["id"], "collecting")
         check("checkpoint persisted", checkpoint["checkpoint"], {"items": 1})
+
+        cancel_checkpoint_path = allocate_database(temp_root)
+        db_paths.append(cancel_checkpoint_path)
+        cancel_checkpoint = StudyRepository(cancel_checkpoint_path)
+        cancel_checkpoint_other = StudyRepository(cancel_checkpoint_path)
+        cancel_checkpoint_draft = create_ready_draft(
+            cancel_checkpoint, 1, "cancel checkpoint", NOW
+        )
+        cancel_checkpoint_run = cancel_checkpoint.confirm_draft(
+            1, cancel_checkpoint_draft["id"], PLAN,
+            "cancel-checkpoint", "fixture", NOW
+        )
+        cancel_checkpoint.claim_next("cancel-checkpoint-owner", NOW, 10)
+        cancel_checkpoint_other.request_cancel(
+            1, cancel_checkpoint_run["id"], later(NOW, 1)
+        )
+        if checkpoint_api_supported:
+            check(
+                "cancelled run rejects running checkpoint",
+                raises(
+                    InvalidTransition,
+                    lambda: cancel_checkpoint.save_step_checkpoint(
+                        cancel_checkpoint_run["id"], "collecting",
+                        {"rounds": 1}, later(NOW, 2)
+                    ),
+                ),
+                True,
+            )
+            check(
+                "cancelled checkpoint creates no step row",
+                cancel_checkpoint.get_step(
+                    cancel_checkpoint_run["id"], "collecting"
+                ),
+                None,
+            )
+
+        candidate_path = allocate_database(temp_root)
+        db_paths.append(candidate_path)
+        candidate_repo = StudyRepository(candidate_path)
+        candidate_draft = create_ready_draft(
+            candidate_repo, 1, "candidate audit", NOW
+        )
+        candidate_run = candidate_repo.confirm_draft(
+            1, candidate_draft["id"], PLAN,
+            "candidate-audit", "production", NOW
+        )
+        candidate_repo.claim_next("candidate-owner", NOW, 20)
+        candidate_config = PipelineConfig.load()
+        candidate_api_supported = callable(
+            getattr(candidate_repo, "record_study_candidate", None)
+        )
+        check("candidate audit API exists", candidate_api_supported, True)
+        if candidate_api_supported:
+            rejected_candidate = candidate_repo.record_study_candidate(
+                candidate_run["id"],
+                "account-candidate",
+                None,
+                "rejected",
+                "empty_expression",
+                {"account_category": "general", "filter_stage": "quality"},
+                None,
+                None,
+                candidate_config,
+                later(NOW, 1),
+            )
+            check(
+                "rejected candidate audit persists",
+                {
+                    "filter_status": rejected_candidate["filter_status"],
+                    "filter_reason_code": rejected_candidate["filter_reason_code"],
+                    "audit": rejected_candidate["audit"],
+                },
+                {
+                    "filter_status": "rejected",
+                    "filter_reason_code": "empty_expression",
+                    "audit": {
+                        "account_category": "general",
+                        "filter_stage": "quality",
+                    },
+                },
+            )
+            check(
+                "candidate expiry uses versioned retention",
+                rejected_candidate["expires_at"],
+                later(NOW, 1 + candidate_config.retention.candidate_days * 86400),
+            )
+            ambiguous_candidate = candidate_repo.record_study_candidate(
+                candidate_run["id"],
+                "account-candidate",
+                None,
+                "ambiguous",
+                "relevance_model_limit",
+                {"account_category": "reviewer", "filter_stage": "relevance"},
+                None,
+                None,
+                candidate_config,
+                later(NOW, 2),
+            )
+            check(
+                "candidate upsert updates current audit",
+                ambiguous_candidate["filter_status"],
+                "ambiguous",
+            )
+            check(
+                "candidate upsert does not add a row",
+                fetch_one(
+                    candidate_path,
+                    "SELECT COUNT(*) AS count FROM study_candidates "
+                    "WHERE study_run_id=? AND source_account_id=?",
+                    (candidate_run["id"], "account-candidate"),
+                )["count"],
+                1,
+            )
+            con = sqlite3.connect(candidate_path)
+            try:
+                con.execute("PRAGMA foreign_keys=ON")
+                con.execute(
+                    "INSERT INTO personas("
+                    "id,persona_type,owner_user_id,source_platform,"
+                    "source_account_id,source_origin,availability_status,"
+                    "created_at,updated_at) VALUES("
+                    "?,'real',NULL,'rednote',?,'realtime','active',?,?)",
+                    ("persona-candidate", "account-candidate", NOW, NOW),
+                )
+                con.commit()
+            finally:
+                con.close()
+            accepted_candidate = candidate_repo.record_study_candidate(
+                candidate_run["id"],
+                "account-candidate",
+                None,
+                "accepted",
+                "relevant_literal",
+                {"account_category": "reviewer", "filter_stage": "relevance"},
+                None,
+                "persona-candidate",
+                candidate_config,
+                later(NOW, 3),
+            )
+            check(
+                "accepted candidate links matching persona",
+                accepted_candidate["accepted_persona_id"],
+                "persona-candidate",
+            )
+            check(
+                "non-accepted candidate cannot link persona",
+                raises(
+                    ValueError,
+                    lambda: candidate_repo.record_study_candidate(
+                        candidate_run["id"], "account-candidate", None,
+                        "rejected", "not_relevant",
+                        {"account_category": "general"}, None,
+                        "persona-candidate", candidate_config, later(NOW, 4)
+                    ),
+                ),
+                True,
+            )
+            invalid_audits = (
+                {"authorization": "secret-value"},
+                {"nested": {"raw_response": {"private": "provider-body"}}},
+                {"score": float("nan")},
+                {"user_output": "private-user-text"},
+            )
+            for index, invalid_audit in enumerate(invalid_audits):
+                check(
+                    f"unsafe candidate audit {index} is rejected",
+                    raises(
+                        ValueError,
+                        lambda value=invalid_audit, offset=index: candidate_repo.record_study_candidate(
+                            candidate_run["id"], f"unsafe-{offset}", None,
+                            "rejected", "not_relevant", value, None, None,
+                            candidate_config, later(NOW, 5 + offset)
+                        ),
+                    ),
+                    True,
+                )
+
+        fixture_candidate_path = allocate_database(temp_root)
+        db_paths.append(fixture_candidate_path)
+        fixture_candidate = StudyRepository(fixture_candidate_path)
+        fixture_candidate_draft = create_ready_draft(
+            fixture_candidate, 1, "fixture candidate", NOW
+        )
+        fixture_candidate_run = fixture_candidate.confirm_draft(
+            1, fixture_candidate_draft["id"], PLAN,
+            "fixture-candidate", "fixture", NOW
+        )
+        fixture_candidate.claim_next("fixture-candidate-owner", NOW, 10)
+        if candidate_api_supported:
+            check(
+                "fixture run cannot persist formal candidate",
+                raises(
+                    InvalidTransition,
+                    lambda: fixture_candidate.record_study_candidate(
+                        fixture_candidate_run["id"], "fixture-account", None,
+                        "rejected", "not_relevant",
+                        {"account_category": "general"}, None, None,
+                        candidate_config, later(NOW, 1)
+                    ),
+                ),
+                True,
+            )
+            check(
+                "fixture rejection leaves zero candidate rows",
+                fetch_one(
+                    fixture_candidate_path,
+                    "SELECT COUNT(*) AS count FROM study_candidates",
+                )["count"],
+                0,
+            )
+
+        cancel_candidate_path = allocate_database(temp_root)
+        db_paths.append(cancel_candidate_path)
+        cancel_candidate = StudyRepository(cancel_candidate_path)
+        cancel_candidate_other = StudyRepository(cancel_candidate_path)
+        cancel_candidate_draft = create_ready_draft(
+            cancel_candidate, 1, "cancel candidate", NOW
+        )
+        cancel_candidate_run = cancel_candidate.confirm_draft(
+            1, cancel_candidate_draft["id"], PLAN,
+            "cancel-candidate", "production", NOW
+        )
+        cancel_candidate.claim_next("cancel-candidate-owner", NOW, 10)
+        cancel_candidate_other.request_cancel(
+            1, cancel_candidate_run["id"], later(NOW, 1)
+        )
+        if candidate_api_supported:
+            check(
+                "cancel race blocks candidate audit",
+                raises(
+                    InvalidTransition,
+                    lambda: cancel_candidate.record_study_candidate(
+                        cancel_candidate_run["id"], "cancel-account", None,
+                        "rejected", "not_relevant",
+                        {"account_category": "general"}, None, None,
+                        candidate_config, later(NOW, 2)
+                    ),
+                ),
+                True,
+            )
+
+        expired_candidate_path = allocate_database(temp_root)
+        db_paths.append(expired_candidate_path)
+        expired_candidate = StudyRepository(expired_candidate_path)
+        expired_candidate_draft = create_ready_draft(
+            expired_candidate, 1, "expired candidate", NOW
+        )
+        expired_candidate_run = expired_candidate.confirm_draft(
+            1, expired_candidate_draft["id"], PLAN,
+            "expired-candidate", "production", NOW
+        )
+        expired_candidate.claim_next("expired-candidate-owner", NOW, 1)
+        if candidate_api_supported:
+            check(
+                "expired claim blocks candidate audit",
+                raises(
+                    LeaseOwnershipError,
+                    lambda: expired_candidate.record_study_candidate(
+                        expired_candidate_run["id"], "expired-account", None,
+                        "rejected", "not_relevant",
+                        {"account_category": "general"}, None, None,
+                        candidate_config, later(NOW, 2)
+                    ),
+                ),
+                True,
+            )
+
+        expired_checkpoint_path = allocate_database(temp_root)
+        db_paths.append(expired_checkpoint_path)
+        expired_checkpoint = StudyRepository(expired_checkpoint_path)
+        expired_checkpoint_draft = create_ready_draft(
+            expired_checkpoint, 1, "expired checkpoint", NOW
+        )
+        expired_checkpoint_run = expired_checkpoint.confirm_draft(
+            1, expired_checkpoint_draft["id"], PLAN,
+            "expired-checkpoint", "fixture", NOW
+        )
+        expired_checkpoint.claim_next("expired-checkpoint-owner", NOW, 2)
+        if checkpoint_api_supported:
+            check(
+                "expired lease rejects running checkpoint",
+                raises(
+                    LeaseOwnershipError,
+                    lambda: expired_checkpoint.save_step_checkpoint(
+                        expired_checkpoint_run["id"], "collecting",
+                        {"rounds": 1}, later(NOW, 3)
+                    ),
+                ),
+                True,
+            )
+            check(
+                "expired checkpoint creates no step row",
+                expired_checkpoint.get_step(
+                    expired_checkpoint_run["id"], "collecting"
+                ),
+                None,
+            )
 
         # A lease can be recovered only after expiry.
         recovered = loser.claim_next(loser_id, later(NOW, 5), 5)
@@ -1247,6 +2000,177 @@ def run_tests():
             ),
             {"final_status": "reserved", "error_code": None},
         )
+
+        asset_validation_path = allocate_database(temp_root)
+        db_paths.append(asset_validation_path)
+        asset_validation = StudyRepository(asset_validation_path)
+        asset_validation_draft = create_ready_draft(
+            asset_validation, 1, "validate collected assets", NOW
+        )
+        asset_validation_run = asset_validation.confirm_draft(
+            1,
+            asset_validation_draft["id"],
+            PLAN,
+            "validate-collected-assets",
+            "production",
+            NOW,
+        )
+        asset_validation.claim_next("asset-validation-owner", NOW, 30)
+        insert_valid_collection_assets(
+            asset_validation_path, asset_validation_run["id"]
+        )
+        asset_validation.complete_step(
+            asset_validation_run["id"],
+            "collecting",
+            {"schema_version": 1},
+            "screening",
+            later(NOW, 6),
+        )
+        asset_validation.claim_next(
+            "asset-validation-owner", later(NOW, 7), 30
+        )
+        asset_validation_api = getattr(
+            asset_validation, "validate_collection_assets", None
+        )
+        check(
+            "collection asset validation API exists",
+            callable(asset_validation_api),
+            True,
+        )
+        if callable(asset_validation_api):
+            check(
+                "screening validates exact formal collection assets",
+                asset_validation_api(
+                    asset_validation_run["id"],
+                    ["asset-observation"],
+                    ["asset-persona"],
+                    later(NOW, 8),
+                ),
+                {
+                    "observation_count": 1,
+                    "observation_ids": ["asset-observation"],
+                    "persona_count": 1,
+                    "persona_ids": ["asset-persona"],
+                },
+            )
+            external_draft = create_ready_draft(
+                asset_validation, 1, "newer external persona version", NOW
+            )
+            external_run = asset_validation.confirm_draft(
+                1,
+                external_draft["id"],
+                PLAN,
+                "newer-external-version",
+                "production",
+                NOW,
+            )
+            insert_newer_external_persona_version(
+                asset_validation_path, external_run["id"]
+            )
+            check(
+                "newer version from another run does not invalidate current assets",
+                asset_validation_api(
+                    asset_validation_run["id"],
+                    ["asset-observation"],
+                    ["asset-persona"],
+                    later(NOW, 8),
+                ),
+                {
+                    "observation_count": 1,
+                    "observation_ids": ["asset-observation"],
+                    "persona_count": 1,
+                    "persona_ids": ["asset-persona"],
+                },
+            )
+            for label, observation_ids, persona_ids in (
+                ("missing observation", [], ["asset-persona"]),
+                (
+                    "unexpected observation",
+                    ["asset-observation", "other-observation"],
+                    ["asset-persona"],
+                ),
+                ("missing persona", ["asset-observation"], []),
+                (
+                    "unexpected persona",
+                    ["asset-observation"],
+                    ["asset-persona", "other-persona"],
+                ),
+            ):
+                check(
+                    f"{label} fails collection asset validation",
+                    raises(
+                        ValueError,
+                        lambda observations=observation_ids, personas=persona_ids: asset_validation_api(
+                            asset_validation_run["id"],
+                            observations,
+                            personas,
+                            later(NOW, 8),
+                        ),
+                    ),
+                    True,
+                )
+            asset_validation_outsider = StudyRepository(asset_validation_path)
+            check(
+                "repository without screening claim cannot validate assets",
+                raises(
+                    LeaseOwnershipError,
+                    lambda: asset_validation_outsider.validate_collection_assets(
+                        asset_validation_run["id"],
+                        ["asset-observation"],
+                        ["asset-persona"],
+                        later(NOW, 8),
+                    ),
+                ),
+                True,
+            )
+
+        empty_asset_path = allocate_database(temp_root)
+        db_paths.append(empty_asset_path)
+        empty_asset = StudyRepository(empty_asset_path)
+        empty_asset_draft = create_ready_draft(
+            empty_asset, 1, "validate empty assets", NOW
+        )
+        empty_asset_run = empty_asset.confirm_draft(
+            1,
+            empty_asset_draft["id"],
+            PLAN,
+            "validate-empty-assets",
+            "production",
+            NOW,
+        )
+        empty_asset.claim_next("empty-asset-owner", NOW, 30)
+        if callable(asset_validation_api):
+            check(
+                "collecting stage cannot validate screening assets",
+                raises(
+                    LeaseOwnershipError,
+                    lambda: empty_asset.validate_collection_assets(
+                        empty_asset_run["id"], [], [], later(NOW, 1)
+                    ),
+                ),
+                True,
+            )
+        empty_asset.complete_step(
+            empty_asset_run["id"],
+            "collecting",
+            {"schema_version": 1},
+            "screening",
+            later(NOW, 2),
+        )
+        empty_asset.claim_next("empty-asset-owner", later(NOW, 3), 30)
+        if callable(asset_validation_api):
+            check(
+                "empty exact collection asset sets are valid",
+                empty_asset.validate_collection_assets(
+                    empty_asset_run["id"], [], [], later(NOW, 4)
+                ),
+                {
+                    "observation_count": 0,
+                    "observation_ids": [],
+                    "persona_count": 0,
+                    "persona_ids": [],
+                },
+            )
 
         # completed_at is ledger business time, not write authorization time.
         # A late writer cannot reuse an earlier completion timestamp to bypass

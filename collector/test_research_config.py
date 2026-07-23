@@ -39,8 +39,12 @@ def loads_modified(mutator):
 
 cfg = PipelineConfig.load(str(CANDIDATE_PATH))
 checks = [
-    check("version is candidate 1", cfg.config_version, "realtime-pipeline-v1-candidate-1"),
+    check("version is candidate 2", cfg.config_version, "realtime-pipeline-v1-candidate-2"),
     check("target is 200", cfg.panel.target_size, 200),
+    check("query planner max tokens is versioned", cfg.query_planner.max_tokens, 1800),
+    check("collection time limit is versioned", cfg.collection.time_limit_seconds, 1800),
+    check("low-yield floor is versioned", cfg.collection.minimum_new_personas_per_round, 1),
+    check("relevance max tokens is versioned", cfg.collection.relevance_max_tokens, 160),
     check("no pause state", "paused" in cfg.allowed_statuses, False),
     check("production rejects candidate", raises(ConfigNotCalibrated, lambda: cfg.assert_mode_allowed("production")), True),
     check("fixture accepts candidate", cfg.assert_mode_allowed("fixture"), None),

@@ -1,0 +1,584 @@
+"""Synchronous, persistent DeepSeek JSON client for research pipeline stages."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
+from typing import Any, Callable, Mapping
+
+import httpx
+
+import ds_key
+
+from .errors import ContentUnavailableError, ProviderError
+from .evidence import provider_request_hash
+
+
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+RETRYABLE_PROVIDER_ERRORS = frozenset(
+    {"timeout", "rate_limited", "provider_unavailable"}
+)
+
+
+def _required_text(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return value.strip()
+
+
+def _finite_number(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{field_name} must be a number")
+    number = float(value)
+    if not 0 <= number <= 2:
+        raise ValueError(f"{field_name} must be between 0 and 2")
+    return number
+
+
+def _freeze_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(key): _freeze_json(nested) for key, nested in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json(nested) for nested in value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError("JSON schema contains a non-JSON value")
+
+
+def _thaw_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _thaw_json(nested) for key, nested in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw_json(nested) for nested in value]
+    return value
+
+
+_SCHEMA_TYPES = frozenset(
+    {"object", "array", "string", "integer", "number", "boolean", "null"}
+)
+_SCHEMA_KEYWORDS = frozenset(
+    {"type", "required", "properties", "additionalProperties", "items", "enum"}
+)
+
+
+def _validate_finite_json(value: Any, path: str) -> None:
+    if isinstance(value, Mapping):
+        for key, nested in value.items():
+            if not isinstance(key, str):
+                raise TypeError(f"{path} object keys must be strings")
+            _validate_finite_json(nested, f"{path}.{key}")
+        return
+    if isinstance(value, (list, tuple)):
+        for index, nested in enumerate(value):
+            _validate_finite_json(nested, f"{path}[{index}]")
+        return
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{path} must contain only finite numbers")
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return
+    raise TypeError(f"{path} contains a non-JSON value")
+
+
+def _validate_schema_definition(schema: Any, path: str = "$") -> None:
+    """Validate the deliberately small, dependency-free schema dialect."""
+
+    if not isinstance(schema, Mapping):
+        raise TypeError(f"{path} schema must be an object")
+    if any(not isinstance(key, str) for key in schema):
+        raise TypeError(f"{path} schema keys must be strings")
+    unknown = set(schema) - _SCHEMA_KEYWORDS
+    if unknown:
+        raise ValueError(f"{path} contains unsupported schema keywords")
+
+    schema_type = schema.get("type")
+    if schema_type is not None and schema_type not in _SCHEMA_TYPES:
+        raise ValueError(f"{path}.type is unsupported")
+
+    object_keywords = {"required", "properties", "additionalProperties"}
+    if set(schema) & object_keywords and schema_type != "object":
+        raise ValueError(f"{path} object keywords require type=object")
+    if "items" in schema and schema_type != "array":
+        raise ValueError(f"{path}.items requires type=array")
+
+    if "required" in schema:
+        required = schema["required"]
+        if (
+            not isinstance(required, (list, tuple))
+            or any(not isinstance(item, str) or not item for item in required)
+            or len(set(required)) != len(required)
+        ):
+            raise TypeError(f"{path}.required must be unique non-empty strings")
+    if "properties" in schema:
+        properties = schema["properties"]
+        if not isinstance(properties, Mapping):
+            raise TypeError(f"{path}.properties must be an object")
+        for name, nested_schema in properties.items():
+            if not isinstance(name, str):
+                raise TypeError(f"{path}.properties keys must be strings")
+            _validate_schema_definition(nested_schema, f"{path}.properties.{name}")
+    if "additionalProperties" in schema and type(schema["additionalProperties"]) is not bool:
+        raise TypeError(f"{path}.additionalProperties must be a boolean")
+    if "items" in schema:
+        _validate_schema_definition(schema["items"], f"{path}.items")
+    if "enum" in schema:
+        enum = schema["enum"]
+        if not isinstance(enum, (list, tuple)) or not enum:
+            raise ValueError(f"{path}.enum must be a non-empty array")
+        identities = []
+        for index, item in enumerate(enum):
+            _validate_finite_json(item, f"{path}.enum[{index}]")
+            identities.append(
+                json.dumps(
+                    item, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False,
+                )
+            )
+        if len(set(identities)) != len(identities):
+            raise ValueError(f"{path}.enum values must be unique")
+
+
+def _schema_type_matches(value: Any, schema_type: str) -> bool:
+    if schema_type == "object":
+        return isinstance(value, dict)
+    if schema_type == "array":
+        return isinstance(value, list)
+    if schema_type == "string":
+        return isinstance(value, str)
+    if schema_type == "integer":
+        return type(value) is int
+    if schema_type == "number":
+        return type(value) in (int, float) and (
+            type(value) is int or math.isfinite(value)
+        )
+    if schema_type == "boolean":
+        return type(value) is bool
+    return value is None
+
+
+def _validate_schema_instance(value: Any, schema: Mapping[str, Any], path: str = "$") -> None:
+    _validate_finite_json(value, path)
+    schema_type = schema.get("type")
+    if schema_type is not None and not _schema_type_matches(value, schema_type):
+        raise ValueError(f"{path} does not match schema type {schema_type}")
+
+    if "enum" in schema:
+        identity = json.dumps(
+            value, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        )
+        enum_identities = {
+            json.dumps(
+                _thaw_json(item), ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            )
+            for item in schema["enum"]
+        }
+        if identity not in enum_identities:
+            raise ValueError(f"{path} is not an allowed enum value")
+
+    if schema_type == "object":
+        for name in schema.get("required", ()):
+            if name not in value:
+                raise ValueError(f"{path} is missing a required property")
+        properties = schema.get("properties", {})
+        for name, nested_schema in properties.items():
+            if name in value:
+                _validate_schema_instance(value[name], nested_schema, f"{path}.{name}")
+        if schema.get("additionalProperties", True) is False:
+            if set(value) - set(properties):
+                raise ValueError(f"{path} contains an additional property")
+    elif schema_type == "array" and "items" in schema:
+        for index, item in enumerate(value):
+            _validate_schema_instance(item, schema["items"], f"{path}[{index}]")
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-finite JSON constant {value!r} is forbidden")
+
+
+@dataclass(frozen=True)
+class ModelRequest:
+    call_key: str
+    operation: str
+    messages: tuple[Mapping[str, str], ...]
+    max_tokens: int
+    temperature: float
+    json_schema: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "call_key", _required_text(self.call_key, "call_key"))
+        object.__setattr__(self, "operation", _required_text(self.operation, "operation"))
+        if not isinstance(self.messages, tuple) or not self.messages:
+            raise TypeError("messages must be a non-empty tuple")
+        frozen_messages = []
+        for message in self.messages:
+            if not isinstance(message, Mapping) or set(message) != {"role", "content"}:
+                raise TypeError("each message must contain exactly role and content")
+            role = _required_text(message["role"], "message role")
+            content = message["content"]
+            if not isinstance(content, str):
+                raise TypeError("message content must be a string")
+            frozen_messages.append(MappingProxyType({"role": role, "content": content}))
+        object.__setattr__(self, "messages", tuple(frozen_messages))
+        if type(self.max_tokens) is not int or self.max_tokens <= 0:
+            raise ValueError("max_tokens must be a positive integer")
+        object.__setattr__(
+            self, "temperature", _finite_number(self.temperature, "temperature")
+        )
+        if self.json_schema is not None:
+            if not isinstance(self.json_schema, Mapping):
+                raise TypeError("json_schema must be an object")
+            _validate_schema_definition(self.json_schema)
+            frozen_schema = _freeze_json(self.json_schema)
+            json.dumps(_thaw_json(frozen_schema), allow_nan=False)
+            object.__setattr__(self, "json_schema", frozen_schema)
+
+
+@dataclass(frozen=True)
+class ModelResult:
+    data: Any
+    input_tokens: int
+    output_tokens: int
+    provider_call_id: str
+
+
+def _as_provider_error(error: Exception) -> ProviderError:
+    if isinstance(error, ProviderError):
+        return error
+    if isinstance(error, ContentUnavailableError):
+        return ProviderError("content_unavailable", False, "content_unavailable")
+    return ProviderError.from_exception(error)
+
+
+def _response_error(response: httpx.Response) -> ProviderError | None:
+    status = response.status_code
+    if status in (404, 410):
+        return ProviderError("content_unavailable", False, "content_unavailable")
+    if status == 408:
+        return ProviderError("timeout", True, "timeout")
+    if status == 429:
+        return ProviderError("rate_limited", True, "rate_limited")
+    if status == 401:
+        return ProviderError("authentication_failed", False, "authentication_failed")
+    if status == 402:
+        return ProviderError(
+            "payment_or_quota_exhausted", False, "payment_or_quota_exhausted"
+        )
+    if 500 <= status <= 599:
+        return ProviderError("provider_unavailable", True, "provider_unavailable")
+    if not 200 <= status <= 299:
+        return ProviderError("unknown", False, "unknown")
+    return None
+
+
+def _plus_days(value: Any, days: int) -> str:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise ValueError("clock must return an aware datetime or ISO string")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("clock must include a timezone")
+    return (parsed.astimezone(timezone.utc) + timedelta(days=days)).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+class _ProviderClientBase:
+    """Shared retry/persistence loop; subclasses own HTTP shape and parsing."""
+
+    def __init__(
+        self,
+        *,
+        repository,
+        config,
+        study_run_id: str,
+        stage: str,
+        http_client: httpx.Client,
+        api_key: str,
+        provider: str,
+        max_concurrency: int,
+        timeout_seconds: int,
+        max_retries: int,
+        now: Callable[[], Any],
+    ) -> None:
+        self.repository = repository
+        self.config = config
+        self.study_run_id = _required_text(study_run_id, "study_run_id")
+        self.stage = _required_text(stage, "stage")
+        self.http_client = http_client
+        self.api_key = _required_text(api_key, "api_key")
+        self.provider = provider
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+        self.now = now
+        self._semaphore = threading.BoundedSemaphore(max_concurrency)
+
+    def _execute(
+        self,
+        *,
+        operation: str,
+        call_key: str,
+        safe_request: dict[str, Any],
+        send: Callable[[], httpx.Response],
+        parse: Callable[[Any, str, str], Any],
+        success_usage: Callable[[Any], tuple[int, int, int]],
+        failure_request_units: int,
+    ) -> Any:
+        call_key = _required_text(call_key, "call_key")
+        request_hash = provider_request_hash(safe_request)
+        with self._semaphore:
+            try:
+                completed = self.repository.get_completed_provider_result(
+                    self.study_run_id,
+                    call_key,
+                    self.stage,
+                    self.provider,
+                    operation,
+                    safe_request,
+                    now=self.now(),
+                )
+            except ContentUnavailableError as error:
+                raise _as_provider_error(error) from None
+            if completed is not None:
+                return parse(
+                    completed["raw_response"],
+                    completed["fetched_at"],
+                    completed["provider_call_id"],
+                )
+
+            final_error = ProviderError("unknown", False, "unknown")
+            for attempt_no in range(1, self.max_retries + 2):
+                if self.repository.is_cancel_requested(self.study_run_id):
+                    raise ProviderError("cancelled", False, "cancelled")
+                started_at = self.now()
+                reservation = self.repository.reserve_provider_attempt(
+                    self.study_run_id,
+                    call_key,
+                    self.stage,
+                    self.provider,
+                    operation,
+                    request_hash,
+                    attempt_no,
+                    started_at,
+                    budget_config=self.config,
+                )
+                if not reservation["should_execute"]:
+                    retry_completed = self.repository.get_completed_provider_result(
+                        self.study_run_id,
+                        call_key,
+                        self.stage,
+                        self.provider,
+                        operation,
+                        safe_request,
+                        now=self.now(),
+                    )
+                    if retry_completed is not None:
+                        return parse(
+                            retry_completed["raw_response"],
+                            retry_completed["fetched_at"],
+                            retry_completed["provider_call_id"],
+                        )
+                    persisted_error = reservation.get("error_code")
+                    if persisted_error in {
+                        "timeout", "rate_limited", "provider_unavailable",
+                        "authentication_failed", "payment_or_quota_exhausted",
+                        "invalid_response", "content_unavailable", "cancelled", "unknown",
+                    }:
+                        raise ProviderError(
+                            persisted_error,
+                            persisted_error in RETRYABLE_PROVIDER_ERRORS,
+                            persisted_error,
+                        )
+                    raise ProviderError("unknown", False, "unknown")
+
+                reserved_attempt_no = reservation["attempt_no"]
+
+                raw_response = None
+                parsed = None
+                completed_at = None
+                try:
+                    response = send()
+                    response_error = _response_error(response)
+                    if response_error is not None:
+                        raise response_error
+                    raw_response = response.json()
+                    try:
+                        json.dumps(raw_response, allow_nan=False)
+                    except (TypeError, ValueError):
+                        raise ProviderError(
+                            "invalid_response", False, "invalid_response"
+                        ) from None
+                    completed_at = self.now()
+                    parsed = parse(raw_response, completed_at, reservation["id"])
+                except Exception as error:
+                    provider_error = _as_provider_error(error)
+                    if completed_at is None:
+                        completed_at = self.now()
+                    self.repository.record_provider_attempt(
+                        self.study_run_id,
+                        call_key,
+                        self.stage,
+                        self.provider,
+                        operation,
+                        request_hash,
+                        reserved_attempt_no,
+                        "technical_failure",
+                        started_at,
+                        completed_at,
+                        now=completed_at,
+                        request_units=failure_request_units,
+                        error_code=provider_error.code,
+                    )
+                    final_error = provider_error
+                    if (
+                        not provider_error.retryable
+                        or reserved_attempt_no > self.max_retries
+                    ):
+                        raise provider_error from None
+                    continue
+
+                request_units, input_tokens, output_tokens = success_usage(parsed)
+                self.repository.record_provider_success_with_cache(
+                    self.study_run_id,
+                    call_key,
+                    self.stage,
+                    self.provider,
+                    operation,
+                    safe_request,
+                    request_hash,
+                    raw_response,
+                    reserved_attempt_no,
+                    started_at,
+                    completed_at,
+                    _plus_days(completed_at, self.config.retention.raw_response_days),
+                    now=completed_at,
+                    request_units=request_units,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
+                return parsed
+            raise final_error
+
+
+class ModelClient(_ProviderClientBase):
+    """DeepSeek JSON client with per-attempt usage and durable replay."""
+
+    def __init__(
+        self,
+        *,
+        repository,
+        config,
+        study_run_id: str,
+        stage: str,
+        http_client: httpx.Client | None = None,
+        api_key: str | None = None,
+        model: str = "deepseek-chat",
+        now: Callable[[], Any] | None = None,
+    ) -> None:
+        resolved_key = api_key if api_key is not None else ds_key.load_ds_key()
+        self.model = _required_text(model, "model")
+        super().__init__(
+            repository=repository,
+            config=config,
+            study_run_id=study_run_id,
+            stage=stage,
+            http_client=http_client or httpx.Client(),
+            api_key=resolved_key,
+            provider="deepseek",
+            max_concurrency=config.model.max_concurrency,
+            timeout_seconds=config.model.timeout_seconds,
+            max_retries=config.model.max_retries,
+            now=now or (lambda: datetime.now(timezone.utc)),
+        )
+
+    def assert_frozen_plan(self, query: str, output_locale: str) -> None:
+        """Fail before HTTP unless inputs match this live run's frozen plan."""
+
+        plan = self.repository.get_claimed_run_plan(
+            self.study_run_id,
+            self.stage,
+            self.now(),
+        )
+        if (
+            plan.get("research_question") != query
+            or plan.get("output_locale") != output_locale
+            or plan.get("config_version") != self.config.config_version
+        ):
+            raise ValueError(
+                "query planner input differs from the frozen run plan"
+            )
+
+    def generate_json(self, request: ModelRequest) -> ModelResult:
+        if not isinstance(request, ModelRequest):
+            raise TypeError("request must be a ModelRequest")
+        safe_request: dict[str, Any] = {
+            "max_tokens": request.max_tokens,
+            "messages": [dict(message) for message in request.messages],
+            "model": self.model,
+            "temperature": request.temperature,
+        }
+        if request.json_schema is not None:
+            safe_request["json_schema"] = _thaw_json(request.json_schema)
+
+        body = dict(safe_request)
+        body.pop("json_schema", None)
+        body["response_format"] = {"type": "json_object"}
+
+        def send() -> httpx.Response:
+            return self.http_client.post(
+                DEEPSEEK_URL,
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+                timeout=self.timeout_seconds,
+            )
+
+        def parse(raw_response: Any, _fetched_at: str, provider_call_id: str) -> ModelResult:
+            try:
+                choices = raw_response["choices"]
+                content = choices[0]["message"]["content"]
+                usage = raw_response["usage"]
+                input_tokens = usage["prompt_tokens"]
+                output_tokens = usage["completion_tokens"]
+                if (
+                    not isinstance(choices, list)
+                    or not choices
+                    or not isinstance(content, str)
+                    or type(input_tokens) is not int
+                    or input_tokens < 0
+                    or type(output_tokens) is not int
+                    or output_tokens < 0
+                ):
+                    raise ValueError("invalid model response fields")
+                data = json.loads(content, parse_constant=_reject_json_constant)
+                if request.json_schema is not None:
+                    _validate_schema_instance(data, request.json_schema)
+                elif not isinstance(data, dict):
+                    raise ValueError("model JSON result must be an object")
+                return ModelResult(data, input_tokens, output_tokens, provider_call_id)
+            except Exception:
+                raise ProviderError(
+                    "invalid_response", False, "invalid_response"
+                ) from None
+
+        return self._execute(
+            operation=request.operation,
+            call_key=request.call_key,
+            safe_request=safe_request,
+            send=send,
+            parse=parse,
+            success_usage=lambda result: (
+                0,
+                result.input_tokens,
+                result.output_tokens,
+            ),
+            failure_request_units=0,
+        )

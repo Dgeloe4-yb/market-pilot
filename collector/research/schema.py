@@ -108,6 +108,368 @@ _MIGRATION_001 = (
 )
 
 
+_MIGRATION_002 = (
+    """
+    CREATE TABLE provider_cache(
+      cache_key TEXT PRIMARY KEY,
+      provider TEXT NOT NULL CHECK(length(provider) > 0),
+      operation TEXT NOT NULL CHECK(length(operation) > 0),
+      request_json TEXT NOT NULL CHECK(
+        json_valid(request_json) AND json_type(request_json)='object'
+      ),
+      response_json TEXT NOT NULL CHECK(json_valid(response_json)),
+      fetched_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      byte_count INTEGER NOT NULL CHECK(
+        byte_count >= 0
+        AND byte_count = length(CAST(response_json AS BLOB))
+      ),
+      CHECK(julianday(fetched_at) IS NOT NULL),
+      CHECK(julianday(expires_at) IS NOT NULL),
+      CHECK(julianday(expires_at) > julianday(fetched_at))
+    )
+    """,
+    """
+    CREATE TABLE source_snapshots(
+      id TEXT PRIMARY KEY,
+      source_platform TEXT NOT NULL CHECK(source_platform='rednote'),
+      source_type TEXT NOT NULL CHECK(source_type IN ('account','post','comment','reply')),
+      source_object_id TEXT NOT NULL,
+      parent_source_object_id TEXT,
+      author_source_account_id TEXT,
+      content_text TEXT,
+      structured_json TEXT NOT NULL CHECK(json_valid(structured_json)),
+      content_hash TEXT NOT NULL CHECK(length(content_hash) = 64),
+      fetched_at TEXT NOT NULL,
+      provider_call_id TEXT NOT NULL,
+      internal_url TEXT,
+      UNIQUE(source_platform,source_type,source_object_id,content_hash),
+      FOREIGN KEY(provider_call_id) REFERENCES provider_calls(id)
+    )
+    """,
+    """
+    CREATE TABLE study_source_observations(
+      id TEXT PRIMARY KEY,
+      study_run_id TEXT NOT NULL,
+      source_snapshot_id TEXT NOT NULL,
+      direction_id TEXT NOT NULL,
+      fetched_at TEXT NOT NULL,
+      provider_call_id TEXT NOT NULL,
+      UNIQUE(study_run_id,source_snapshot_id,direction_id),
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id),
+      FOREIGN KEY(source_snapshot_id) REFERENCES source_snapshots(id),
+      FOREIGN KEY(provider_call_id) REFERENCES provider_calls(id)
+    )
+    """,
+    """
+    CREATE TABLE evidence_items(
+      id TEXT PRIMARY KEY,
+      evidence_type TEXT NOT NULL CHECK(evidence_type IN ('person_expression','account_metadata')),
+      source_snapshot_id TEXT NOT NULL,
+      context_snapshot_id TEXT,
+      attributed_source_account_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      content_hash TEXT NOT NULL CHECK(length(content_hash) = 64),
+      created_at TEXT NOT NULL,
+      UNIQUE(evidence_type,source_snapshot_id,content_hash),
+      FOREIGN KEY(source_snapshot_id) REFERENCES source_snapshots(id),
+      FOREIGN KEY(context_snapshot_id) REFERENCES source_snapshots(id)
+    )
+    """,
+    """
+    CREATE TABLE personas(
+      id TEXT PRIMARY KEY,
+      persona_type TEXT NOT NULL CHECK(persona_type IN ('real','custom')),
+      owner_user_id INTEGER,
+      source_platform TEXT,
+      source_account_id TEXT,
+      source_origin TEXT NOT NULL CHECK(source_origin IN ('realtime','historical_import','custom')),
+      availability_status TEXT NOT NULL DEFAULT 'active' CHECK(availability_status IN ('active','source_unavailable','withdrawn')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(source_platform,source_account_id),
+      CHECK((persona_type='real' AND owner_user_id IS NULL
+             AND source_platform='rednote' AND source_account_id IS NOT NULL
+             AND source_origin IN ('realtime','historical_import'))
+         OR (persona_type='custom' AND owner_user_id IS NOT NULL
+             AND source_platform IS NULL AND source_account_id IS NULL
+             AND source_origin='custom')),
+      FOREIGN KEY(owner_user_id) REFERENCES app_users(id)
+    )
+    """,
+    """
+    CREATE TABLE persona_versions(
+      id TEXT PRIMARY KEY,
+      persona_id TEXT NOT NULL,
+      version_no INTEGER NOT NULL CHECK(version_no > 0),
+      profile_json TEXT NOT NULL CHECK(json_valid(profile_json)),
+      evidence_digest TEXT NOT NULL CHECK(length(evidence_digest) = 64),
+      quality_json TEXT NOT NULL CHECK(json_valid(quality_json)),
+      created_reason TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(persona_id,version_no),
+      UNIQUE(persona_id,evidence_digest),
+      FOREIGN KEY(persona_id) REFERENCES personas(id)
+    )
+    """,
+    """
+    CREATE TABLE persona_version_evidence(
+      persona_version_id TEXT NOT NULL,
+      evidence_id TEXT NOT NULL,
+      evidence_role TEXT NOT NULL CHECK(evidence_role IN ('identity','expression','experience','interest')),
+      PRIMARY KEY(persona_version_id,evidence_id,evidence_role),
+      FOREIGN KEY(persona_version_id) REFERENCES persona_versions(id),
+      FOREIGN KEY(evidence_id) REFERENCES evidence_items(id)
+    )
+    """,
+    """
+    CREATE TABLE study_candidates(
+      id TEXT PRIMARY KEY,
+      study_run_id TEXT NOT NULL,
+      source_platform TEXT NOT NULL,
+      source_account_id TEXT NOT NULL,
+      account_snapshot_id TEXT,
+      filter_status TEXT NOT NULL CHECK(filter_status IN ('pending','accepted','rejected','ambiguous')),
+      filter_reason_code TEXT,
+      audit_json TEXT NOT NULL CHECK(json_valid(audit_json)),
+      ephemeral_body_json TEXT CHECK(ephemeral_body_json IS NULL OR json_valid(ephemeral_body_json)),
+      accepted_persona_id TEXT,
+      expires_at TEXT NOT NULL,
+      UNIQUE(study_run_id,source_platform,source_account_id),
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id),
+      FOREIGN KEY(account_snapshot_id) REFERENCES source_snapshots(id),
+      FOREIGN KEY(accepted_persona_id) REFERENCES personas(id)
+    )
+    """,
+    """
+    CREATE VIRTUAL TABLE persona_search USING fts5(
+      persona_version_id UNINDEXED,
+      body,
+      tokenize='trigram'
+    )
+    """,
+    "CREATE INDEX idx_provider_cache_expires_at ON provider_cache(expires_at)",
+    "CREATE INDEX idx_source_snapshots_identity ON source_snapshots(source_platform,source_type,source_object_id)",
+    "CREATE INDEX idx_source_snapshots_author ON source_snapshots(source_platform,author_source_account_id)",
+    "CREATE INDEX idx_study_source_observations_run ON study_source_observations(study_run_id,fetched_at)",
+    "CREATE INDEX idx_evidence_items_account_type ON evidence_items(attributed_source_account_id,evidence_type)",
+    "CREATE INDEX idx_study_candidates_run_status ON study_candidates(study_run_id,filter_status)",
+    "CREATE INDEX idx_personas_availability ON personas(availability_status,source_platform)",
+    "CREATE INDEX idx_persona_versions_persona ON persona_versions(persona_id,version_no)",
+    "CREATE INDEX idx_persona_version_evidence_evidence ON persona_version_evidence(evidence_id)",
+    """
+    CREATE TRIGGER provider_cache_rejects_secret_keys
+    BEFORE INSERT ON provider_cache
+    WHEN CASE WHEN json_valid(new.request_json) THEN
+      EXISTS(
+        SELECT 1
+        FROM json_tree(new.request_json) request_field
+        WHERE request_field.key IS NOT NULL
+          AND lower(CAST(request_field.key AS TEXT)) IN (
+            'access_token','api_key','authorization','bearer','client_secret',
+            'cookie','cookies','credential','credentials','deepseek_key','header',
+            'headers','id_token','password','passwd','private_key',
+            'proxy_authorization','refresh_token','secret','set_cookie',
+            'tikhub_key','token','x_api_key'
+          )
+        )
+      ELSE 0 END
+    BEGIN
+      SELECT RAISE(ABORT,'provider request contains a forbidden credential field');
+    END
+    """,
+    """
+    CREATE TRIGGER provider_cache_no_update
+    BEFORE UPDATE ON provider_cache
+    BEGIN
+      SELECT RAISE(ABORT,'provider cache entries are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER source_snapshots_require_trusted_call
+    BEFORE INSERT ON source_snapshots
+    WHEN NOT EXISTS(
+      SELECT 1
+      FROM provider_calls pc
+      JOIN study_runs sr ON sr.id=pc.study_run_id
+      JOIN provider_cache cache ON cache.cache_key=pc.response_ref_id
+      WHERE pc.id=new.provider_call_id
+        AND sr.execution_mode IN ('production','integration')
+        AND pc.provider='tikhub'
+        AND pc.status='succeeded'
+        AND pc.operation IN ('search_posts','fetch_post','fetch_comments','fetch_account')
+        AND pc.response_ref_type='provider_cache'
+        AND cache.provider=pc.provider
+        AND cache.operation=pc.operation
+        AND julianday(pc.started_at) IS NOT NULL
+        AND julianday(pc.completed_at) IS NOT NULL
+        AND julianday(new.fetched_at) IS NOT NULL
+        AND julianday(pc.started_at)<=julianday(new.fetched_at)
+        AND julianday(new.fetched_at)<=julianday(pc.completed_at)
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'formal source requires a trusted live call');
+    END
+    """,
+    """
+    CREATE TRIGGER study_source_observations_require_fresh_call
+    BEFORE INSERT ON study_source_observations
+    WHEN NOT EXISTS(
+      SELECT 1
+      FROM provider_calls pc
+      JOIN study_runs sr ON sr.id=pc.study_run_id
+      JOIN provider_cache cache ON cache.cache_key=pc.response_ref_id
+      WHERE pc.id=new.provider_call_id
+        AND pc.study_run_id=new.study_run_id
+        AND sr.execution_mode IN ('production','integration')
+        AND pc.provider='tikhub'
+        AND pc.status='succeeded'
+        AND pc.operation IN ('search_posts','fetch_post','fetch_comments','fetch_account')
+        AND pc.response_ref_type='provider_cache'
+        AND cache.provider=pc.provider
+        AND cache.operation=pc.operation
+        AND julianday(pc.started_at) IS NOT NULL
+        AND julianday(pc.completed_at) IS NOT NULL
+        AND julianday(new.fetched_at) IS NOT NULL
+        AND julianday(pc.started_at)<=julianday(new.fetched_at)
+        AND julianday(new.fetched_at)<=julianday(pc.completed_at)
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'observation requires a fresh trusted call');
+    END
+    """,
+    """
+    CREATE TRIGGER study_source_observations_no_update
+    BEFORE UPDATE ON study_source_observations
+    BEGIN
+      SELECT RAISE(ABORT,'study source observations are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER source_snapshots_no_update
+    BEFORE UPDATE ON source_snapshots
+    BEGIN
+      SELECT RAISE(ABORT,'source snapshots are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER evidence_items_require_valid_attribution
+    BEFORE INSERT ON evidence_items
+    WHEN NOT (
+      (
+        new.evidence_type='account_metadata'
+        AND new.context_snapshot_id IS NULL
+        AND EXISTS(
+          SELECT 1 FROM source_snapshots source
+          WHERE source.id=new.source_snapshot_id
+            AND source.source_type='account'
+            AND source.source_object_id=new.attributed_source_account_id
+            AND source.content_text=new.text
+        )
+      )
+      OR
+      (
+        new.evidence_type='person_expression'
+        AND length(trim(new.text))>0
+        AND EXISTS(
+          SELECT 1 FROM source_snapshots source
+          WHERE source.id=new.source_snapshot_id
+            AND source.source_type IN ('post','comment','reply')
+            AND source.author_source_account_id=new.attributed_source_account_id
+            AND source.content_text=new.text
+            AND (
+              (source.source_type='post' AND new.context_snapshot_id IS NULL)
+              OR
+              (source.source_type='comment' AND EXISTS(
+                SELECT 1 FROM source_snapshots context
+                WHERE context.id=new.context_snapshot_id
+                  AND context.source_platform=source.source_platform
+                  AND context.source_type='post'
+                  AND context.source_object_id=source.parent_source_object_id
+              ))
+              OR
+              (source.source_type='reply' AND EXISTS(
+                SELECT 1 FROM source_snapshots context
+                WHERE context.id=new.context_snapshot_id
+                  AND context.source_platform=source.source_platform
+                  AND context.source_type='comment'
+                  AND context.source_object_id=source.parent_source_object_id
+              ))
+            )
+        )
+      )
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'evidence attribution is invalid');
+    END
+    """,
+    """
+    CREATE TRIGGER evidence_items_no_update
+    BEFORE UPDATE ON evidence_items
+    BEGIN
+      SELECT RAISE(ABORT,'evidence items are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER evidence_items_no_delete
+    BEFORE DELETE ON evidence_items
+    BEGIN
+      SELECT RAISE(ABORT,'evidence items are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER persona_versions_no_update
+    BEFORE UPDATE ON persona_versions
+    BEGIN
+      SELECT RAISE(ABORT,'persona versions are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER persona_versions_no_delete
+    BEFORE DELETE ON persona_versions
+    BEGIN
+      SELECT RAISE(ABORT,'persona versions are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER persona_version_evidence_no_update
+    BEFORE UPDATE ON persona_version_evidence
+    BEGIN
+      SELECT RAISE(ABORT,'persona evidence links are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER persona_version_evidence_no_delete
+    BEFORE DELETE ON persona_version_evidence
+    BEGIN
+      SELECT RAISE(ABORT,'persona evidence links are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER personas_identity_no_update
+    BEFORE UPDATE ON personas
+    WHEN old.id IS NOT new.id
+      OR old.persona_type IS NOT new.persona_type
+      OR old.owner_user_id IS NOT new.owner_user_id
+      OR old.source_platform IS NOT new.source_platform
+      OR old.source_account_id IS NOT new.source_account_id
+      OR old.source_origin IS NOT new.source_origin
+      OR old.created_at IS NOT new.created_at
+    BEGIN
+      SELECT RAISE(ABORT,'persona identity is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER persona_versions_fts_insert
+    AFTER INSERT ON persona_versions
+    BEGIN
+      INSERT INTO persona_search(persona_version_id,body)
+      VALUES(new.id,new.profile_json);
+    END
+    """,
+)
+
+
 def apply_research_migrations(con: sqlite3.Connection) -> None:
     """Apply pending research schema migrations in a short transaction."""
     con.execute("BEGIN IMMEDIATE")
@@ -126,16 +488,22 @@ def apply_research_migrations(con: sqlite3.Connection) -> None:
                 )
                 """
             )
-        applied = con.execute(
-            "SELECT 1 FROM schema_migrations WHERE version=1"
-        ).fetchone()
-        if applied is None:
-            for statement in _MIGRATION_001:
+        migrations = (
+            (1, "research_persistence_core", _MIGRATION_001),
+            (2, "research_evidence_personas", _MIGRATION_002),
+        )
+        for version, name, statements in migrations:
+            applied = con.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=?", (version,)
+            ).fetchone()
+            if applied is not None:
+                continue
+            for statement in statements:
                 con.execute(statement)
             con.execute(
                 "INSERT INTO schema_migrations(version,name,applied_at) "
-                "VALUES(1,'research_persistence_core',"
-                "strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+                "VALUES(?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                (version, name),
             )
     except Exception:
         con.rollback()

@@ -1,0 +1,16 @@
+{
+  "code": 200,
+  "message": "synthetic fixture success",
+  "data": {
+    "data": {
+      "user_id": "account-fixture-002",
+      "nickname": "虚构用户乙",
+      "desc": "完全虚构的公开简介，用于固定解析测试。",
+      "ip_location": "虚构地区乙",
+      "fans": 23,
+      "following_count": 11,
+      "liked_count": 45,
+      "homepage_url": "https://rednote.fixture.invalid/user/account-fixture-002"
+    }
+  }
+}

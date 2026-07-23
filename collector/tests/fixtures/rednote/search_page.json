@@ -1,0 +1,55 @@
+{
+  "code": 200,
+  "message": "synthetic fixture success",
+  "data": {
+    "search_id": "search-fixture-001",
+    "search_session_id": "session-fixture-001",
+    "has_more": true,
+    "data": {
+      "items": [
+      {
+        "note": {
+          "id": "note-fixture-001",
+          "title": "合成样本：通勤杯使用记录",
+          "desc": "这是完全虚构的文本，用于验证稳定 DTO。",
+          "topics": [
+            {"name": "合成标签"},
+            {"name": "通勤观察"}
+          ],
+          "last_update_time": "2026-07-20T16:00:00+08:00",
+          "user": {
+            "user_id": "account-fixture-001",
+            "nickname": "虚构用户甲"
+          },
+          "images_list": [
+            {
+              "type": "image",
+              "width": 1200,
+              "height": 1600,
+              "url_size_large": "https://media.fixture.invalid/image-001.jpg"
+            }
+          ],
+          "url": "https://rednote.fixture.invalid/note/note-fixture-001"
+        }
+      },
+      {
+        "note": {
+          "note_id": "note-fixture-002",
+          "title": "合成样本：没有发布时间",
+          "desc": "第二条虚构帖子用于验证可空时间。",
+          "topics": [],
+          "user": {
+            "userid": "account-fixture-004",
+            "nickname": "虚构用户丁"
+          },
+          "video": {
+            "type": "video",
+            "duration_ms": 12000,
+            "master_url": "https://media.fixture.invalid/video-002.mp4"
+          }
+        }
+      }
+      ]
+    }
+  }
+}

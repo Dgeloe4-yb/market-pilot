@@ -15,7 +15,12 @@ from research.errors import ProviderError
 from research.pipeline import StepResult
 from research.repository import StudyRepository
 from research.schema import apply_research_migrations
-from research.worker import ResearchWorker, main as worker_main, parse_worker_args
+from research.worker import (
+    ResearchWorker,
+    _load_handler_registry,
+    main as worker_main,
+    parse_worker_args,
+)
 
 
 NOW = "2026-07-22T12:00:00Z"
@@ -751,11 +756,26 @@ def run_tests():
 
         check("CLI once flag parses", parse_worker_args(["--once"]).once, True)
         check("CLI defaults to loop", parse_worker_args([]).once, False)
+        check(
+            "M1 registry probe without repository stays disabled",
+            _load_handler_registry(config()),
+            None,
+        )
 
         cli_path = allocate_database(temp_root)
         db_paths.append(cli_path)
         cli_repo = StudyRepository(cli_path)
         cli_run = create_run(cli_repo, "cli-fail-closed")
+        con = sqlite3.connect(cli_path)
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='building_panel',"
+                "current_step='building_panel' WHERE id=?",
+                (cli_run["id"],),
+            )
+            con.commit()
+        finally:
+            con.close()
         prior_app_db = os.environ.get("APP_DB")
         os.environ["APP_DB"] = cli_path
         try:
@@ -765,12 +785,16 @@ def run_tests():
                 os.environ.pop("APP_DB", None)
             else:
                 os.environ["APP_DB"] = prior_app_db
-        check("CLI without registry exits nonzero", cli_exit != 0, True)
-        check("CLI without registry leaves queue untouched", fetch_one(
+        check("incomplete production registry exits nonzero", cli_exit, 2)
+        check("incomplete registry leaves building panel untouched", fetch_one(
             cli_path,
             "SELECT status,current_step,lease_owner FROM study_runs WHERE id=?",
             (cli_run["id"],),
-        ), {"status": "queued", "current_step": None, "lease_owner": None})
+        ), {
+            "status": "building_panel",
+            "current_step": "building_panel",
+            "lease_owner": None,
+        })
     finally:
         gc.collect()
         for db_path in db_paths:

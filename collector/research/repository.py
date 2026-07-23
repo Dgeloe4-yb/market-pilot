@@ -1,6 +1,7 @@
 """SQLite repository for realtime research orchestration."""
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -8,6 +9,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
+from .errors import ContentUnavailableError
+from .evidence import (
+    canonical_request_json,
+    provider_cache_key,
+    provider_request_hash,
+)
 from .state import InvalidTransition, require_transition
 
 
@@ -23,6 +30,9 @@ LEASED_STATUSES = (*ACTIVE_STATUSES, "cancel_requested")
 TERMINAL_STATUSES = ("report_ready", "cancelled", "failed")
 RESERVATION_REF_TYPE = "reservation_claim_epoch"
 ORPHANED_RESERVATION = "orphaned_reservation"
+RETRYABLE_PROVIDER_ERRORS = frozenset(
+    {"timeout", "rate_limited", "provider_unavailable"}
+)
 
 
 class LeaseOwnershipError(RuntimeError):
@@ -39,6 +49,16 @@ class FrozenPlanError(ValueError):
 
 class FrozenPlanMismatch(ValueError):
     """Raised when submitted work differs from the draft's frozen plan."""
+
+
+class DraftDecisionConflict(ValueError):
+    """Raised when a source decision conflicts with a draft's final decision."""
+
+
+class ProviderBudgetExceeded(RuntimeError):
+    """Raised before reservation when a hard provider budget is exhausted."""
+
+    code = "hard_budget"
 
 
 def _claim_locked(operation):
@@ -161,6 +181,193 @@ class StudyRepository:
                 (draft_id, user_id),
             ).fetchone()
             return dict(row) if row is not None else None
+        finally:
+            con.close()
+
+    def complete_preflight(
+        self,
+        user_id,
+        draft_id,
+        status,
+        plan,
+        source_confirmation,
+        now,
+    ) -> dict | None:
+        """Atomically freeze a zero-cost preflight result for its owner."""
+
+        if status not in {"plan_ready", "source_confirmation_required"}:
+            raise ValueError("unsupported preflight status")
+        plan_json = None
+        if status == "plan_ready":
+            plan_json, _config_version = self._canonical_plan(
+                plan, "preflight plan"
+            )
+            if source_confirmation is not None:
+                raise ValueError("ready preflight must not have confirmation state")
+        else:
+            if plan is not None:
+                raise ValueError("source confirmation cannot freeze a plan")
+            if not isinstance(source_confirmation, dict):
+                raise ValueError("source confirmation state is required")
+        confirmation_json = (
+            None
+            if source_confirmation is None
+            else json.dumps(
+                source_confirmation,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        )
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            draft = con.execute(
+                "SELECT * FROM study_drafts WHERE id=? AND user_id=?",
+                (draft_id, user_id),
+            ).fetchone()
+            if draft is None:
+                con.commit()
+                return None
+            if draft["status"] != "planning":
+                raise DraftDecisionConflict(
+                    "preflight has already produced a draft result"
+                )
+            cursor = con.execute(
+                "UPDATE study_drafts SET status=?,plan_json=?,"
+                "source_confirmation_json=?,updated_at=? "
+                "WHERE id=? AND user_id=? AND status='planning'",
+                (
+                    status,
+                    plan_json,
+                    confirmation_json,
+                    now,
+                    draft_id,
+                    user_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise DraftDecisionConflict(
+                    "preflight draft changed concurrently"
+                )
+            row = con.execute(
+                "SELECT * FROM study_drafts WHERE id=?", (draft_id,)
+            ).fetchone()
+            con.commit()
+            return dict(row)
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def decide_source(
+        self,
+        user_id,
+        draft_id,
+        decision,
+        plan,
+        now,
+    ) -> dict | None:
+        """Apply one ownership-safe terminal source decision.
+
+        ``unclear`` is deliberately non-terminal and may be followed by one
+        terminal accept/decline decision. Replaying the same terminal decision
+        returns the frozen row; every other later decision conflicts.
+        """
+
+        if decision not in {"accept_rednote", "decline", "unclear"}:
+            raise ValueError("unsupported source decision")
+        plan_json = None
+        if decision == "accept_rednote":
+            plan_json, _config_version = self._canonical_plan(
+                plan, "accepted source plan"
+            )
+        elif plan is not None:
+            raise ValueError("only an accepted decision may freeze a plan")
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            draft = con.execute(
+                "SELECT * FROM study_drafts WHERE id=? AND user_id=?",
+                (draft_id, user_id),
+            ).fetchone()
+            if draft is None:
+                con.commit()
+                return None
+            try:
+                confirmation = json.loads(draft["source_confirmation_json"])
+            except (TypeError, json.JSONDecodeError):
+                raise DraftDecisionConflict(
+                    "draft has no valid source confirmation"
+                ) from None
+            if not isinstance(confirmation, dict):
+                raise DraftDecisionConflict(
+                    "draft has no valid source confirmation"
+                )
+
+            final_decision = confirmation.get("final_decision")
+            if final_decision is not None:
+                if final_decision != decision:
+                    raise DraftDecisionConflict(
+                        "source decision is already final"
+                    )
+                if (
+                    decision == "accept_rednote"
+                    and plan_json != draft["plan_json"]
+                ):
+                    raise DraftDecisionConflict(
+                        "replayed source acceptance changed the frozen plan"
+                    )
+                con.commit()
+                return dict(draft)
+            if draft["status"] != "source_confirmation_required":
+                raise DraftDecisionConflict(
+                    "draft is not awaiting a source decision"
+                )
+
+            confirmation["last_decision"] = decision
+            if decision == "unclear":
+                next_status = "source_confirmation_required"
+            elif decision == "accept_rednote":
+                next_status = "plan_ready"
+                confirmation["final_decision"] = decision
+            else:
+                next_status = "declined"
+                confirmation["final_decision"] = decision
+            confirmation_json = json.dumps(
+                confirmation,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            cursor = con.execute(
+                "UPDATE study_drafts SET status=?,plan_json=?,"
+                "source_confirmation_json=?,updated_at=? "
+                "WHERE id=? AND user_id=? AND status='source_confirmation_required'",
+                (
+                    next_status,
+                    plan_json,
+                    confirmation_json,
+                    now,
+                    draft_id,
+                    user_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise DraftDecisionConflict(
+                    "source decision changed concurrently"
+                )
+            row = con.execute(
+                "SELECT * FROM study_drafts WHERE id=?", (draft_id,)
+            ).fetchone()
+            con.commit()
+            return dict(row)
+        except Exception:
+            con.rollback()
+            raise
         finally:
             con.close()
 
@@ -545,6 +752,285 @@ class StudyRepository:
         finally:
             con.close()
 
+    @_claim_locked
+    def save_step_checkpoint(
+        self, run_id, step_name, checkpoint, now
+    ) -> dict:
+        """Persist an in-flight checkpoint under the live collecting claim.
+
+        Existing step status and attempt count are never changed. The first
+        checkpoint creates the durable ``running`` row with zero attempts;
+        later writes only replace its canonical checkpoint and ``updated_at``.
+        """
+
+        now = self._time(now)
+        checkpoint_json = self._checkpoint_json(checkpoint)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            worker_id = self._claim_tokens.get(run_id, (None,))[0]
+            run, _claim_token = self._require_live_claim(
+                con, run_id, worker_id, now, LEASED_STATUSES
+            )
+            if run["status"] != "collecting":
+                raise InvalidTransition(
+                    "running collection checkpoint requires collecting status"
+                )
+            if run["current_step"] != step_name or step_name != "collecting":
+                raise InvalidTransition(
+                    "running checkpoint does not match the collecting step"
+                )
+
+            existing = con.execute(
+                "SELECT * FROM study_steps WHERE study_run_id=? AND step_name=?",
+                (run_id, step_name),
+            ).fetchone()
+            if existing is None:
+                con.execute(
+                    "INSERT INTO study_steps("
+                    "id,study_run_id,step_name,status,idempotency_key,"
+                    "checkpoint_json,attempt_count,created_at,updated_at) "
+                    "VALUES(?,?,?,'running',?,?,0,?,?)",
+                    (
+                        self._id(),
+                        run_id,
+                        step_name,
+                        f"{run_id}:{step_name}",
+                        checkpoint_json,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                if existing["status"] not in {
+                    "pending",
+                    "running",
+                    "retry_wait",
+                }:
+                    raise InvalidTransition(
+                        "terminal step checkpoint cannot be replaced"
+                    )
+                cursor = con.execute(
+                    "UPDATE study_steps SET checkpoint_json=?,updated_at=? "
+                    "WHERE id=? AND status=? AND attempt_count=?",
+                    (
+                        checkpoint_json,
+                        now,
+                        existing["id"],
+                        existing["status"],
+                        existing["attempt_count"],
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise InvalidTransition(
+                        "step changed while saving its checkpoint"
+                    )
+            row = con.execute(
+                "SELECT * FROM study_steps WHERE study_run_id=? AND step_name=?",
+                (run_id, step_name),
+            ).fetchone()
+            con.commit()
+            result = dict(row)
+            result["checkpoint"] = json.loads(result["checkpoint_json"])
+            return result
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @staticmethod
+    def _candidate_json(value, field_name, *, required_object=False) -> str | None:
+        """Return canonical candidate JSON after excluding secrets and user output."""
+
+        if value is None and not required_object:
+            return None
+        if required_object and not isinstance(value, dict):
+            raise TypeError(f"{field_name} must be a dict")
+        forbidden_keys = {
+            "access_token",
+            "api_key",
+            "authorization",
+            "bearer",
+            "client_secret",
+            "cookie",
+            "cookies",
+            "credential",
+            "credentials",
+            "deepseek_key",
+            "header",
+            "headers",
+            "password",
+            "raw_response",
+            "secret",
+            "token",
+            "user_output",
+        }
+
+        def validate(item) -> None:
+            if isinstance(item, dict):
+                for key, child in item.items():
+                    if not isinstance(key, str):
+                        raise ValueError(f"{field_name} keys must be strings")
+                    if key.casefold() in forbidden_keys:
+                        raise ValueError(f"{field_name} contains a forbidden key")
+                    validate(child)
+            elif isinstance(item, (list, tuple)):
+                for child in item:
+                    validate(child)
+            elif isinstance(item, float) and not math.isfinite(item):
+                raise ValueError(f"{field_name} contains a non-finite number")
+            elif item is not None and type(item) not in {str, int, float, bool}:
+                raise TypeError(f"{field_name} contains a non-JSON value")
+
+        validate(value)
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+    @_claim_locked
+    def record_study_candidate(
+        self,
+        run_id,
+        source_account_id,
+        account_snapshot_id,
+        filter_status,
+        reason_code,
+        audit,
+        ephemeral_body,
+        accepted_persona_id,
+        config,
+        now,
+    ) -> dict:
+        """Upsert one short-lived REDnote candidate under the live collector claim."""
+
+        if not isinstance(source_account_id, str) or not source_account_id.strip():
+            raise ValueError("source_account_id must be a non-empty string")
+        if filter_status not in {"accepted", "rejected", "ambiguous"}:
+            raise ValueError("unsupported candidate filter status")
+        reason_code = self._safe_error_code(reason_code)
+        if filter_status == "accepted" and not accepted_persona_id:
+            raise ValueError("accepted candidate requires a persona")
+        if filter_status != "accepted" and accepted_persona_id is not None:
+            raise ValueError("only accepted candidates may link a persona")
+        audit_json = self._candidate_json(audit, "audit", required_object=True)
+        ephemeral_body_json = self._candidate_json(
+            ephemeral_body, "ephemeral_body"
+        )
+        now = self._time(now)
+        try:
+            candidate_days = config.retention.candidate_days
+        except AttributeError as exc:
+            raise ValueError("candidate retention requires versioned config") from exc
+        if type(candidate_days) is not int or candidate_days <= 0:
+            raise ValueError("candidate retention days must be a positive integer")
+        expiry = self._datetime(now) + timedelta(days=candidate_days)
+        expires_at = expiry.isoformat(
+            timespec="microseconds" if expiry.microsecond else "seconds"
+        ).replace("+00:00", "Z")
+
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            worker_id = self._claim_tokens.get(run_id, (None,))[0]
+            run, _claim_token = self._require_live_claim(
+                con,
+                run_id,
+                worker_id,
+                now,
+                LEASED_STATUSES,
+                current_step="collecting",
+            )
+            if run["status"] != "collecting":
+                raise InvalidTransition(
+                    "candidate audit requires active collecting status"
+                )
+            if run["execution_mode"] != "production":
+                raise InvalidTransition(
+                    "formal study candidates require production mode"
+                )
+            if account_snapshot_id is not None:
+                snapshot = con.execute(
+                    "SELECT source_platform,source_type,source_object_id "
+                    "FROM source_snapshots WHERE id=?",
+                    (account_snapshot_id,),
+                ).fetchone()
+                if (
+                    snapshot is None
+                    or snapshot["source_platform"] != "rednote"
+                    or snapshot["source_type"] != "account"
+                    or snapshot["source_object_id"] != source_account_id
+                ):
+                    raise ValueError("account snapshot does not match candidate")
+            if accepted_persona_id is not None:
+                persona = con.execute(
+                    "SELECT persona_type,source_platform,source_account_id,"
+                    "source_origin FROM personas WHERE id=?",
+                    (accepted_persona_id,),
+                ).fetchone()
+                if (
+                    persona is None
+                    or persona["persona_type"] != "real"
+                    or persona["source_platform"] != "rednote"
+                    or persona["source_account_id"] != source_account_id
+                    or persona["source_origin"] != "realtime"
+                ):
+                    raise ValueError("accepted persona does not match candidate")
+            existing = con.execute(
+                "SELECT id FROM study_candidates WHERE study_run_id=? "
+                "AND source_platform='rednote' AND source_account_id=?",
+                (run_id, source_account_id),
+            ).fetchone()
+            candidate_id = existing["id"] if existing is not None else self._id()
+            con.execute(
+                "INSERT INTO study_candidates("
+                "id,study_run_id,source_platform,source_account_id,"
+                "account_snapshot_id,filter_status,filter_reason_code,"
+                "audit_json,ephemeral_body_json,accepted_persona_id,expires_at) "
+                "VALUES(?,?,'rednote',?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(study_run_id,source_platform,source_account_id) "
+                "DO UPDATE SET account_snapshot_id=excluded.account_snapshot_id,"
+                "filter_status=excluded.filter_status,"
+                "filter_reason_code=excluded.filter_reason_code,"
+                "audit_json=excluded.audit_json,"
+                "ephemeral_body_json=excluded.ephemeral_body_json,"
+                "accepted_persona_id=excluded.accepted_persona_id,"
+                "expires_at=excluded.expires_at",
+                (
+                    candidate_id,
+                    run_id,
+                    source_account_id,
+                    account_snapshot_id,
+                    filter_status,
+                    reason_code,
+                    audit_json,
+                    ephemeral_body_json,
+                    accepted_persona_id,
+                    expires_at,
+                ),
+            )
+            row = con.execute(
+                "SELECT * FROM study_candidates WHERE id=?", (candidate_id,)
+            ).fetchone()
+            con.commit()
+            result = dict(row)
+            result["audit"] = json.loads(result["audit_json"])
+            result["ephemeral_body"] = (
+                json.loads(result["ephemeral_body_json"])
+                if result["ephemeral_body_json"] is not None
+                else None
+            )
+            return result
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
     def is_cancel_requested(self, run_id) -> bool:
         con = self._connect()
         try:
@@ -552,6 +1038,188 @@ class StudyRepository:
                 "SELECT status FROM study_runs WHERE id=?", (run_id,)
             ).fetchone()
             return row is not None and row["status"] == "cancel_requested"
+        finally:
+            con.close()
+
+    @_claim_locked
+    def get_claimed_run_plan(self, run_id, expected_stage, now) -> dict:
+        """Read a frozen plan only through this repository's live claim epoch."""
+
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ValueError("run_id must be a non-empty string")
+        if not isinstance(expected_stage, str) or not expected_stage.strip():
+            raise ValueError("expected_stage must be a non-empty string")
+        now = self._time(now)
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT status,current_step,plan_json,lease_owner,"
+                "lease_expires_at,heartbeat_at FROM study_runs WHERE id=?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                raise LookupError("run not found")
+            claim = self._claim_tokens.get(run_id)
+            if claim is None:
+                raise LeaseOwnershipError(
+                    "this repository instance has no live run claim"
+                )
+            worker_id, claim_token = claim
+            if (
+                row["status"] != expected_stage
+                or row["current_step"] != expected_stage
+                or row["lease_owner"] != worker_id
+                or row["heartbeat_at"] != claim_token
+                or row["lease_expires_at"] is None
+                or self._datetime(row["lease_expires_at"])
+                <= self._datetime(now)
+            ):
+                raise LeaseOwnershipError(
+                    "run plan is not authorized by the live stage claim"
+                )
+            try:
+                plan = json.loads(row["plan_json"])
+            except (TypeError, json.JSONDecodeError):
+                raise FrozenPlanError("run has no valid frozen plan") from None
+            if not isinstance(plan, dict):
+                raise FrozenPlanError("run frozen plan must be an object")
+            return plan
+        finally:
+            con.close()
+
+    @_claim_locked
+    def validate_collection_assets(
+        self, run_id, observation_ids, persona_ids, now
+    ) -> dict:
+        """Validate the exact realtime assets handed from collecting to screening."""
+
+        def normalize_ids(values, field_name):
+            if not isinstance(values, (list, tuple)):
+                raise TypeError(f"{field_name} must be a list or tuple")
+            normalized = []
+            for value in values:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(
+                        f"{field_name} must contain non-empty strings"
+                    )
+                normalized.append(value)
+            if len(normalized) != len(set(normalized)):
+                raise ValueError(f"{field_name} must not contain duplicates")
+            return sorted(normalized)
+
+        expected_observations = normalize_ids(
+            observation_ids, "observation_ids"
+        )
+        expected_personas = normalize_ids(persona_ids, "persona_ids")
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN")
+            worker_id = self._claim_tokens.get(run_id, (None,))[0]
+            try:
+                run, _claim_token = self._require_live_claim(
+                    con,
+                    run_id,
+                    worker_id,
+                    now,
+                    LEASED_STATUSES,
+                    current_step="screening",
+                )
+            except InvalidTransition:
+                raise LeaseOwnershipError(
+                    "collection assets require a live screening claim"
+                ) from None
+            if run["status"] != "screening":
+                raise LeaseOwnershipError(
+                    "collection assets require a live screening claim"
+                )
+            if run["execution_mode"] != "production":
+                raise ValueError(
+                    "formal collection assets require production mode"
+                )
+
+            observation_rows = con.execute(
+                "SELECT id,source_snapshot_id FROM study_source_observations "
+                "WHERE study_run_id=? ORDER BY id",
+                (run_id,),
+            ).fetchall()
+            actual_observations = [row["id"] for row in observation_rows]
+            if actual_observations != expected_observations:
+                raise ValueError(
+                    "collection checkpoint observation_ids do not match the run"
+                )
+
+            candidate_rows = con.execute(
+                "SELECT accepted_persona_id,source_account_id,account_snapshot_id "
+                "FROM study_candidates WHERE study_run_id=? "
+                "AND filter_status='accepted' ORDER BY accepted_persona_id",
+                (run_id,),
+            ).fetchall()
+            if any(row["accepted_persona_id"] is None for row in candidate_rows):
+                raise ValueError("accepted candidate is missing its persona")
+            actual_personas = [
+                row["accepted_persona_id"] for row in candidate_rows
+            ]
+            if actual_personas != expected_personas:
+                raise ValueError(
+                    "collection checkpoint persona_ids do not match accepted candidates"
+                )
+
+            observed_snapshots = {
+                row["source_snapshot_id"] for row in observation_rows
+            }
+            candidate_by_persona = {
+                row["accepted_persona_id"]: row for row in candidate_rows
+            }
+            for persona_id in actual_personas:
+                candidate = candidate_by_persona[persona_id]
+                if candidate["account_snapshot_id"] not in observed_snapshots:
+                    raise ValueError(
+                        "accepted candidate account snapshot is not observed by the run"
+                    )
+                persona = con.execute(
+                    "SELECT persona_type,source_platform,source_account_id,"
+                    "source_origin,availability_status FROM personas WHERE id=?",
+                    (persona_id,),
+                ).fetchone()
+                if (
+                    persona is None
+                    or persona["persona_type"] != "real"
+                    or persona["source_platform"] != "rednote"
+                    or persona["source_origin"] != "realtime"
+                    or persona["availability_status"] != "active"
+                    or persona["source_account_id"]
+                    != candidate["source_account_id"]
+                ):
+                    raise ValueError(
+                        "accepted persona is not an active realtime REDnote persona"
+                    )
+                attributed_evidence = con.execute(
+                    "SELECT 1 FROM persona_versions version "
+                    "JOIN persona_version_evidence pve "
+                    "ON pve.persona_version_id=version.id "
+                    "JOIN evidence_items evidence ON evidence.id=pve.evidence_id "
+                    "JOIN study_source_observations observation "
+                    "ON observation.source_snapshot_id=evidence.source_snapshot_id "
+                    "WHERE version.persona_id=? "
+                    "AND evidence.attributed_source_account_id=? "
+                    "AND observation.study_run_id=? LIMIT 1",
+                    (persona_id, persona["source_account_id"], run_id),
+                ).fetchone()
+                if attributed_evidence is None:
+                    raise ValueError(
+                        "accepted persona has no attributable evidence from this run"
+                    )
+            con.commit()
+            return {
+                "observation_count": len(actual_observations),
+                "observation_ids": actual_observations,
+                "persona_count": len(actual_personas),
+                "persona_ids": actual_personas,
+            }
+        except Exception:
+            con.rollback()
+            raise
         finally:
             con.close()
 
@@ -849,6 +1517,372 @@ class StudyRepository:
         finally:
             con.close()
 
+    def get_completed_provider_result(
+        self,
+        run_id,
+        idempotency_key,
+        stage,
+        provider,
+        operation,
+        request,
+        *,
+        now,
+    ) -> dict | None:
+        """Load and verify a durable provider result without acquiring a lease.
+
+        A succeeded logical call is final even after its short-lived cache row is
+        removed. In that case callers receive ``ContentUnavailableError`` and
+        must not pay the provider again.
+        """
+
+        lookup_now = self._time(now)
+        request_json = canonical_request_json(request)
+        request_hash = provider_request_hash(request)
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT pc.*,cache.cache_key,cache.provider AS cache_provider,"
+                "cache.operation AS cache_operation,cache.request_json,"
+                "cache.response_json,cache.fetched_at AS cache_fetched_at,"
+                "cache.expires_at AS cache_expires_at "
+                "FROM provider_calls pc LEFT JOIN provider_cache cache "
+                "ON cache.cache_key=pc.response_ref_id "
+                "WHERE pc.idempotency_key=?",
+                (idempotency_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            if (
+                row["study_run_id"] != run_id
+                or row["stage"] != stage
+                or row["provider"] != provider
+                or row["operation"] != operation
+                or row["request_hash"] != request_hash
+            ):
+                raise sqlite3.IntegrityError(
+                    "provider call key refers to different work"
+                )
+            if row["status"] != "succeeded":
+                return None
+            if (
+                row["response_ref_type"] != "provider_cache"
+                or not row["response_ref_id"]
+                or row["cache_key"] is None
+            ):
+                raise ContentUnavailableError(
+                    "completed provider content is no longer available"
+                )
+            if self._datetime(row["cache_expires_at"]) <= self._datetime(lookup_now):
+                raise ContentUnavailableError(
+                    "completed provider content is no longer available"
+                )
+            try:
+                cached_request = json.loads(row["request_json"])
+                raw_response = json.loads(row["response_json"])
+                verified_cache_key = provider_cache_key(
+                    provider, operation, cached_request, raw_response
+                )
+            except Exception:
+                raise ContentUnavailableError(
+                    "completed provider content failed integrity validation"
+                ) from None
+            if (
+                row["cache_provider"] != provider
+                or row["cache_operation"] != operation
+                or row["request_json"] != request_json
+                or provider_request_hash(cached_request) != request_hash
+                or verified_cache_key != row["cache_key"]
+                or verified_cache_key != row["response_ref_id"]
+            ):
+                raise ContentUnavailableError(
+                    "completed provider content failed integrity validation"
+                )
+            return {
+                "provider_call_id": row["id"],
+                "cache_key": row["cache_key"],
+                "request_json": row["request_json"],
+                "raw_response": raw_response,
+                "fetched_at": row["completed_at"],
+            }
+        finally:
+            con.close()
+
+    def assert_provider_budget(
+        self,
+        run_id,
+        provider,
+        operation,
+        config,
+    ) -> None:
+        """Reject a new HTTP attempt only when a configured hard limit is hit."""
+
+        con = self._connect()
+        try:
+            if con.execute(
+                "SELECT 1 FROM study_runs WHERE id=?", (run_id,)
+            ).fetchone() is None:
+                raise LookupError("run not found")
+            self._assert_provider_budget_in_connection(
+                con, run_id, provider, operation, config
+            )
+        finally:
+            con.close()
+
+    def get_usage_totals(self, run_id) -> dict[str, int]:
+        """Read durable run usage used by restart-safe soft budget decisions."""
+
+        con = self._connect()
+        try:
+            if con.execute(
+                "SELECT 1 FROM study_runs WHERE id=?", (run_id,)
+            ).fetchone() is None:
+                raise LookupError("run not found")
+            provider_calls = con.execute(
+                "SELECT COALESCE(SUM(CASE WHEN final_status='reserved' "
+                "THEN 1 ELSE request_units END),0) FROM usage_ledger "
+                "WHERE study_run_id=? AND provider='tikhub'",
+                (run_id,),
+            ).fetchone()[0]
+            model_usage = con.execute(
+                "SELECT COUNT(*),COALESCE(SUM(input_tokens),0),"
+                "COALESCE(SUM(output_tokens),0) FROM usage_ledger "
+                "WHERE study_run_id=? AND provider='deepseek'",
+                (run_id,),
+            ).fetchone()
+            return {
+                "provider_calls_made": int(provider_calls),
+                "model_calls_made": int(model_usage[0]),
+                "input_tokens": int(model_usage[1]),
+                "output_tokens": int(model_usage[2]),
+            }
+        finally:
+            con.close()
+
+    @staticmethod
+    def _assert_provider_budget_in_connection(
+        con, run_id, provider, operation, config
+    ) -> None:
+        del operation  # The v1 hard budgets are per provider family, not endpoint.
+        if provider == "tikhub":
+            consumed = con.execute(
+                "SELECT COALESCE(SUM(CASE WHEN final_status='reserved' "
+                "THEN 1 ELSE request_units END),0) FROM usage_ledger "
+                "WHERE study_run_id=? AND provider='tikhub'",
+                (run_id,),
+            ).fetchone()[0]
+            if consumed >= config.budget.hard_provider_calls:
+                raise ProviderBudgetExceeded(
+                    "hard TikHub request budget is exhausted"
+                )
+            return
+        if provider == "deepseek":
+            usage = con.execute(
+                "SELECT COUNT(*),COALESCE(SUM(input_tokens),0),"
+                "COALESCE(SUM(output_tokens),0) FROM usage_ledger "
+                "WHERE study_run_id=? AND provider='deepseek'",
+                (run_id,),
+            ).fetchone()
+            if usage[0] >= config.budget.hard_model_calls:
+                raise ProviderBudgetExceeded("hard model call budget is exhausted")
+            if usage[1] >= config.budget.hard_input_tokens:
+                raise ProviderBudgetExceeded(
+                    "hard model input token budget is exhausted"
+                )
+            if usage[2] >= config.budget.hard_output_tokens:
+                raise ProviderBudgetExceeded(
+                    "hard model output token budget is exhausted"
+                )
+            return
+        raise ValueError("unsupported provider budget family")
+
+    @_claim_locked
+    def record_provider_success_with_cache(
+        self,
+        run_id,
+        idempotency_key,
+        stage,
+        provider,
+        operation,
+        request,
+        request_hash,
+        raw_response,
+        attempt_no,
+        started_at,
+        completed_at,
+        expires_at,
+        *,
+        now,
+        request_units=0,
+        input_tokens=0,
+        output_tokens=0,
+        estimated_cost_microusd=0,
+    ) -> dict:
+        """Commit success usage, immutable content, and response ref atomically."""
+
+        request_json = canonical_request_json(request)
+        if provider_request_hash(request) != request_hash:
+            raise sqlite3.IntegrityError("provider request hash does not match")
+        try:
+            response_json = json.dumps(
+                raw_response,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("provider response must be finite JSON") from exc
+        cache_key = provider_cache_key(provider, operation, request, raw_response)
+        started_at = self._time(started_at)
+        completed_at = self._time(completed_at)
+        expires_at = self._time(expires_at)
+        authorization_now = self._time(now)
+        if self._datetime(expires_at) <= self._datetime(completed_at):
+            raise ValueError("provider cache expiry must be after completion")
+        integer_usage = (
+            request_units,
+            input_tokens,
+            output_tokens,
+            estimated_cost_microusd,
+        )
+        if any(type(value) is not int or value < 0 for value in integer_usage):
+            raise ValueError("provider usage values must be non-negative integers")
+
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            provider_call = con.execute(
+                "SELECT * FROM provider_calls WHERE idempotency_key=?",
+                (idempotency_key,),
+            ).fetchone()
+            if provider_call is None:
+                raise LookupError("provider attempt was not reserved")
+            if (
+                provider_call["study_run_id"] != run_id
+                or provider_call["stage"] != stage
+                or provider_call["provider"] != provider
+                or provider_call["operation"] != operation
+                or provider_call["request_hash"] != request_hash
+            ):
+                raise sqlite3.IntegrityError(
+                    "provider call key refers to different work"
+                )
+
+            claim = self._claim_tokens.get(run_id)
+            if claim is None:
+                raise LeaseOwnershipError(
+                    "this repository instance did not reserve the call"
+                )
+            worker_id, claim_token = claim
+            claim_reference = self._claim_reference(worker_id, claim_token)
+            if (
+                provider_call["response_ref_type"] != RESERVATION_REF_TYPE
+                or provider_call["response_ref_id"] != claim_reference
+            ):
+                raise LeaseOwnershipError(
+                    "provider reservation belongs to a stale claim epoch"
+                )
+            live_claim = con.execute(
+                "SELECT 1 FROM study_runs WHERE id=? AND lease_owner=? "
+                "AND heartbeat_at=? AND lease_expires_at>? AND current_step=? AND "
+                "status IN ('queued','collecting','screening','building_panel',"
+                "'answering','synthesizing','cancel_requested')",
+                (run_id, worker_id, claim_token, authorization_now, stage),
+            ).fetchone()
+            if live_claim is None:
+                raise LeaseOwnershipError(
+                    "provider reservation claim is no longer live"
+                )
+
+            existing_cache = con.execute(
+                "SELECT expires_at FROM provider_cache WHERE cache_key=?",
+                (cache_key,),
+            ).fetchone()
+            if (
+                existing_cache is not None
+                and self._datetime(existing_cache["expires_at"])
+                <= self._datetime(completed_at)
+            ):
+                con.execute(
+                    "DELETE FROM provider_cache WHERE cache_key=?", (cache_key,)
+                )
+            con.execute(
+                "INSERT OR IGNORE INTO provider_cache("
+                "cache_key,provider,operation,request_json,response_json,"
+                "fetched_at,expires_at,byte_count) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    cache_key,
+                    provider,
+                    operation,
+                    request_json,
+                    response_json,
+                    completed_at,
+                    expires_at,
+                    len(response_json.encode("utf-8")),
+                ),
+            )
+            cached = con.execute(
+                "SELECT * FROM provider_cache WHERE cache_key=?", (cache_key,)
+            ).fetchone()
+            if (
+                cached is None
+                or cached["provider"] != provider
+                or cached["operation"] != operation
+                or cached["request_json"] != request_json
+                or cached["response_json"] != response_json
+            ):
+                raise sqlite3.IntegrityError(
+                    "provider cache key refers to different content"
+                )
+
+            cursor = con.execute(
+                "UPDATE usage_ledger SET final_status='succeeded',"
+                "request_units=?,input_tokens=?,output_tokens=?,"
+                "estimated_cost_microusd=?,started_at=?,completed_at=?,"
+                "error_code=NULL WHERE provider_call_id=? AND attempt_no=? "
+                "AND final_status='reserved'",
+                (
+                    request_units,
+                    input_tokens,
+                    output_tokens,
+                    estimated_cost_microusd,
+                    started_at,
+                    completed_at,
+                    provider_call["id"],
+                    attempt_no,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise sqlite3.IntegrityError(
+                    "provider attempt was not reserved or was already finalized"
+                )
+            cursor = con.execute(
+                "UPDATE provider_calls SET status='succeeded',"
+                "attempt_count=MAX(attempt_count,?),response_ref_type='provider_cache',"
+                "response_ref_id=?,completed_at=?,error_code=NULL WHERE id=? "
+                "AND response_ref_type=? AND response_ref_id=?",
+                (
+                    attempt_no,
+                    cache_key,
+                    completed_at,
+                    provider_call["id"],
+                    RESERVATION_REF_TYPE,
+                    claim_reference,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise LeaseOwnershipError("provider reservation was already finalized")
+            con.commit()
+            return {
+                "provider_call_id": provider_call["id"],
+                "cache_key": cache_key,
+            }
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
     @_claim_locked
     def reserve_provider_attempt(
         self,
@@ -860,6 +1894,8 @@ class StudyRepository:
         request_hash,
         attempt_no,
         started_at,
+        *,
+        budget_config=None,
     ) -> dict:
         """Atomically reserve one external provider attempt before it is made."""
         started_at = self._time(started_at)
@@ -1001,22 +2037,54 @@ class StudyRepository:
                         "should_execute": False,
                     }
 
+                latest_attempt = con.execute(
+                    "SELECT attempt_no,final_status,error_code FROM usage_ledger "
+                    "WHERE provider_call_id=? ORDER BY attempt_no DESC LIMIT 1",
+                    (provider_call_id,),
+                ).fetchone()
+                if budget_config is not None and latest_attempt is not None:
+                    last_error = latest_attempt["error_code"]
+                    if (
+                        latest_attempt["final_status"] == "technical_failure"
+                        and last_error in RETRYABLE_PROVIDER_ERRORS
+                    ):
+                        max_attempts = (
+                            budget_config.rednote.max_retries + 1
+                            if provider == "tikhub"
+                            else budget_config.model.max_retries + 1
+                        )
+                        if latest_attempt["attempt_no"] >= max_attempts:
+                            con.commit()
+                            return {
+                                "id": provider_call_id,
+                                "attempt_no": latest_attempt["attempt_no"],
+                                "should_execute": False,
+                                "reconciliation_status": "retry_exhausted",
+                                "error_code": last_error,
+                            }
+                        attempt_no = latest_attempt["attempt_no"] + 1
+                    else:
+                        con.commit()
+                        return {
+                            "id": provider_call_id,
+                            "attempt_no": latest_attempt["attempt_no"],
+                            "should_execute": False,
+                            "reconciliation_status": "non_retryable_failure",
+                            "error_code": last_error or "unknown",
+                        }
+
                 if (
                     provider_call["response_ref_type"] != RESERVATION_REF_TYPE
                     or provider_call["response_ref_id"] != claim_reference
                 ):
-                    latest_attempt = con.execute(
-                        "SELECT attempt_no FROM usage_ledger WHERE provider_call_id=? "
-                        "ORDER BY attempt_no DESC LIMIT 1",
-                        (provider_call_id,),
-                    ).fetchone()
-                    con.commit()
-                    return {
-                        "id": provider_call_id,
-                        "attempt_no": latest_attempt["attempt_no"],
-                        "should_execute": False,
-                        "reconciliation_status": "already_finalized",
-                    }
+                    if budget_config is None:
+                        con.commit()
+                        return {
+                            "id": provider_call_id,
+                            "attempt_no": latest_attempt["attempt_no"],
+                            "should_execute": False,
+                            "reconciliation_status": "already_finalized",
+                        }
 
             existing_attempt = con.execute(
                 "SELECT id FROM usage_ledger WHERE provider_call_id=? AND attempt_no=?",
@@ -1024,6 +2092,15 @@ class StudyRepository:
             ).fetchone()
             should_execute = existing_attempt is None
             if should_execute:
+                if budget_config is not None:
+                    self._assert_provider_budget_in_connection(
+                        con, run_id, provider, operation, budget_config
+                    )
+                con.execute(
+                    "UPDATE provider_calls SET response_ref_type=?,response_ref_id=?,"
+                    "completed_at=NULL,error_code=NULL WHERE id=?",
+                    (RESERVATION_REF_TYPE, claim_reference, provider_call_id),
+                )
                 con.execute(
                     "INSERT INTO usage_ledger("
                     "id,study_run_id,provider_call_id,attempt_no,stage,provider,operation,"

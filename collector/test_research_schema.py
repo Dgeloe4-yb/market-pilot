@@ -13,12 +13,26 @@ import traceback
 EXPECTED_TABLES = [
     "app_users",
     "email_tokens",
+    "evidence_items",
+    "persona_search",
+    "persona_search_config",
+    "persona_search_content",
+    "persona_search_data",
+    "persona_search_docsize",
+    "persona_search_idx",
+    "persona_version_evidence",
+    "persona_versions",
+    "personas",
+    "provider_cache",
     "provider_calls",
     "report_localizations",
     "schema_migrations",
     "sessions",
+    "source_snapshots",
+    "study_candidates",
     "study_drafts",
     "study_runs",
+    "study_source_observations",
     "study_steps",
     "usage_ledger",
     "user_reports",
@@ -30,6 +44,15 @@ RESEARCH_TABLES = [
     "study_steps",
     "provider_calls",
     "usage_ledger",
+    "provider_cache",
+    "source_snapshots",
+    "study_source_observations",
+    "evidence_items",
+    "study_candidates",
+    "personas",
+    "persona_versions",
+    "persona_version_evidence",
+    "persona_search",
 ]
 
 EXPECTED_COLUMNS = {
@@ -62,6 +85,42 @@ EXPECTED_COLUMNS = {
         "input_tokens", "output_tokens", "estimated_cost_microusd",
         "started_at", "completed_at", "error_code",
     ],
+    "provider_cache": [
+        "cache_key", "provider", "operation", "request_json", "response_json",
+        "fetched_at", "expires_at", "byte_count",
+    ],
+    "source_snapshots": [
+        "id", "source_platform", "source_type", "source_object_id",
+        "parent_source_object_id", "author_source_account_id", "content_text",
+        "structured_json", "content_hash", "fetched_at", "provider_call_id",
+        "internal_url",
+    ],
+    "study_source_observations": [
+        "id", "study_run_id", "source_snapshot_id", "direction_id", "fetched_at",
+        "provider_call_id",
+    ],
+    "evidence_items": [
+        "id", "evidence_type", "source_snapshot_id", "context_snapshot_id",
+        "attributed_source_account_id", "text", "content_hash", "created_at",
+    ],
+    "study_candidates": [
+        "id", "study_run_id", "source_platform", "source_account_id",
+        "account_snapshot_id", "filter_status", "filter_reason_code", "audit_json",
+        "ephemeral_body_json", "accepted_persona_id", "expires_at",
+    ],
+    "personas": [
+        "id", "persona_type", "owner_user_id", "source_platform",
+        "source_account_id", "source_origin", "availability_status", "created_at",
+        "updated_at",
+    ],
+    "persona_versions": [
+        "id", "persona_id", "version_no", "profile_json", "evidence_digest",
+        "quality_json", "created_reason", "created_at",
+    ],
+    "persona_version_evidence": [
+        "persona_version_id", "evidence_id", "evidence_role",
+    ],
+    "persona_search": ["persona_version_id", "body"],
 }
 
 EXPECTED_INDEXES = {
@@ -70,6 +129,15 @@ EXPECTED_INDEXES = {
     ("study_steps", ("study_run_id", "status")),
     ("provider_calls", ("study_run_id", "stage")),
     ("usage_ledger", ("study_run_id", "stage")),
+    ("provider_cache", ("expires_at",)),
+    ("source_snapshots", ("source_platform", "source_type", "source_object_id")),
+    ("source_snapshots", ("source_platform", "author_source_account_id")),
+    ("study_source_observations", ("study_run_id", "fetched_at")),
+    ("evidence_items", ("attributed_source_account_id", "evidence_type")),
+    ("study_candidates", ("study_run_id", "filter_status")),
+    ("personas", ("availability_status", "source_platform")),
+    ("persona_versions", ("persona_id", "version_no")),
+    ("persona_version_evidence", ("evidence_id",)),
 }
 
 EXPECTED_FOREIGN_KEYS = {
@@ -84,6 +152,27 @@ EXPECTED_FOREIGN_KEYS = {
         ("study_run_id", "study_runs", "id"),
         ("provider_call_id", "provider_calls", "id"),
     },
+    "source_snapshots": {("provider_call_id", "provider_calls", "id")},
+    "study_source_observations": {
+        ("study_run_id", "study_runs", "id"),
+        ("source_snapshot_id", "source_snapshots", "id"),
+        ("provider_call_id", "provider_calls", "id"),
+    },
+    "evidence_items": {
+        ("source_snapshot_id", "source_snapshots", "id"),
+        ("context_snapshot_id", "source_snapshots", "id"),
+    },
+    "study_candidates": {
+        ("study_run_id", "study_runs", "id"),
+        ("account_snapshot_id", "source_snapshots", "id"),
+        ("accepted_persona_id", "personas", "id"),
+    },
+    "personas": {("owner_user_id", "app_users", "id")},
+    "persona_versions": {("persona_id", "personas", "id")},
+    "persona_version_evidence": {
+        ("persona_version_id", "persona_versions", "id"),
+        ("evidence_id", "evidence_items", "id"),
+    },
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -91,6 +180,19 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "study_steps": {("idempotency_key",), ("study_run_id", "step_name")},
     "provider_calls": {("idempotency_key",)},
     "usage_ledger": {("provider_call_id", "attempt_no")},
+    "source_snapshots": {
+        ("source_platform", "source_type", "source_object_id", "content_hash")
+    },
+    "study_source_observations": {
+        ("study_run_id", "source_snapshot_id", "direction_id")
+    },
+    "evidence_items": {("evidence_type", "source_snapshot_id", "content_hash")},
+    "study_candidates": {("study_run_id", "source_platform", "source_account_id")},
+    "personas": {("source_platform", "source_account_id")},
+    "persona_versions": {
+        ("persona_id", "version_no"),
+        ("persona_id", "evidence_digest"),
+    },
 }
 
 LEGACY_SCHEMA = """
@@ -237,7 +339,7 @@ def run_tests():
             check("wal", con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             check("foreign keys", con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             check("busy timeout", con.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
-            check("migration versions", migration_versions(con), [1])
+            check("migration versions", migration_versions(con), [1, 2])
             check("idempotent schema", table_names(con), EXPECTED_TABLES)
 
             legacy_user = con.execute(
@@ -430,7 +532,7 @@ def run_tests():
 
         # Two initializers start together on the same legacy database. A test
         # SQL function aligns the pre-fix version checks; after BEGIN IMMEDIATE
-        # only the lock winner calls it and the waiter observes version 1.
+        # only the lock winner calls it and the waiter observes both versions.
         concurrent_path = os.path.join(tmp_dir, "concurrent-init.db")
         create_legacy_fixture(concurrent_path)
         original_db_path = db.DB_PATH
@@ -485,7 +587,7 @@ def run_tests():
                 check(
                     "concurrent initialization records version once",
                     migration_versions(concurrent_con),
-                    [1],
+                    [1, 2],
                 )
                 check(
                     "concurrent initialization schema complete",

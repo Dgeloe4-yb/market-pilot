@@ -40,3 +40,16 @@ class ConfirmStudyIn(BaseModel):
 
     idempotency_key: constr(min_length=16, max_length=128)
     execution_mode: Literal["fixture", "integration", "production"] = "production"
+
+
+class PreflightIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: constr(strip_whitespace=True, min_length=3, max_length=4000)
+    output_locale: Literal["en", "zh-CN"]
+
+
+class SourceDecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept_rednote", "decline", "unclear"]

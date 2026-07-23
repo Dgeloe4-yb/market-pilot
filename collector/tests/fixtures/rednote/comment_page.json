@@ -1,0 +1,41 @@
+{
+  "code": 200,
+  "message": "synthetic fixture success",
+  "data": {
+    "data": {
+      "comments": [
+      {
+        "id": "comment-fixture-001",
+        "content": "虚构评论：握持感是我最在意的部分。",
+        "create_time": "2026-07-21T09:15:00Z",
+        "user": {
+          "userid": "account-fixture-002",
+          "nickname": "虚构用户乙"
+        },
+        "sub_comments": [
+          {
+            "id": "reply-fixture-001",
+            "content": "虚构回复：我更关注清洁是否方便。",
+            "create_time": "2026-07-21T17:20:00+08:00",
+            "user": {
+              "user_id": "account-fixture-003",
+              "nickname": "虚构用户丙"
+            }
+          }
+        ]
+      },
+      {
+        "comment_id": "comment-fixture-002",
+        "text": "虚构评论：暂无更多补充。",
+        "user": {
+          "user_id": "account-fixture-004",
+          "nickname": "虚构用户丁"
+        },
+        "replies": []
+      }
+      ],
+      "cursor": "{\"pageArea\":\"UNFOLDED\",\"index\":20,\"cursor\":\"cursor-fixture-comment-end\"}",
+      "has_more": false
+    }
+  }
+}

@@ -17,6 +17,9 @@ from .state import InvalidTransition
 
 
 WorkerResult = Literal["idle", "completed", "cancelled", "retry_wait", "failed"]
+_PRODUCTION_STEP_NAMES = frozenset(
+    {"collecting", "screening", "building_panel", "answering", "synthesizing"}
+)
 
 
 class WorkerConfigurationError(RuntimeError):
@@ -148,7 +151,13 @@ class ResearchWorker:
                 if isinstance(failure, ProviderError)
                 else ProviderError.from_exception(failure)
             )
-            checkpoint = step["checkpoint"] or {}
+            latest_step = self.repo.get_step(run["id"], step["step_name"])
+            checkpoint = (
+                latest_step["checkpoint"]
+                if latest_step is not None
+                and isinstance(latest_step.get("checkpoint"), dict)
+                else step["checkpoint"] or {}
+            )
             if error.retryable:
                 outcome_now = self.clock.now()
                 retry_at = _time_after(outcome_now, self.config.worker.poll_seconds)
@@ -240,30 +249,45 @@ def build_fixture_handlers(
     }
 
 
-def _load_handler_registry(_config):
-    """Task 7 supplies the first concrete fixture registry."""
-    return None
+def _load_handler_registry(config, *, repo=None, clock=None):
+    """Load production handlers only after durable dependencies exist."""
+    if repo is None:
+        return None
+    from .handlers import build_default_dependencies, build_handlers
+
+    resolved_clock = clock or SystemClock()
+    return build_handlers(
+        build_default_dependencies(repo, config, resolved_clock)
+    )
 
 
 def _build_worker(handler_registry=None) -> ResearchWorker:
     pipeline_config = PipelineConfig.load()
-    handlers = (
-        handler_registry
-        if handler_registry is not None
-        else _load_handler_registry(pipeline_config)
-    )
-    if not handlers:
-        raise WorkerConfigurationError("research handler registry is not configured")
-
     from api import db
 
     db.init_db()
+    repo = StudyRepository(db.DB_PATH)
+    clock = SystemClock()
+    handlers = (
+        handler_registry
+        if handler_registry is not None
+        else _load_handler_registry(
+            pipeline_config, repo=repo, clock=clock
+        )
+    )
+    if handler_registry is None and set(handlers or {}) != _PRODUCTION_STEP_NAMES:
+        raise WorkerConfigurationError(
+            "default production handler registry is incomplete"
+        )
+    if not handlers:
+        raise WorkerConfigurationError("research handler registry is not configured")
+
     return ResearchWorker(
-        StudyRepository(db.DB_PATH),
+        repo,
         pipeline_config,
         handlers,
         f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}",
-        SystemClock(),
+        clock,
     )
 
 

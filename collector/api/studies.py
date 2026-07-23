@@ -9,7 +9,9 @@ from fastapi.responses import JSONResponse
 from api import db, models
 from api.deps import current_user
 from research.config import ConfigNotCalibrated, PipelineConfig
+from research.preflight import PreflightService
 from research.repository import (
+    DraftDecisionConflict,
     FrozenPlanError,
     FrozenPlanMismatch,
     IdempotencyConflict,
@@ -103,6 +105,38 @@ def project_study_run(run: dict) -> dict:
         "updated_at": run["updated_at"],
         "completed_at": run.get("completed_at"),
     }
+
+
+@router.post("/preflight", status_code=201)
+def preflight_study(
+    body: models.PreflightIn,
+    user=Depends(current_user),
+):
+    config = PipelineConfig.load()
+    result = PreflightService(
+        _repository(), config.config_version
+    ).create(user["id"], body.query, body.output_locale, _now())
+    return result.public_dict()
+
+
+@router.post("/preflight/{draft_id}/source-decision")
+def decide_preflight_source(
+    draft_id: str,
+    body: models.SourceDecisionIn,
+    user=Depends(current_user),
+):
+    service = PreflightService(_repository())
+    try:
+        result = service.decide(
+            user["id"], draft_id, body.decision, _now()
+        )
+    except DraftDecisionConflict:
+        raise HTTPException(
+            status_code=409, detail="source_decision_conflict"
+        ) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail="study_draft_not_found")
+    return result.public_dict()
 
 
 @router.post("/{draft_id}/confirm")

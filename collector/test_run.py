@@ -9,14 +9,20 @@ def check(name, cond):
     print(f"{'PASS' if cond else 'FAIL'}  {name}")
     _res.append(bool(cond))
 
-# ===== 域外 → 固定话术（走真实 tier1，无 LLM）=====
-r2 = run.run_query("我想看看在抖音上，大家对奔驰汽车的反响")
-check("reject·in_scope False", r2["in_scope"] is False)
-check("reject·固定话术", "custom research" in r2["message"])
-
-# ===== 放行 → 装配契约（注入假作答/综述，limit=3 仅跑3个）=====
 fake_a = lambda m: '{"态度":"正面","表态":"还不错","证据":"太贵了但值","置信":"high"}'
 fake_s = lambda m: "综述：价格是核心关切。"
+
+# ===== 任意主题 → scope gate 不拒绝，注入假 LLM 保持零成本 =====
+r2 = run.run_query(
+    "咖啡订阅用户为什么流失？",
+    limit=3,
+    answer_call=fake_a,
+    summary_call=fake_s,
+)
+check("scope·任意主题in_scope True", r2["in_scope"] is True)
+check("scope·任意主题使用注入调用", r2["provenance"]["answered"] == 3)
+
+# ===== 放行 → 装配契约（注入假作答/综述，limit=3 仅跑3个）=====
 r = run.run_query("大家对特斯拉这款车的真实看法", limit=3, answer_call=fake_a, summary_call=fake_s)
 
 check("pass·in_scope True", r["in_scope"] is True)

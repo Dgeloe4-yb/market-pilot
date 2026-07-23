@@ -1,0 +1,50 @@
+{
+  "code": 200,
+  "message": "synthetic fixture success",
+  "data": {
+    "data": [
+      {
+        "note_list": [
+          {
+          "id": "note-fixture-001",
+          "title": "合成样本：通勤杯使用记录（详情）",
+          "desc": "详情正文仍为完全虚构内容，只测试文本字段。",
+          "topics": [
+            {"name": "合成标签"},
+            {"name": "详情测试"}
+          ],
+          "create_time": 1784534400,
+          "images_list": [
+            {
+              "type": "image",
+              "width": 1200,
+              "height": 1600,
+              "format": "jpeg",
+              "mime_type": "IMAGE/JPEG",
+              "url": "https://media.fixture.invalid/detail-image-001.jpg"
+            },
+            {
+              "type": "image",
+              "width": 1200,
+              "height": 1600,
+              "format": "jpeg",
+              "url": "https://media.fixture.invalid/detail-image-002.jpg"
+            }
+          ],
+          "url": "https://rednote.fixture.invalid/note/note-fixture-001"
+          }
+        ],
+        "user": {
+          "userid": "account-fixture-001",
+          "nickname": "虚构用户甲",
+          "desc": "虚构简介：关注合成生活样本。",
+          "ip_location": "虚构地区甲",
+          "fans": 17,
+          "follows": 9,
+          "liked_count": 31,
+          "homepage_url": "https://rednote.fixture.invalid/user/account-fixture-001"
+        }
+      }
+    ]
+  }
+}

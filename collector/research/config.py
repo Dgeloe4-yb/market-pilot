@@ -34,7 +34,17 @@ _ALLOWED_STATUSES = (
 _SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] = {
     "panel": {"target_size": int},
     "worker": {"lease_seconds": int, "heartbeat_seconds": int, "poll_seconds": int},
-    "query_planner": {"max_directions": int, "max_expansion_rounds": int, "low_yield_rounds": int},
+    "query_planner": {
+        "max_directions": int,
+        "max_expansion_rounds": int,
+        "low_yield_rounds": int,
+        "max_tokens": int,
+    },
+    "collection": {
+        "time_limit_seconds": int,
+        "minimum_new_personas_per_round": int,
+        "relevance_max_tokens": int,
+    },
     "rednote": {"max_concurrency": int, "timeout_seconds": int, "max_retries": int, "max_pages_per_direction": int},
     "model": {"max_concurrency": int, "timeout_seconds": int, "max_retries": int},
     "budget": {"soft_provider_calls": int, "hard_provider_calls": int, "soft_model_calls": int, "hard_model_calls": int, "hard_input_tokens": int, "hard_output_tokens": int},
@@ -68,6 +78,7 @@ class PipelineConfig:
     panel: ConfigSection
     worker: ConfigSection
     query_planner: ConfigSection
+    collection: ConfigSection
     rednote: ConfigSection
     model: ConfigSection
     budget: ConfigSection
