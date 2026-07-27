@@ -51,6 +51,16 @@ assert.equal(
   studyCopy('zh-CN', 'process.reasons.report_ready_sample_below_target'),
   '报告已完成，但有效样本仍低于本次运行目标。',
 )
+for (const reason of [
+  'coverage_limited',
+  'evidence_limited',
+  'qualified_sample_below_run_target',
+  'panel_below_run_target',
+  'responses_incomplete',
+]) {
+  assert.ok(studyCopy('en', `process.reasons.${reason}`).trim(), `missing English ${reason}`)
+  assert.ok(studyCopy('zh-CN', `process.reasons.${reason}`).trim(), `missing Chinese ${reason}`)
+}
 
 const publicCopy = statuses.flatMap((status) => [
   studyCopy('en', `status.${status}`),
