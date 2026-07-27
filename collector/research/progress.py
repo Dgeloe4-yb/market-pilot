@@ -60,10 +60,16 @@ _PUBLIC_STOP_REASONS = {
     "soft_budget": "collection_limit_reached",
     "hard_budget": "collection_limit_reached",
     "time_limit": "time_limit_reached",
-    "two_zero_yield_rounds": "available_sources_exhausted",
-    "source_exhausted": "available_sources_exhausted",
+    "two_zero_yield_rounds": "available_evidence_exhausted",
+    "low_yield": "available_evidence_exhausted",
+    "source_exhausted": "available_evidence_exhausted",
     "provider_unavailable": "source_temporarily_unavailable",
     "user_cancelled": "cancelled",
+}
+_PUBLIC_ERROR_REASONS = {
+    "provider_unavailable": "some_sources_unavailable",
+    "no_valid_persona": "no_verified_respondents",
+    "no_successful_response": "no_completed_viewpoints",
 }
 
 
@@ -376,8 +382,24 @@ def project_public_progress(
     internal_stop_reason = collecting.get("stop_reason")
     public_stop_reason = _PUBLIC_STOP_REASONS.get(str(internal_stop_reason))
 
-    statuses = _base_step_statuses(run)
     run_status = str(run["status"])
+    effective_run = dict(run)
+    terminal_step = {}
+    if run_status in {"failed", "cancelled"}:
+        terminal_step = _row(
+            con,
+            """
+            SELECT step_name,status,error_code
+            FROM study_steps
+            WHERE study_run_id=? AND status IN ('failed','cancelled')
+            ORDER BY updated_at DESC,rowid DESC
+            LIMIT 1
+            """,
+            (run_id,),
+        )
+        if terminal_step:
+            effective_run["current_step"] = terminal_step["step_name"]
+    statuses = _base_step_statuses(effective_run)
     if run_status == "report_ready":
         statuses = ["completed"] * 8
         if public_stop_reason not in {None, "target_reached"} and not target_met:
@@ -409,6 +431,22 @@ def project_public_progress(
         reason_codes[6] = "responses_incomplete"
     if statuses[7] == "limited":
         reason_codes[7] = "report_ready_sample_below_target"
+    if run_status == "failed":
+        failed_step_id = _RUN_TO_PUBLIC_STEP.get(
+            str(effective_run.get("current_step") or "")
+        )
+        if failed_step_id in PUBLIC_STEP_IDS:
+            failed_index = PUBLIC_STEP_IDS.index(failed_step_id)
+            reason_codes[failed_index] = _PUBLIC_ERROR_REASONS.get(
+                str(terminal_step.get("error_code") or run.get("error_code") or ""),
+                "research_step_failed",
+            )
+    elif run_status == "cancelled":
+        cancelled_step_id = _RUN_TO_PUBLIC_STEP.get(
+            str(effective_run.get("current_step") or "")
+        )
+        if cancelled_step_id in PUBLIC_STEP_IDS:
+            reason_codes[PUBLIC_STEP_IDS.index(cancelled_step_id)] = "cancelled"
 
     steps = [
         _step(
@@ -480,7 +518,7 @@ def project_public_progress(
     current_step_id = _RUN_TO_PUBLIC_STEP.get(run_status)
     if run_status in {"cancel_requested", "cancelled", "failed"}:
         current_step_id = _RUN_TO_PUBLIC_STEP.get(
-            str(run.get("current_step") or "")
+            str(effective_run.get("current_step") or "")
         )
     snapshot = {
         "study_run_id": run_id,

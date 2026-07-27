@@ -342,6 +342,43 @@ class PublicProgressContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_public_progress(snapshot)
 
+    def test_failed_run_uses_last_business_step_and_public_reason(self):
+        con = _build_case_connection()
+        con.execute(
+            """
+            UPDATE study_runs
+            SET status='failed',current_step='failed',report_id=NULL,
+                error_code='no_valid_persona'
+            WHERE id=?
+            """,
+            (RUN_ID,),
+        )
+        con.execute(
+            """
+            UPDATE study_steps
+            SET status='failed',error_code='no_valid_persona',
+                updated_at='2026-07-27T02:22:31.792567Z'
+            WHERE study_run_id=? AND step_name='screening'
+            """,
+            (RUN_ID,),
+        )
+        con.commit()
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            "2026-07-27T02:22:31.792567Z",
+            runtime_target_size=10,
+        )
+
+        self.assertEqual(snapshot["mode"], "history")
+        self.assertEqual(snapshot["current_step_id"], "verify_respondents")
+        self.assertEqual(snapshot["steps"][4]["status"], "failed")
+        self.assertEqual(
+            snapshot["steps"][4]["reason_code"],
+            "no_verified_respondents",
+        )
+
 
 class ProgressPersistenceTests(unittest.TestCase):
     def setUp(self):
@@ -496,6 +533,50 @@ class ProgressPersistenceTests(unittest.TestCase):
             second,
         )
 
+    def test_run_creation_claim_and_checkpoint_publish_live_revisions(self):
+        created = self.repo.get_progress_snapshot(self.run["id"])
+        self.assertIsNotNone(created)
+        self.assertEqual(created["revision"], 1)
+
+        claimed = self.repo.claim_next("worker-progress", NOW, 60)
+        self.assertEqual(claimed["id"], self.run["id"])
+        running = self.repo.get_progress_snapshot(self.run["id"])
+        self.assertEqual(running["revision"], 2)
+        self.assertEqual(running["steps"][2]["status"], "running")
+
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute(
+                """
+                INSERT INTO study_candidates(
+                  id,study_run_id,source_platform,source_account_id,
+                  account_snapshot_id,filter_status,filter_reason_code,
+                  audit_json,ephemeral_body_json,accepted_persona_id,expires_at
+                ) VALUES(?,?,?,?,NULL,'ambiguous',?,'{}',NULL,NULL,?)
+                """,
+                (
+                    "candidate-live-progress",
+                    self.run["id"],
+                    "rednote",
+                    "private-live-account",
+                    "insufficient_self_evidence",
+                    "2026-07-28T02:21:31.792567Z",
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        self.repo.save_step_checkpoint(
+            self.run["id"],
+            "collecting",
+            {},
+            "2026-07-27T02:21:32.792567Z",
+        )
+        checkpointed = self.repo.get_progress_snapshot(self.run["id"])
+        self.assertEqual(checkpointed["revision"], 3)
+        self.assertEqual(checkpointed["metrics"]["candidate_count"], 1)
+
     def test_old_run_uses_runtime_target_only_for_exact_config_version(self):
         con = sqlite3.connect(self.path)
         try:
@@ -521,7 +602,7 @@ class ProgressPersistenceTests(unittest.TestCase):
 
         self.assertEqual(without_matching_version["sample"]["run_target"], 200)
         self.assertEqual(with_matching_version["sample"]["run_target"], 10)
-        self.assertEqual(with_matching_version["revision"], 2)
+        self.assertEqual(with_matching_version["revision"], 3)
 
 
 if __name__ == "__main__":

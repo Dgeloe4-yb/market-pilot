@@ -91,6 +91,7 @@ class FakeRepository:
         self._completed_call_keys = set()
         self.budget_checks = []
         self.checkpoints = []
+        self.checkpoint_candidate_counts = []
         self.candidates = {}
 
     def is_cancel_requested(self, _run_id):
@@ -133,6 +134,7 @@ class FakeRepository:
 
     def save_step_checkpoint(self, run_id, step_name, checkpoint, now):
         self.checkpoints.append((run_id, step_name, checkpoint, now))
+        self.checkpoint_candidate_counts.append(len(self.candidates))
         return {
             "status": "running",
             "attempt_count": 0,
@@ -865,6 +867,20 @@ class FilterContractTests(unittest.TestCase):
 
 
 class RealtimeCollectorContractTests(unittest.TestCase):
+    def test_public_progress_checkpoint_precedes_final_candidate_result(self):
+        local = config(panel=SimpleNamespace(target_size=1))
+        collector, repo, *_rest = build_collector(
+            [page([post("post-progress", "account-progress", "真实体验内容")])],
+            pipeline_config=local,
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(len(repo.candidates), 1)
+        self.assertEqual(repo.checkpoint_candidate_counts[0], 0)
+        self.assertEqual(repo.checkpoint_candidate_counts[-1], 1)
+
     def test_checkpoint_round_trips_exactly_and_accepts_only_seven_stop_reasons(self):
         for reason in (
             "target_reached",

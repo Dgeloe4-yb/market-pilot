@@ -346,6 +346,7 @@ class RealtimeCollector:
                             "search_posts",
                             search_call_key,
                         )
+                        self._maybe_save_progress(ctx, state)
                         bundles = self._collect_post_candidates(
                             ctx, state, direction, summary_post
                         )
@@ -414,6 +415,7 @@ class RealtimeCollector:
                                 self._record_candidate(
                                     ctx, bundle, decision, None
                                 )
+                                self._maybe_save_progress(ctx, state)
                                 continue
                             evidence_ids = [
                                 self.evidence_service.create_account_metadata(
@@ -452,6 +454,8 @@ class RealtimeCollector:
                             accepted_accounts.add(account_id)
                             if persona_id not in state["valid_persona_ids"]:
                                 state["valid_persona_ids"].append(persona_id)
+                            state["accepted_account_ids"] = sorted(accepted_accounts)
+                            self._maybe_save_progress(ctx, state, force=True)
                             if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
                                 break
                         if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
@@ -513,7 +517,9 @@ class RealtimeCollector:
         if stop_reason is None:
             stop_reason = "low_yield"
         state["accepted_account_ids"] = sorted(accepted_accounts)
-        return self._save_checkpoint(ctx, state, stop_reason)
+        return self._maybe_save_progress(
+            ctx, state, force=True, stop_reason=stop_reason
+        )
 
     def _directions(self) -> list[dict[str, str]]:
         raw = _value(self.query_plan, "search_directions")
@@ -639,6 +645,25 @@ class RealtimeCollector:
             ctx.run["id"], "collecting", payload, self._now()
         )
         return checkpoint
+
+    def _maybe_save_progress(
+        self,
+        ctx,
+        state,
+        *,
+        force=False,
+        stop_reason=None,
+    ):
+        now = self._now()
+        previous = state.get("_public_progress_saved_at")
+        if (
+            not force
+            and previous is not None
+            and _seconds_between(previous, now) < 1
+        ):
+            return None
+        state["_public_progress_saved_at"] = now
+        return self._save_checkpoint(ctx, state, stop_reason)
 
     @staticmethod
     def _cursor_value(value):

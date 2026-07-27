@@ -691,91 +691,108 @@ class StudyRepository:
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
-            run = con.execute(
-                "SELECT * FROM study_runs WHERE id=?",
-                (run_id,),
-            ).fetchone()
-            if run is None:
-                raise LookupError("study run not found")
-
-            frozen_target = run["run_target_size"]
-            effective_target = (
-                int(frozen_target) if frozen_target is not None else None
-            )
-            if (
-                effective_target is None
-                and runtime_target_size is not None
-                and runtime_config_version == run["config_version"]
-            ):
-                effective_target = int(runtime_target_size)
-
-            projected = project_public_progress(
+            snapshot = self._refresh_progress_snapshot_in_transaction(
                 con,
                 run_id,
                 now,
-                runtime_target_size=effective_target,
-            )
-            comparable = dict(projected)
-            comparable.pop("revision", None)
-            comparable.pop("updated_at", None)
-            comparable_json = json.dumps(
-                comparable,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            )
-
-            existing = con.execute(
-                """
-                SELECT revision,snapshot_json,updated_at
-                FROM study_progress_snapshots
-                WHERE study_run_id=?
-                """,
-                (run_id,),
-            ).fetchone()
-            if existing is not None:
-                persisted = validate_public_progress(
-                    json.loads(existing["snapshot_json"])
-                )
-                persisted_comparable = dict(persisted)
-                persisted_comparable.pop("revision", None)
-                persisted_comparable.pop("updated_at", None)
-                persisted_json = json.dumps(
-                    persisted_comparable,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                )
-                if persisted_json == comparable_json:
-                    con.commit()
-                    return persisted
-
-            revision = 1 if existing is None else int(existing["revision"]) + 1
-            projected["revision"] = revision
-            projected["updated_at"] = now
-            snapshot_json = public_progress_json(projected)
-            con.execute(
-                """
-                INSERT INTO study_progress_snapshots(
-                  study_run_id,revision,snapshot_json,updated_at
-                ) VALUES(?,?,?,?)
-                ON CONFLICT(study_run_id) DO UPDATE SET
-                  revision=excluded.revision,
-                  snapshot_json=excluded.snapshot_json,
-                  updated_at=excluded.updated_at
-                WHERE excluded.revision > study_progress_snapshots.revision
-                """,
-                (run_id, revision, snapshot_json, now),
+                runtime_target_size=runtime_target_size,
+                runtime_config_version=runtime_config_version,
             )
             con.commit()
-            return validate_public_progress(json.loads(snapshot_json))
+            return snapshot
         except Exception:
             con.rollback()
             raise
         finally:
             con.close()
+
+    def _refresh_progress_snapshot_in_transaction(
+        self,
+        con,
+        run_id,
+        now,
+        *,
+        runtime_target_size=None,
+        runtime_config_version=None,
+    ) -> dict:
+        run = con.execute(
+            "SELECT * FROM study_runs WHERE id=?",
+            (run_id,),
+        ).fetchone()
+        if run is None:
+            raise LookupError("study run not found")
+
+        frozen_target = run["run_target_size"]
+        effective_target = (
+            int(frozen_target) if frozen_target is not None else None
+        )
+        if (
+            effective_target is None
+            and runtime_target_size is not None
+            and runtime_config_version == run["config_version"]
+        ):
+            effective_target = int(runtime_target_size)
+
+        projected = project_public_progress(
+            con,
+            run_id,
+            now,
+            runtime_target_size=effective_target,
+        )
+        comparable = dict(projected)
+        comparable.pop("revision", None)
+        comparable.pop("updated_at", None)
+        comparable_json = json.dumps(
+            comparable,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+        existing = con.execute(
+            """
+            SELECT revision,snapshot_json,updated_at
+            FROM study_progress_snapshots
+            WHERE study_run_id=?
+            """,
+            (run_id,),
+        ).fetchone()
+        if existing is not None:
+            persisted = validate_public_progress(
+                json.loads(existing["snapshot_json"])
+            )
+            persisted_comparable = dict(persisted)
+            persisted_comparable.pop("revision", None)
+            persisted_comparable.pop("updated_at", None)
+            persisted_json = json.dumps(
+                persisted_comparable,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            if persisted_json == comparable_json:
+                return persisted
+
+        revision = 1 if existing is None else int(existing["revision"]) + 1
+        projected["revision"] = revision
+        projected["updated_at"] = now
+        snapshot_json = public_progress_json(projected)
+        con.execute(
+            """
+            INSERT INTO study_progress_snapshots(
+              study_run_id,revision,snapshot_json,updated_at
+            ) VALUES(?,?,?,?)
+            ON CONFLICT(study_run_id) DO UPDATE SET
+              revision=excluded.revision,
+              snapshot_json=excluded.snapshot_json,
+              updated_at=excluded.updated_at
+            WHERE excluded.revision > study_progress_snapshots.revision
+            """,
+            (run_id, revision, snapshot_json, now),
+        )
+        return validate_public_progress(json.loads(snapshot_json))
 
     def confirm_draft(
         self,
@@ -878,6 +895,9 @@ class StudyRepository:
                 "WHERE id=? AND user_id=?",
                 (now, draft_id, user_id),
             )
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             row = con.execute("SELECT * FROM study_runs WHERE id=?", (run_id,)).fetchone()
             con.commit()
             result = self._run(row)
@@ -947,6 +967,9 @@ class StudyRepository:
                 con.rollback()
                 return None
             row = con.execute("SELECT * FROM study_runs WHERE id=?", (candidate["id"],)).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, candidate["id"], now
+            )
             con.commit()
             result = self._run(row)
             self._claim_tokens[candidate["id"]] = (worker_id, result["heartbeat_at"])
@@ -1393,6 +1416,9 @@ class StudyRepository:
                 result = self._finalize_cancelled(
                     con, run, worker_id, claim_token, now, checkpoint_json
                 )
+                self._refresh_progress_snapshot_in_transaction(
+                    con, run_id, now
+                )
                 con.commit()
                 self._claim_tokens.pop(run_id, None)
                 return self._run(result)
@@ -1434,6 +1460,9 @@ class StudyRepository:
                 (step_id, run_id, step_name, step_key, checkpoint_json, now, now),
             )
             row = con.execute("SELECT * FROM study_runs WHERE id=?", (run_id,)).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             con.commit()
             self._claim_tokens.pop(run_id, None)
             return self._run(row)
@@ -1602,6 +1631,9 @@ class StudyRepository:
                 "SELECT * FROM study_steps WHERE study_run_id=? AND step_name=?",
                 (run_id, step_name),
             ).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             con.commit()
             result = dict(row)
             result["checkpoint"] = json.loads(result["checkpoint_json"])
@@ -2118,6 +2150,9 @@ class StudyRepository:
                 result = self._finalize_cancelled(
                     con, run, worker_id, claim_token, now, checkpoint_json
                 )
+                self._refresh_progress_snapshot_in_transaction(
+                    con, run_id, now
+                )
                 con.commit()
                 self._claim_tokens.pop(run_id, None)
                 return self._run(result)
@@ -2140,6 +2175,9 @@ class StudyRepository:
             result = con.execute(
                 "SELECT * FROM study_runs WHERE id=?", (run_id,)
             ).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             con.commit()
             self._claim_tokens.pop(run_id, None)
             return self._run(result)
@@ -2167,6 +2205,9 @@ class StudyRepository:
                 result = self._finalize_cancelled(
                     con, run, worker_id, claim_token, now, checkpoint_json
                 )
+                self._refresh_progress_snapshot_in_transaction(
+                    con, run_id, now
+                )
                 con.commit()
                 self._claim_tokens.pop(run_id, None)
                 return self._run(result)
@@ -2191,6 +2232,9 @@ class StudyRepository:
             result = con.execute(
                 "SELECT * FROM study_runs WHERE id=?", (run_id,)
             ).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             con.commit()
             self._claim_tokens.pop(run_id, None)
             return self._run(result)
@@ -2212,6 +2256,9 @@ class StudyRepository:
             require_transition(run["status"], "cancelled")
             result = self._finalize_cancelled(
                 con, run, worker_id, claim_token, now
+            )
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
             )
             con.commit()
             self._claim_tokens.pop(run_id, None)
@@ -2248,6 +2295,9 @@ class StudyRepository:
             if cursor.rowcount != 1:
                 raise InvalidTransition("run changed during transition")
             result = con.execute("SELECT * FROM study_runs WHERE id=?", (run_id,)).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             con.commit()
             self._claim_tokens.pop(run_id, None)
             return self._run(result)
@@ -2282,6 +2332,9 @@ class StudyRepository:
                 con.rollback()
                 return None
             result = con.execute("SELECT * FROM study_runs WHERE id=?", (run_id,)).fetchone()
+            self._refresh_progress_snapshot_in_transaction(
+                con, run_id, now
+            )
             con.commit()
             return self._run(result)
         except Exception:
