@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import Logo from '../components/Logo.jsx'
 import LocaleSwitch from '../i18n/LocaleSwitch.jsx'
@@ -10,10 +10,14 @@ import { localizationCopy } from '../workbench/reportLocale.js'
 import PlanConfirmation from '../research/PlanConfirmation.jsx'
 import PersonaLibrary from '../research/PersonaLibrary.jsx'
 import PreflightPanel from '../research/PreflightPanel.jsx'
+import ProgressArtifacts from '../research/ProgressArtifacts.jsx'
 import StudyProgress from '../research/StudyProgress.jsx'
+import EvidenceDrawer from '../research/EvidenceDrawer.jsx'
 import { researchApi } from '../research/api.js'
 import { studyCopy } from '../research/copy.js'
 import { reportReplay } from '../research/historyState.js'
+import { nextOutputTab, OUTPUT_TABS } from '../research/progressArtifactsState.js'
+import { useStudyProgress } from '../research/useStudyProgress.js'
 import { useStudyRun } from '../research/useStudyRun.js'
 
 const KNOWN_ERRORS = new Set(['network_error', 'no_valid_persona', 'no_successful_response'])
@@ -29,6 +33,12 @@ export default function Research({ replay = null, localization = null, onRetryLo
   const prompt = replay?.query || location.state?.prompt || ''
   const lifecycle = useStudyRun({ prompt, replay, locale })
   const { state } = lifecycle
+  const progressRunId = replay?.study_run_id || state.runId
+  const progressState = useStudyProgress({
+    runId: progressRunId,
+    mode: replay ? 'history' : 'live',
+  })
+  const progress = progressState.progress
   const liveReportId = replay ? null : state.reportId
   const localized = useLocalizedReport(liveReportId, locale)
   const displayReport = replay || reportReplay(
@@ -47,6 +57,37 @@ export default function Research({ replay = null, localization = null, onRetryLo
   const [libraryError, setLibraryError] = useState('')
   const [requiredPersonaIds, setRequiredPersonaIds] = useState([])
   const [panel, setPanel] = useState(null)
+  const [outputTab, setOutputTab] = useState('progress')
+  const [mobilePane, setMobilePane] = useState('process')
+  const [evidenceId, setEvidenceId] = useState(null)
+  const userNavigatedOutput = useRef(false)
+  const outputRunId = useRef(progressRunId)
+
+  useEffect(() => {
+    if (outputRunId.current !== progressRunId) {
+      outputRunId.current = progressRunId
+      userNavigatedOutput.current = false
+      setOutputTab('progress')
+      setEvidenceId(null)
+    }
+  }, [progressRunId])
+
+  useEffect(() => {
+    if (!progress) return
+    setOutputTab((current) => nextOutputTab({
+      requested: current,
+      progress,
+      history: Boolean(replay),
+      userNavigated: userNavigatedOutput.current,
+    }))
+  }, [progress, replay])
+
+  const chooseOutputTab = (tab) => {
+    if (tab !== 'progress' && !progress?.tabs?.[tab]) return
+    userNavigatedOutput.current = true
+    setOutputTab(tab)
+    setMobilePane('output')
+  }
 
   const refreshLibrary = useCallback(async () => {
     setLibraryLoading(true)
@@ -168,8 +209,29 @@ export default function Research({ replay = null, localization = null, onRetryLo
         </div>
       )}
 
-      <main className="mx-auto grid w-full max-w-[1440px] flex-1 gap-5 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(320px,0.72fr)_minmax(0,1.28fr)] lg:py-8">
-        <div className="min-w-0 space-y-5">
+      {progress && (
+        <div className="sticky top-14 z-10 grid grid-cols-2 border-b border-ink-200 bg-surface p-1 lg:hidden">
+          {['process', 'output'].map((pane) => (
+            <button
+              key={pane}
+              type="button"
+              onClick={() => setMobilePane(pane)}
+              className={`rounded-lg px-3 py-2 text-[12px] font-700 ${
+                mobilePane === pane ? 'bg-ink-100 text-ink-800' : 'text-ink-400'
+              }`}
+            >
+              {studyCopy(locale, `artifacts.mobile.${pane}`)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <main className={`grid w-full flex-1 lg:h-[calc(100vh-3.5rem)] lg:grid-cols-[44%_56%] lg:overflow-hidden ${
+        progress ? 'gap-0' : 'mx-auto max-w-[1440px] gap-5 px-4 py-6 sm:px-6 lg:py-8'
+      }`}>
+        <div className={`min-w-0 space-y-5 overflow-y-auto ${
+          progress ? `p-4 sm:p-6 lg:border-r lg:border-ink-200 ${mobilePane === 'output' ? 'hidden lg:block' : ''}` : ''
+        }`}>
           <section className="rounded-2xl border border-ink-200 bg-ink-50/40 p-5 sm:p-6">
             <div className="text-[11px] font-700 uppercase tracking-[0.16em] text-ink-400">
               {studyCopy(locale, 'workspace.title')}
@@ -211,18 +273,14 @@ export default function Research({ replay = null, localization = null, onRetryLo
             </>
           )}
 
-          {!replay && state.study && (
-            <StudyProgress study={state.study} onCancel={lifecycle.cancel} />
-          )}
-
-          {!replay && panel?.members?.length > 0 && (
-            <div className="max-h-[720px] min-h-[360px]">
-              <PersonaCluster
-                cards={panel.members}
-                answeredCount={displayReport?.report?.viewpoint_stats?.denominator || 0}
-                onFavorite={favoritePanelMember}
-              />
-            </div>
+          {(progress || (!replay && state.study)) && (
+            <StudyProgress
+              progress={progress}
+              connection={progressState.connection}
+              history={Boolean(replay)}
+              study={state.study}
+              onCancel={lifecycle.cancel}
+            />
           )}
 
           {!replay && state.phase === 'loading_run' && (
@@ -239,11 +297,78 @@ export default function Research({ replay = null, localization = null, onRetryLo
           )}
         </div>
 
-        <section className="min-h-[420px] min-w-0 overflow-hidden rounded-3xl border border-ink-200 bg-surface">
-          {displayReport ? (
+        <section className={`min-h-[420px] min-w-0 overflow-hidden bg-surface ${
+          progress
+            ? `${mobilePane === 'process' ? 'hidden lg:flex' : 'flex'} flex-col`
+            : 'rounded-3xl border border-ink-200'
+        }`}>
+          {progress ? (
+            <>
+              <div className="flex shrink-0 items-center gap-1 border-b border-ink-200 px-4 py-3 sm:px-6">
+                {OUTPUT_TABS.map((tab) => {
+                  const enabled = tab === 'progress' || progress.tabs[tab]
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      disabled={!enabled}
+                      onClick={() => chooseOutputTab(tab)}
+                      className={`rounded-full px-3.5 py-2 text-[11px] font-700 transition ${
+                        outputTab === tab
+                          ? 'bg-blue-500 text-white'
+                          : enabled
+                            ? 'text-ink-500 hover:bg-ink-100 hover:text-ink-800'
+                            : 'cursor-not-allowed text-ink-300'
+                      }`}
+                    >
+                      {studyCopy(locale, `artifacts.tabs.${tab}`)}
+                    </button>
+                  )
+                })}
+              </div>
+              <div
+                className="min-h-0 flex-1 overflow-y-auto"
+                onScroll={(event) => {
+                  if (event.currentTarget.scrollTop > 24) userNavigatedOutput.current = true
+                }}
+              >
+                {outputTab === 'progress' && (
+                  <ProgressArtifacts
+                    progress={progress}
+                    onOpenEvidence={(id) => {
+                      userNavigatedOutput.current = true
+                      setEvidenceId(id)
+                    }}
+                  />
+                )}
+                {outputTab === 'panel' && panel?.members?.length > 0 && (
+                  <div className="min-h-[420px] p-4 sm:p-6">
+                    <PersonaCluster
+                      cards={panel.members}
+                      answeredCount={displayReport?.report?.viewpoint_stats?.denominator || 0}
+                      onFavorite={favoritePanelMember}
+                    />
+                  </div>
+                )}
+                {outputTab === 'report' && displayReport && <Result data={displayReport} />}
+                {((outputTab === 'panel' && !panel?.members?.length)
+                  || (outputTab === 'report' && !displayReport)) && (
+                  <div className="flex min-h-[420px] items-center justify-center px-8 text-center text-[12px] text-ink-400">
+                    {studyCopy(locale, 'artifacts.unavailable')}
+                  </div>
+                )}
+              </div>
+              <EvidenceDrawer
+                studyRunId={progressRunId}
+                evidenceId={evidenceId}
+                locale={locale}
+                onClose={() => setEvidenceId(null)}
+              />
+            </>
+          ) : displayReport ? (
             <Result data={displayReport} />
           ) : (
-            <div className="flex h-full min-h-[420px] flex-col items-center justify-center px-8 text-center">
+            <div aria-live="polite" className="flex h-full min-h-[420px] flex-col items-center justify-center px-8 text-center">
               <div className="h-2 w-2 rounded-full bg-blue-400" />
               <p className="mt-4 text-[14px] font-700 text-ink-700">
                 {state.study?.status
