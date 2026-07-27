@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { researchApi } from './api.js'
-import { mergeProgress } from './progressState.js'
+import { mergeProgress, progressFreshness } from './progressState.js'
 
 const POLL_DELAY_MS = 1100
 
@@ -46,5 +46,15 @@ export function useStudyProgress({ runId, mode = 'live' }) {
     }
   }, [mode, runId])
 
-  return { progress, loading, connection, error }
+  const freshness = progressFreshness(progress?.updated_at, Date.now(), mode)
+  const effectiveConnection = connection === 'reconnecting'
+    ? connection
+    : (freshness === 'current' ? 'connected' : 'stale')
+  return {
+    progress,
+    loading,
+    connection: effectiveConnection,
+    freshness,
+    error,
+  }
 }

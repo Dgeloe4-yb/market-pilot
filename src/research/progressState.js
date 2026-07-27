@@ -142,3 +142,13 @@ export function metricDelta(previous, next, key) {
   if (!Number.isInteger(before) || !Number.isInteger(after)) return 0
   return after - before
 }
+
+export function progressFreshness(updatedAt, now = Date.now(), mode = 'live') {
+  if (mode === 'history') return 'current'
+  const updated = Date.parse(updatedAt)
+  if (!Number.isFinite(updated) || !Number.isFinite(now)) return 'current'
+  const age = Math.max(0, now - updated)
+  if (age > 90_000) return 'taking_longer'
+  if (age > 30_000) return 'still_processing'
+  return 'current'
+}

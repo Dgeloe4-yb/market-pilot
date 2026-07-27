@@ -75,3 +75,10 @@ export function reportReplay(detail, studies) {
     ...(studyRunId ? { study_run_id: studyRunId } : {}),
   }
 }
+
+export function progressRunId({ replay, liveRunId }) {
+  const replayRunId = replay?.study_run_id
+  return typeof replayRunId === 'string' && replayRunId.trim()
+    ? replayRunId.trim()
+    : (typeof liveRunId === 'string' && liveRunId.trim() ? liveRunId.trim() : null)
+}

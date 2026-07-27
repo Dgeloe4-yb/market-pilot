@@ -77,6 +77,8 @@ const COPY = {
         connected: ['Live', '实时'],
         reconnecting: ['Reconnecting', '正在重连'],
         stale: ['Still processing', '仍在处理中'],
+        still_processing: ['Still processing', '仍在处理中'],
+        taking_longer: ['Taking longer than usual', '耗时比平常更长'],
       },
       status: {
         waiting: ['Waiting', '等待中'],

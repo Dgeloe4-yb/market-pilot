@@ -3,6 +3,7 @@ import {
   mergeProgress,
   metricDelta,
   normalizeProgress,
+  progressFreshness,
 } from './progressState.js'
 
 const STEP_IDS = [
@@ -116,6 +117,22 @@ assert.throws(
     })),
   })),
   /recent/,
+)
+assert.equal(
+  progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-27T03:00:29Z'), 'live'),
+  'current',
+)
+assert.equal(
+  progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-27T03:00:31Z'), 'live'),
+  'still_processing',
+)
+assert.equal(
+  progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-27T03:01:31Z'), 'live'),
+  'taking_longer',
+)
+assert.equal(
+  progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-28T03:00:00Z'), 'history'),
+  'current',
 )
 
 console.log('research progress state tests passed')

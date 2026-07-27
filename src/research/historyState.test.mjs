@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
-import { historyEntry, mergeHistory, reportReplay } from './historyState.js'
+import {
+  historyEntry,
+  mergeHistory,
+  progressRunId,
+  reportReplay,
+} from './historyState.js'
 
 const activeStatuses = [
   'queued', 'collecting', 'screening', 'building_panel',
@@ -55,6 +60,14 @@ assert.deepEqual(
   ),
   { query: 'versioned', report: m3Report, report_id: 42, study_run_id: 'run-ready' },
 )
+assert.equal(
+  progressRunId({
+    replay: { study_run_id: 'run-direct' },
+    liveRunId: 'run-live',
+  }),
+  'run-direct',
+)
+assert.equal(progressRunId({ replay: null, liveRunId: 'run-live' }), 'run-live')
 const legacy = { query: 'legacy', report: { 执行摘要: 'legacy' } }
 assert.equal(reportReplay({ id: 7, report: legacy }, []), legacy)
 

@@ -70,6 +70,7 @@ function LegacyProgress({ study, presentation, onCancel, onResearchAgain }) {
 export default function StudyProgress({
   progress,
   connection = 'connected',
+  freshness = 'current',
   study,
   presentation,
   onCancel,
@@ -139,7 +140,12 @@ export default function StudyProgress({
             ? 'border-emerald-500/20 text-emerald-600'
             : 'border-amber-500/25 text-amber-600'
         }`}>
-          {studyCopy(locale, `process.connection.${connection}`)}
+          {studyCopy(
+            locale,
+            `process.connection.${
+              connection === 'stale' ? freshness : connection
+            }`,
+          )}
         </span>
       </div>
 

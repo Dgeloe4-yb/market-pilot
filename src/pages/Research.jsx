@@ -15,7 +15,7 @@ import StudyProgress from '../research/StudyProgress.jsx'
 import EvidenceDrawer from '../research/EvidenceDrawer.jsx'
 import { researchApi } from '../research/api.js'
 import { studyCopy } from '../research/copy.js'
-import { reportReplay } from '../research/historyState.js'
+import { progressRunId as resolveProgressRunId, reportReplay } from '../research/historyState.js'
 import { nextOutputTab, OUTPUT_TABS } from '../research/progressArtifactsState.js'
 import { useStudyProgress } from '../research/useStudyProgress.js'
 import { useStudyRun } from '../research/useStudyRun.js'
@@ -33,7 +33,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
   const prompt = replay?.query || location.state?.prompt || ''
   const lifecycle = useStudyRun({ prompt, replay, locale })
   const { state } = lifecycle
-  const progressRunId = replay?.study_run_id || state.runId
+  const progressRunId = resolveProgressRunId({ replay, liveRunId: state.runId })
   const progressState = useStudyProgress({
     runId: progressRunId,
     mode: replay ? 'history' : 'live',
@@ -277,6 +277,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
             <StudyProgress
               progress={progress}
               connection={progressState.connection}
+              freshness={progressState.freshness}
               history={Boolean(replay)}
               study={state.study}
               onCancel={lifecycle.cancel}
