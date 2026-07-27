@@ -16,6 +16,11 @@ from .evidence import (
     provider_cache_key,
     provider_request_hash,
 )
+from .progress import (
+    project_public_progress,
+    public_progress_json,
+    validate_public_progress,
+)
 from .state import InvalidTransition, require_transition
 
 
@@ -657,6 +662,121 @@ class StudyRepository:
         finally:
             con.close()
 
+    def get_progress_snapshot(self, run_id) -> dict | None:
+        con = self._connect()
+        try:
+            row = con.execute(
+                """
+                SELECT snapshot_json
+                FROM study_progress_snapshots
+                WHERE study_run_id=?
+                """,
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return validate_public_progress(json.loads(row["snapshot_json"]))
+        finally:
+            con.close()
+
+    def refresh_progress_snapshot(
+        self,
+        run_id,
+        now,
+        *,
+        runtime_target_size=None,
+        runtime_config_version=None,
+    ) -> dict:
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            run = con.execute(
+                "SELECT * FROM study_runs WHERE id=?",
+                (run_id,),
+            ).fetchone()
+            if run is None:
+                raise LookupError("study run not found")
+
+            frozen_target = run["run_target_size"]
+            effective_target = (
+                int(frozen_target) if frozen_target is not None else None
+            )
+            if (
+                effective_target is None
+                and runtime_target_size is not None
+                and runtime_config_version == run["config_version"]
+            ):
+                effective_target = int(runtime_target_size)
+
+            projected = project_public_progress(
+                con,
+                run_id,
+                now,
+                runtime_target_size=effective_target,
+            )
+            comparable = dict(projected)
+            comparable.pop("revision", None)
+            comparable.pop("updated_at", None)
+            comparable_json = json.dumps(
+                comparable,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+
+            existing = con.execute(
+                """
+                SELECT revision,snapshot_json,updated_at
+                FROM study_progress_snapshots
+                WHERE study_run_id=?
+                """,
+                (run_id,),
+            ).fetchone()
+            if existing is not None:
+                persisted = validate_public_progress(
+                    json.loads(existing["snapshot_json"])
+                )
+                persisted_comparable = dict(persisted)
+                persisted_comparable.pop("revision", None)
+                persisted_comparable.pop("updated_at", None)
+                persisted_json = json.dumps(
+                    persisted_comparable,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                if persisted_json == comparable_json:
+                    con.commit()
+                    return persisted
+
+            revision = 1 if existing is None else int(existing["revision"]) + 1
+            projected["revision"] = revision
+            projected["updated_at"] = now
+            snapshot_json = public_progress_json(projected)
+            con.execute(
+                """
+                INSERT INTO study_progress_snapshots(
+                  study_run_id,revision,snapshot_json,updated_at
+                ) VALUES(?,?,?,?)
+                ON CONFLICT(study_run_id) DO UPDATE SET
+                  revision=excluded.revision,
+                  snapshot_json=excluded.snapshot_json,
+                  updated_at=excluded.updated_at
+                WHERE excluded.revision > study_progress_snapshots.revision
+                """,
+                (run_id, revision, snapshot_json, now),
+            )
+            con.commit()
+            return validate_public_progress(json.loads(snapshot_json))
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
     def confirm_draft(
         self,
         user_id,
@@ -667,8 +787,18 @@ class StudyRepository:
         now,
         required_persona_ids=(),
         required_persona_limit=None,
+        run_target_size=None,
     ) -> dict:
         now = self._time(now)
+        if (
+            run_target_size is not None
+            and (
+                isinstance(run_target_size, bool)
+                or not isinstance(run_target_size, int)
+                or run_target_size < 1
+            )
+        ):
+            raise ValueError("run_target_size must be a positive integer")
         submitted_plan_json, _submitted_config_version = self._canonical_plan(
             plan, "submitted plan"
         )
@@ -705,6 +835,11 @@ class StudyRepository:
                     or existing["execution_mode"] != execution_mode
                     or existing["plan_json"] != confirmed_plan_json
                     or existing["config_version"] != frozen_config_version
+                    or (
+                        run_target_size is not None
+                        and existing["run_target_size"] is not None
+                        and existing["run_target_size"] != run_target_size
+                    )
                 ):
                     raise IdempotencyConflict(
                         "idempotency key refers to a different study submission"
@@ -723,8 +858,8 @@ class StudyRepository:
             con.execute(
                 "INSERT INTO study_runs("
                 "id,user_id,draft_id,idempotency_key,status,current_step,plan_json,"
-                "config_version,execution_mode,created_at,updated_at) "
-                "VALUES(?,?,?,?,'queued',NULL,?,?,?,?,?)",
+                "config_version,execution_mode,created_at,updated_at,run_target_size) "
+                "VALUES(?,?,?,?,'queued',NULL,?,?,?,?,?,?)",
                 (
                     run_id,
                     user_id,
@@ -735,6 +870,7 @@ class StudyRepository:
                     execution_mode,
                     now,
                     now,
+                    run_target_size,
                 ),
             )
             con.execute(

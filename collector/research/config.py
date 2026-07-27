@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -44,6 +45,7 @@ _SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] = {
         "time_limit_seconds": int,
         "minimum_new_personas_per_round": int,
         "relevance_max_tokens": int,
+        "valid_persona_limit": int,
     },
     "rednote": {"max_concurrency": int, "timeout_seconds": int, "max_retries": int, "max_pages_per_direction": int},
     "model": {
@@ -105,6 +107,14 @@ class PipelineConfig:
         return cls._from_payload(payload)
 
     @classmethod
+    def load_runtime(
+        cls, environ: Mapping[str, str] | None = None
+    ) -> PipelineConfig:
+        source = os.environ if environ is None else environ
+        path = source.get("MP_RESEARCH_CONFIG_PATH")
+        return cls.load(path if path else None)
+
+    @classmethod
     def _from_payload(cls, payload: Any) -> PipelineConfig:
         if not isinstance(payload, dict):
             raise PipelineConfigError("pipeline config must be a JSON object")
@@ -130,12 +140,23 @@ class PipelineConfig:
         sections = {name: _parse_section(name, payload[name], schema) for name, schema in _SECTION_SCHEMAS.items()}
         if sections["panel"].target_size != 200:
             raise PipelineConfigError("panel.target_size must be 200")
+        if sections["collection"].valid_persona_limit > sections["panel"].target_size:
+            raise PipelineConfigError(
+                "collection.valid_persona_limit must not exceed panel.target_size"
+            )
         return cls(
             schema_version=payload["schema_version"],
             config_version=payload["config_version"],
             calibration_status=payload["calibration_status"],
             allowed_statuses=tuple(statuses),
             **sections,
+        )
+
+    @property
+    def valid_persona_limit(self) -> int:
+        return min(
+            int(self.collection.valid_persona_limit),
+            int(self.panel.target_size),
         )
 
     def assert_mode_allowed(self, mode: Literal["fixture", "integration", "production"]) -> None:

@@ -328,7 +328,8 @@ def _existing_submission(
     execution_mode: str,
     required_persona_ids: list[str],
 ) -> dict | None:
-    if repo.get_run_by_idempotency_for_user(user_id, idempotency_key) is None:
+    existing = repo.get_run_by_idempotency_for_user(user_id, idempotency_key)
+    if existing is None:
         return None
     return repo.confirm_draft(
         user_id,
@@ -338,6 +339,8 @@ def _existing_submission(
         execution_mode,
         _now(),
         required_persona_ids,
+        None,
+        existing.get("run_target_size"),
     )
 
 
@@ -428,7 +431,7 @@ def confirm_study(
         if existing is not None:
             return _confirmation_response(existing)
 
-        config = PipelineConfig.load()
+        config = PipelineConfig.load_runtime()
         if frozen_config_version != config.config_version:
             existing = _existing_submission(
                 repo,
@@ -469,6 +472,7 @@ def confirm_study(
             _now(),
             list(body.required_persona_ids),
             int(config.panel.target_size),
+            int(config.valid_persona_limit),
         )
     except IdempotencyConflict:
         raise HTTPException(status_code=409, detail="idempotency_key_conflict") from None

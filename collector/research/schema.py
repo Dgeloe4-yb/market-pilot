@@ -685,6 +685,25 @@ _MIGRATION_004 = (
 )
 
 
+_MIGRATION_006 = (
+    """
+    ALTER TABLE study_runs ADD COLUMN run_target_size INTEGER
+      CHECK(run_target_size IS NULL OR run_target_size > 0)
+    """,
+    """
+    CREATE TABLE study_progress_snapshots(
+      study_run_id TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL CHECK(revision >= 1),
+      snapshot_json TEXT NOT NULL CHECK(
+        json_valid(snapshot_json) AND json_type(snapshot_json)='object'
+      ),
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id)
+    )
+    """,
+)
+
+
 def apply_research_migrations(con: sqlite3.Connection) -> None:
     """Apply pending research schema migrations in a short transaction."""
     con.execute("BEGIN IMMEDIATE")
@@ -708,6 +727,7 @@ def apply_research_migrations(con: sqlite3.Connection) -> None:
             (2, "research_evidence_personas", _MIGRATION_002),
             (3, "research_panel_responses_reports", _MIGRATION_003),
             (4, "research_report_localization_jobs", _MIGRATION_004),
+            (6, "research_public_progress_snapshots", _MIGRATION_006),
         )
         for version, name, statements in migrations:
             applied = con.execute(

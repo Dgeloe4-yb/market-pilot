@@ -22,7 +22,7 @@ import gate
 import gov3_run
 from api import app as app_mod
 from api import db, product, security, studies
-from research.config import ConfigNotCalibrated
+from research.config import ConfigNotCalibrated, PipelineConfig
 from research.personas import PersonaService
 from research.repository import StudyRepository
 
@@ -232,6 +232,33 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(unknown_field.status_code, 422)
         self.assertEqual(self.repo.count_runs(owner_id), 0)
 
+    def test_confirm_uses_explicit_runtime_config_loader(self):
+        user_id, client = self._user_client()
+        ready = self._ready_draft(user_id, "runtime config")
+        runtime = PipelineConfig.load()
+
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ) as load_runtime, patch.object(
+            studies.PipelineConfig,
+            "load",
+            side_effect=AssertionError("confirm must not bypass runtime config"),
+        ):
+            response = self._confirm(
+                client,
+                ready["id"],
+                "client-submit-runtime-config-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        load_runtime.assert_called_once_with()
+        frozen = self.repo.get_run_for_user(user_id, response.json()["id"])
+        self.assertEqual(
+            frozen["run_target_size"],
+            int(runtime.valid_persona_limit),
+        )
+
     def test_confirm_is_idempotent_only_for_the_same_draft_plan_and_mode(self):
         user_id, client = self._user_client()
         first_draft = self._ready_draft(user_id, "first draft")
@@ -402,7 +429,7 @@ class StudyApiTests(unittest.TestCase):
             config_version="realtime-pipeline-v2-uncalibrated",
             assert_mode_allowed=reject_current_mode,
         )
-        with patch.object(studies.PipelineConfig, "load", return_value=drifted):
+        with patch.object(studies.PipelineConfig, "load_runtime", return_value=drifted):
             repeated = self._confirm(client, first_draft["id"], key)
             different_draft = self._confirm(client, second_draft["id"], key)
             different_mode = self._confirm(
@@ -440,7 +467,7 @@ class StudyApiTests(unittest.TestCase):
                 raise ConfigNotCalibrated("lost gate race")
 
         with patch.object(
-            studies.PipelineConfig, "load", return_value=RacingConfig()
+            studies.PipelineConfig, "load_runtime", return_value=RacingConfig()
         ):
             response = self._confirm(client, draft["id"], key)
 

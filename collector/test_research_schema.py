@@ -40,6 +40,7 @@ EXPECTED_TABLES = [
     "study_drafts",
     "study_panel_members",
     "study_panel_snapshots",
+    "study_progress_snapshots",
     "study_runs",
     "study_source_observations",
     "study_steps",
@@ -66,6 +67,7 @@ RESEARCH_TABLES = [
     "custom_persona_drafts",
     "study_panel_snapshots",
     "study_panel_members",
+    "study_progress_snapshots",
     "persona_responses",
     "findings",
     "finding_links",
@@ -84,7 +86,7 @@ EXPECTED_COLUMNS = {
         "current_step", "plan_json", "config_version", "execution_mode",
         "lease_owner", "lease_expires_at", "heartbeat_at",
         "cancel_requested_at", "report_id", "error_code", "created_at",
-        "updated_at", "completed_at",
+        "updated_at", "completed_at", "run_target_size",
     ],
     "study_steps": [
         "id", "study_run_id", "step_name", "status", "idempotency_key",
@@ -156,6 +158,9 @@ EXPECTED_COLUMNS = {
         "id", "panel_snapshot_id", "panel_member_id", "persona_id",
         "persona_version_id", "persona_type", "source_origin",
         "selection_reason", "rank_json",
+    ],
+    "study_progress_snapshots": [
+        "study_run_id", "revision", "snapshot_json", "updated_at",
     ],
     "persona_responses": [
         "id", "study_run_id", "panel_snapshot_id", "panel_member_id",
@@ -254,6 +259,7 @@ EXPECTED_FOREIGN_KEYS = {
         ("confirmed_persona_id", "personas", "id"),
     },
     "study_panel_snapshots": {("study_run_id", "study_runs", "id")},
+    "study_progress_snapshots": {("study_run_id", "study_runs", "id")},
     "study_panel_members": {
         ("panel_snapshot_id", "study_panel_snapshots", "id"),
         ("persona_id", "personas", "id"),
@@ -467,7 +473,7 @@ def run_tests():
             check("wal", con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             check("foreign keys", con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             check("busy timeout", con.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
-            check("migration versions", migration_versions(con), [1, 2, 3, 4])
+            check("migration versions", migration_versions(con), [1, 2, 3, 4, 6])
             check("idempotent schema", table_names(con), EXPECTED_TABLES)
 
             legacy_user = con.execute(
@@ -715,7 +721,7 @@ def run_tests():
                 check(
                     "concurrent initialization records version once",
                     migration_versions(concurrent_con),
-                    [1, 2, 3, 4],
+                    [1, 2, 3, 4, 6],
                 )
                 check(
                     "concurrent initialization schema complete",

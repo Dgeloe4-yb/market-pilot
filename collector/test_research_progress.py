@@ -1,5 +1,8 @@
+import gc
 import json
+import os
 import sqlite3
+import tempfile
 import unittest
 
 from research.progress import (
@@ -8,6 +11,8 @@ from research.progress import (
     public_progress_json,
     validate_public_progress,
 )
+from research.repository import IdempotencyConflict, StudyRepository
+from research.schema import apply_research_migrations
 
 
 RUN_ID = "run-progress-case"
@@ -336,6 +341,187 @@ class PublicProgressContractTests(unittest.TestCase):
         snapshot["recent_items"][0]["source_account_id"] = "private"
         with self.assertRaises(ValueError):
             validate_public_progress(snapshot)
+
+
+class ProgressPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        descriptor, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(descriptor)
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute(
+                """
+                CREATE TABLE app_users(
+                  id INTEGER PRIMARY KEY,
+                  email TEXT UNIQUE NOT NULL,
+                  password_hash TEXT NOT NULL,
+                  is_verified INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+                )
+                """
+            )
+            con.execute(
+                "INSERT INTO app_users VALUES(1,'progress@example.invalid','x',1,?)",
+                (NOW,),
+            )
+            con.commit()
+            apply_research_migrations(con)
+        finally:
+            con.close()
+        self.repo = StudyRepository(self.path)
+        self.plan = {
+            "research_question": "脱敏研究问题",
+            "config_version": "progress-test-v1",
+        }
+        draft = self.repo.create_draft(1, "脱敏研究问题", NOW)
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute(
+                """
+                UPDATE study_drafts
+                SET status='plan_ready',plan_json=?,updated_at=?
+                WHERE id=?
+                """,
+                (
+                    json.dumps(
+                        self.plan,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    NOW,
+                    draft["id"],
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.draft_id = draft["id"]
+        self.run = self.repo.confirm_draft(
+            1,
+            self.draft_id,
+            self.plan,
+            "progress-confirm-key",
+            "integration",
+            NOW,
+            (),
+            200,
+            10,
+        )
+
+    def tearDown(self):
+        gc.collect()
+        for suffix in ("", "-wal", "-shm"):
+            candidate = self.path + suffix
+            if os.path.exists(candidate):
+                os.remove(candidate)
+
+    def test_confirmation_freezes_run_target_and_replays_idempotently(self):
+        replayed = self.repo.confirm_draft(
+            1,
+            self.draft_id,
+            self.plan,
+            "progress-confirm-key",
+            "integration",
+            "2026-07-27T02:22:31.792567Z",
+            (),
+            200,
+            10,
+        )
+
+        self.assertEqual(self.run["run_target_size"], 10)
+        self.assertEqual(replayed["id"], self.run["id"])
+        self.assertEqual(replayed["run_target_size"], 10)
+        self.assertFalse(replayed["_created"])
+        with self.assertRaises(IdempotencyConflict):
+            self.repo.confirm_draft(
+                1,
+                self.draft_id,
+                self.plan,
+                "progress-confirm-key",
+                "integration",
+                "2026-07-27T02:22:31.792567Z",
+                (),
+                200,
+                11,
+            )
+
+    def test_progress_revision_changes_only_when_public_facts_change(self):
+        first = self.repo.refresh_progress_snapshot(
+            self.run["id"],
+            NOW,
+            runtime_target_size=10,
+        )
+        unchanged = self.repo.refresh_progress_snapshot(
+            self.run["id"],
+            "2026-07-27T02:22:31.792567Z",
+            runtime_target_size=10,
+        )
+
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute(
+                """
+                INSERT INTO study_candidates(
+                  id,study_run_id,source_platform,source_account_id,
+                  account_snapshot_id,filter_status,filter_reason_code,
+                  audit_json,ephemeral_body_json,accepted_persona_id,expires_at
+                ) VALUES(?,?,?,?,NULL,'ambiguous',?,'{}',NULL,NULL,?)
+                """,
+                (
+                    "candidate-progress-1",
+                    self.run["id"],
+                    "rednote",
+                    "private-account-1",
+                    "insufficient_self_evidence",
+                    "2026-07-28T02:21:31.792567Z",
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        second = self.repo.refresh_progress_snapshot(
+            self.run["id"],
+            "2026-07-27T02:23:31.792567Z",
+            runtime_target_size=10,
+        )
+
+        self.assertEqual(first["revision"], 1)
+        self.assertEqual(unchanged["revision"], 1)
+        self.assertEqual(unchanged["updated_at"], first["updated_at"])
+        self.assertEqual(second["revision"], 2)
+        self.assertEqual(
+            self.repo.get_progress_snapshot(self.run["id"]),
+            second,
+        )
+
+    def test_old_run_uses_runtime_target_only_for_exact_config_version(self):
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute(
+                "UPDATE study_runs SET run_target_size=NULL WHERE id=?",
+                (self.run["id"],),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        without_matching_version = self.repo.refresh_progress_snapshot(
+            self.run["id"],
+            NOW,
+            runtime_target_size=10,
+        )
+        with_matching_version = self.repo.refresh_progress_snapshot(
+            self.run["id"],
+            "2026-07-27T02:22:31.792567Z",
+            runtime_target_size=10,
+            runtime_config_version=self.plan["config_version"],
+        )
+
+        self.assertEqual(without_matching_version["sample"]["run_target"], 200)
+        self.assertEqual(with_matching_version["sample"]["run_target"], 10)
+        self.assertEqual(with_matching_version["revision"], 2)
 
 
 if __name__ == "__main__":

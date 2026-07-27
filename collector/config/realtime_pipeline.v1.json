@@ -6,7 +6,7 @@
   "panel": {"target_size": 200},
   "worker": {"lease_seconds": 60, "heartbeat_seconds": 15, "poll_seconds": 2},
   "query_planner": {"max_directions": 8, "max_expansion_rounds": 3, "low_yield_rounds": 2, "max_tokens": 1800},
-  "collection": {"time_limit_seconds": 1800, "minimum_new_personas_per_round": 1, "relevance_max_tokens": 160},
+  "collection": {"time_limit_seconds": 1800, "minimum_new_personas_per_round": 1, "relevance_max_tokens": 160, "valid_persona_limit": 200},
   "rednote": {"max_concurrency": 4, "timeout_seconds": 30, "max_retries": 3, "max_pages_per_direction": 5},
   "model": {"max_concurrency": 8, "timeout_seconds": 120, "max_retries": 2, "response_max_tokens": 700, "response_temperature": 0.2, "report_max_tokens": 4000, "report_temperature": 0.2},
   "budget": {"soft_provider_calls": 480, "hard_provider_calls": 600, "soft_model_calls": 220, "hard_model_calls": 260, "hard_input_tokens": 3000000, "hard_output_tokens": 1500000},
