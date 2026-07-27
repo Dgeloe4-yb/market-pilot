@@ -27,13 +27,43 @@ for (const status of statuses) {
   assert.ok(studyCopy('zh-CN', `status.${status}`).trim(), `missing Chinese ${status}`)
 }
 
+const processSteps = [
+  'understand_query',
+  'plan_research',
+  'discover_content',
+  'organize_evidence',
+  'verify_respondents',
+  'build_panel',
+  'collect_viewpoints',
+  'generate_report',
+]
+for (const step of processSteps) {
+  assert.ok(studyCopy('en', `process.steps.${step}.title`).trim())
+  assert.ok(studyCopy('zh-CN', `process.steps.${step}.title`).trim())
+  assert.ok(studyCopy('en', `process.steps.${step}.summary`).trim())
+  assert.ok(studyCopy('zh-CN', `process.steps.${step}.summary`).trim())
+}
+for (const status of ['waiting', 'running', 'completed', 'limited', 'failed', 'cancelled']) {
+  assert.ok(studyCopy('en', `process.status.${status}`).trim())
+  assert.ok(studyCopy('zh-CN', `process.status.${status}`).trim())
+}
+assert.equal(
+  studyCopy('zh-CN', 'process.reasons.report_ready_sample_below_target'),
+  '报告已完成，但有效样本仍低于本次运行目标。',
+)
+
 const publicCopy = statuses.flatMap((status) => [
   studyCopy('en', `status.${status}`),
   studyCopy('zh-CN', `status.${status}`),
-]).join(' ')
+]).concat(processSteps.flatMap((step) => [
+  studyCopy('en', `process.steps.${step}.title`),
+  studyCopy('zh-CN', `process.steps.${step}.title`),
+  studyCopy('en', `process.steps.${step}.summary`),
+  studyCopy('zh-CN', `process.steps.${step}.summary`),
+])).join(' ')
 assert.doesNotMatch(
   publicCopy,
-  /provider|search term|candidate|threshold|cost|供应商|搜索词|候选数|阈值|成本/i,
+  /tikhub|deepseek|api|prompt|fetch_account|relevance_filter|供应商|接口|提示词/i,
 )
 
 assert.equal(

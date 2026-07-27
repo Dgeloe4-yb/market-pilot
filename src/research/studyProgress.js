@@ -3,6 +3,17 @@ const CANCELLABLE = new Set([
 ])
 const TERMINAL = new Set(['report_ready', 'cancelled', 'failed'])
 
+export const PROCESS_STEP_IDS = Object.freeze([
+  'understand_query',
+  'plan_research',
+  'discover_content',
+  'organize_evidence',
+  'verify_respondents',
+  'build_panel',
+  'collect_viewpoints',
+  'generate_report',
+])
+
 export const STUDY_SESSION_KEY = 'marketpilot.activeStudyRun'
 
 export function createSingleFlight() {
@@ -25,6 +36,19 @@ export function canCancel(study) {
 
 export function canPause() {
   return false
+}
+
+export function stepTone(status) {
+  if (status === 'completed') return 'complete'
+  if (status === 'running') return 'active'
+  if (status === 'limited') return 'warning'
+  if (status === 'failed' || status === 'cancelled') return 'critical'
+  return 'muted'
+}
+
+export function shouldAutoOpenStep(previousId, nextId, manuallyOpened) {
+  if (!nextId || previousId === nextId || manuallyOpened?.has(nextId)) return null
+  return nextId
 }
 
 export function shouldPollStudy(study) {

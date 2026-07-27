@@ -4,12 +4,37 @@ import {
   canPause,
   createSingleFlight,
   initialStudyRunId,
+  PROCESS_STEP_IDS,
   restoreStudyRunId,
+  shouldAutoOpenStep,
   shouldCreateStudy,
   shouldPollStudy,
+  stepTone,
   studyUrl,
   visibleStages,
 } from './studyProgress.js'
+
+assert.deepEqual(PROCESS_STEP_IDS, [
+  'understand_query',
+  'plan_research',
+  'discover_content',
+  'organize_evidence',
+  'verify_respondents',
+  'build_panel',
+  'collect_viewpoints',
+  'generate_report',
+])
+assert.equal(stepTone('limited'), 'warning')
+assert.equal(stepTone('completed'), 'complete')
+assert.equal(stepTone('waiting'), 'muted')
+assert.equal(
+  shouldAutoOpenStep('discover_content', 'organize_evidence', new Set()),
+  'organize_evidence',
+)
+assert.equal(
+  shouldAutoOpenStep('discover_content', 'organize_evidence', new Set(['organize_evidence'])),
+  null,
+)
 
 assert.deepEqual(visibleStages({ status: 'collecting' }), ['collecting'])
 assert.deepEqual(visibleStages({ status: 'report_ready' }), ['report_ready'])
