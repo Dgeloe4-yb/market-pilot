@@ -235,7 +235,7 @@ Copy the literal `relevance_filter` messages and JSON schema. Trace deterministi
 Read:
 
 ```text
-collector/research/response_prompt.py
+collector/answer.py:95
 collector/research/responses.py:167
 collector/research/reporting.py:1123
 collector/api/report_localization.py:511
