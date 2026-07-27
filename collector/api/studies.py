@@ -512,6 +512,30 @@ def study_detail(study_run_id: str, user=Depends(current_user)):
     return project_study_run(run)
 
 
+@router.get("/{study_run_id}/progress")
+def study_progress(study_run_id: str, user=Depends(current_user)):
+    repo = _repository()
+    run = repo.get_run_for_user(user["id"], study_run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="study_not_found")
+    snapshot = repo.get_progress_snapshot(study_run_id)
+    if snapshot is not None:
+        return snapshot
+
+    config = PipelineConfig.load_runtime()
+    runtime_target = (
+        int(config.valid_persona_limit)
+        if config.config_version == run["config_version"]
+        else None
+    )
+    return repo.refresh_progress_snapshot(
+        study_run_id,
+        _now(),
+        runtime_target_size=runtime_target,
+        runtime_config_version=config.config_version,
+    )
+
+
 @router.post("/{study_run_id}/cancel", status_code=202)
 def cancel_study(study_run_id: str, user=Depends(current_user)):
     repo = _repository()
