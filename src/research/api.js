@@ -68,6 +68,7 @@ export const researchApi = {
     },
   ),
   study: (id) => request(`/api/studies/${segment(id)}`),
+  progress: (id) => request(`/api/studies/${segment(id)}/progress`),
   cancel: (id) => post(`/api/studies/${segment(id)}/cancel`, {}),
   listStudies: () => request('/api/studies'),
   panel: (id) => request(`/api/studies/${segment(id)}/panel`),

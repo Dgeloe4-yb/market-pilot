@@ -111,6 +111,7 @@ await researchApi.preflight('A focused research question', 'zh-CN')
 await researchApi.decideSource('draft 1', 'accept_rednote')
 await researchApi.confirm('draft 1', 'stable-idempotency-key', ['persona_1', 'persona_2'])
 await researchApi.study('run 1')
+await researchApi.progress('run 1')
 await researchApi.cancel('run 1')
 await researchApi.listStudies()
 await researchApi.panel('run 1')
@@ -138,6 +139,7 @@ assert.deepEqual(requests.map(({ path }) => path), [
   '/api/studies/preflight/draft%201/source-decision',
   '/api/studies/draft%201/confirm',
   '/api/studies/run%201',
+  '/api/studies/run%201/progress',
   '/api/studies/run%201/cancel',
   '/api/studies',
   '/api/studies/run%201/panel',
@@ -163,10 +165,10 @@ assert.deepEqual(JSON.parse(requests[2].options.body), {
   execution_mode: 'production',
   required_persona_ids: ['persona_1', 'persona_2'],
 })
-assert.deepEqual(JSON.parse(requests[13].options.body), { draft_id: 'draft / 1' })
-assert.equal(requests[14].options.method, 'PATCH')
-assert.equal(requests[15].options.method, 'DELETE')
-assert.equal(requests[17].options.method, 'DELETE')
+assert.deepEqual(JSON.parse(requests[14].options.body), { draft_id: 'draft / 1' })
+assert.equal(requests[15].options.method, 'PATCH')
+assert.equal(requests[16].options.method, 'DELETE')
+assert.equal(requests[18].options.method, 'DELETE')
 
 globalThis.fetch = async () => ({
   ok: false,
