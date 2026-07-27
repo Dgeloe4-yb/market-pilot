@@ -326,11 +326,11 @@ Run the available Feishu whiteboard parser against each file. If `whiteboard-cli
 
 - [ ] **Step 1: Write the skeleton**
 
-Include the approved title, one red warning callout, Run identity, executive summary, and all 22 numbered chapter headings.
+Include the approved title, one red warning callout, Run identity, and executive summary. Do not pre-create the 22 chapter headings because each chapter payload carries its own heading and is appended in timeline order.
 
 - [ ] **Step 2: Write chapters 1–6**
 
-Cover Run identity, lifecycle, Query, zero-cost Preflight, frozen Query Plan, and Worker state progression. Include the exact Query Planner Prompt.
+Each chapter file must start with its approved numbered `<h1>` heading. Cover Run identity, lifecycle, Query, zero-cost Preflight, frozen Query Plan, and Worker state progression. Include the exact Query Planner Prompt.
 
 - [ ] **Step 3: Write chapters 7–10**
 
