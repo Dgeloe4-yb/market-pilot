@@ -50,7 +50,7 @@ class ProviderError(Exception):
             return cls("cancelled", False, "cancelled")
         if httpx is not None and isinstance(error, httpx.TimeoutException):
             return cls("timeout", True, "timeout")
-        if httpx is not None and isinstance(error, httpx.ConnectError):
+        if httpx is not None and isinstance(error, httpx.TransportError):
             return cls("provider_unavailable", True, "provider_unavailable")
         if isinstance(error, TimeoutError):
             return cls("timeout", True, "timeout")

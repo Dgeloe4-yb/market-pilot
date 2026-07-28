@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from .collector_service import CollectionCheckpoint, RealtimeCollector
 from .evidence import EvidenceService
+from .errors import ProviderError
 from .model_client import ModelClient
 from .panel import (
     NoValidPersona,
@@ -475,7 +476,29 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
             clock=deps.clock,
             feedback_planner=planner,
         )
-        final_checkpoint = collector.collect(collection_context)
+        try:
+            final_checkpoint = collector.collect(collection_context)
+        except ProviderError:
+            durable_step = deps.repository.get_step(
+                ctx.run["id"], "collecting"
+            )
+            durable_envelope = (
+                durable_step.get("checkpoint")
+                if isinstance(durable_step, dict)
+                else None
+            )
+            _durable_plan, durable_checkpoint = _restore_envelope(
+                durable_envelope,
+                ctx.plan,
+                ctx.config.query_planner.max_directions,
+                ctx.config.query_planner.max_persona_dimensions,
+            )
+            if durable_checkpoint.stop_reason != "technical_failure":
+                raise
+            raise StepFailure(
+                "collection_technical_failure",
+                durable_envelope,
+            ) from None
         if not isinstance(final_checkpoint, CollectionCheckpoint):
             raise TypeError("collector must return CollectionCheckpoint")
         if final_checkpoint.stop_reason is None:

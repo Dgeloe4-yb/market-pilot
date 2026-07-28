@@ -379,6 +379,7 @@ class ProviderClientTests(unittest.TestCase):
         retryable = (
             (httpx.ReadTimeout("slow"), "timeout"),
             (httpx.ConnectError("offline"), "provider_unavailable"),
+            (httpx.RemoteProtocolError("truncated response"), "provider_unavailable"),
         )
         for index, (failure, _code) in enumerate(retryable):
             with self.subTest(retry=type(failure).__name__):
@@ -390,8 +391,8 @@ class ProviderClientTests(unittest.TestCase):
             (httpx.Response(401), "authentication_failed"),
             (httpx.Response(403), "authentication_failed"),
             (httpx.Response(402), "payment_or_quota_exhausted"),
-            (httpx.Response(400), "unknown"),
-            (httpx.Response(422), "unknown"),
+            (httpx.Response(400), "invalid_response"),
+            (httpx.Response(422), "invalid_response"),
             (httpx.Response(200, content=b"not-json"), "invalid_response"),
         )
         for index, (failure, code) in enumerate(non_retryable):
@@ -403,6 +404,16 @@ class ProviderClientTests(unittest.TestCase):
                 self.assertFalse(caught.exception.retryable)
                 self.assertEqual(len(handler.requests), 1)
                 self.assertNotIn("fixture-tikhub-key", str(caught.exception))
+                self.assertEqual(rows(
+                    self.db_path,
+                    "SELECT u.final_status,u.error_code FROM usage_ledger u "
+                    "JOIN provider_calls pc ON pc.id=u.provider_call_id "
+                    "WHERE pc.idempotency_key=?",
+                    (f"no-retry:{index}",),
+                ), [{
+                    "final_status": "technical_failure",
+                    "error_code": code,
+                }])
 
         request = httpx.Request("GET", "https://provider.invalid/test")
         response = httpx.Response(403, request=request)

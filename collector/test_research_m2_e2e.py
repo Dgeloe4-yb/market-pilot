@@ -164,6 +164,20 @@ class CheckpointThenRetryCollector:
         raise ProviderError("timeout", True, "timeout")
 
 
+class CheckpointThenTechnicalFailureCollector:
+    def collect(self, ctx):
+        checkpoint = replace(
+            initial_checkpoint(stop_reason="technical_failure"),
+            model_calls_made=1,
+        )
+        ctx.repo.save_step_checkpoint(
+            ctx.run["id"], "collecting", checkpoint.to_dict(), NOW
+        )
+        raise ProviderError(
+            "provider_unavailable", True, "provider_unavailable"
+        )
+
+
 def create_database(path):
     con = sqlite3.connect(path)
     try:
@@ -563,6 +577,29 @@ class HandlerContractTests(unittest.TestCase):
             raised.exception.checkpoint["query_plan"]["research_question"],
             QUESTION,
         )
+        self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
+
+    def test_collecting_rethrown_provider_error_uses_durable_failure_checkpoint(self):
+        planner = CountingPlanner()
+        collector = CheckpointThenTechnicalFailureCollector()
+        handlers = build_handlers(self.dependencies(planner, collector))
+
+        with self.assertRaises(StepFailure) as raised:
+            handlers["collecting"](
+                context(self.repo, self.run, self.config)
+            )
+
+        durable = self.repo.get_step(self.run["id"], "collecting")["checkpoint"]
+        self.assertEqual(
+            raised.exception.public_code,
+            "collection_technical_failure",
+        )
+        self.assertEqual(raised.exception.checkpoint, durable)
+        self.assertEqual(
+            durable["collection_checkpoint"]["stop_reason"],
+            "technical_failure",
+        )
+        self.assertEqual(durable["collection_checkpoint"]["model_calls_made"], 1)
         self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
 
     def test_collecting_validates_initial_planner_output_before_checkpointing(self):

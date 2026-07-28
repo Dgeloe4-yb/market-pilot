@@ -134,12 +134,15 @@ class REDnoteClient(_ProviderClientBase):
         endpoint_operation: str | None = None,
     ):
         def send() -> httpx.Response:
-            return self.http_client.get(
+            response = self.http_client.get(
                 TIKHUB_BASE_URL + _ENDPOINTS[endpoint_operation or operation],
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 params=params,
                 timeout=self.timeout_seconds,
             )
+            if response.status_code in (400, 422):
+                raise _invalid_response()
+            return response
 
         def parse(raw_response, fetched_at, _provider_call_id):
             return normalizer(raw_response, fetched_at)
