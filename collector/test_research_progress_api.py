@@ -359,7 +359,7 @@ class ResearchProgressApiTests(unittest.TestCase):
         self.assertEqual(payload["operational_state"], "action_required")
         self.assertEqual(
             payload["action_required_code"],
-            "provider_authorization_required",
+            "service_recovery_required",
         )
         self.assertIsNone(payload["next_retry_at"])
         serialized = json.dumps(payload).lower()

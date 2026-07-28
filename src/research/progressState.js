@@ -104,9 +104,7 @@ export function normalizeProgress(value) {
   }
   if (![
     null,
-    'provider_authorization_required',
-    'provider_payment_required',
-    'hard_budget_required',
+    'service_recovery_required',
   ].includes(progress.action_required_code)) {
     throw new TypeError('action required code is invalid')
   }

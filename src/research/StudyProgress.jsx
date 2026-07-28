@@ -2,9 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useLocale } from '../i18n/LocaleContext.jsx'
 import { studyCopy } from './copy.js'
 import AnimatedMetric from './AnimatedMetric.jsx'
-import { researchApi } from './api.js'
 import {
-  canResumeProgress,
   canCancel,
   resumePresentation,
   shouldAutoOpenStep,
@@ -73,7 +71,6 @@ export default function StudyProgress({
 }) {
   const { locale } = useLocale()
   const manuallyOpened = useRef(new Set())
-  const resumeFlight = useRef(null)
   const previousStepId = useRef(progress?.current_step_id || null)
   const previousProgress = useRef(null)
   const initialOpen = progress?.current_step_id
@@ -116,16 +113,6 @@ export default function StudyProgress({
     ? ''
     : updated.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
   const resume = resumePresentation(progress)
-  const handleResume = () => {
-    if (!resumeFlight.current) {
-      resumeFlight.current = researchApi
-        .resume(progress.study_run_id)
-        .finally(() => {
-          resumeFlight.current = null
-        })
-    }
-    return resumeFlight.current
-  }
 
   return (
     <section aria-live="polite" className="min-h-full bg-surface px-4 py-5 sm:px-6">
@@ -160,15 +147,6 @@ export default function StudyProgress({
           <p className="text-[11.5px] leading-5 text-amber-700">
             {studyCopy(locale, resume.messageKey)}
           </p>
-          {resume.canResume && canResumeProgress(progress) && (
-            <button
-              type="button"
-              onClick={() => { void handleResume().catch(() => undefined) }}
-              className="mt-3 rounded-xl border border-amber-500/30 px-3 py-2 text-[11px] font-700 text-amber-700"
-            >
-              {studyCopy(locale, 'action.resume')}
-            </button>
-          )}
         </div>
       )}
 

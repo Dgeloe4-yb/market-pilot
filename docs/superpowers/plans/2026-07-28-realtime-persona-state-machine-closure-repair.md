@@ -453,7 +453,7 @@ def commit_action_required_recovery(
 - Produce `InternalStudyRecovery.resume(run_id: str, now) -> dict | None`.
 - Public progress projects all infrastructure action-required reasons to `service_recovery_required`; `canResume` is always false.
 
-- [ ] **Step 1: 写 checkpoint 纯转换失败测试**
+- [x] **Step 1: 写 checkpoint 纯转换失败测试**
 
 在新文件 `collector/test_internal_study_recovery.py` 添加：
 
@@ -479,7 +479,7 @@ def test_prepare_resume_rejects_zero_or_multiple_blocked_work_units(self):
 
 在 repository 测试中证明 CAS、重复恢复和旧 ledger 不变；在 Study API 测试中把旧 owner resume 的 202 期望改为 405，证明普通用户 route 已移除。
 
-- [ ] **Step 2: 写前端失败测试**
+- [x] **Step 2: 写前端失败测试**
 
 将 `studyProgress.test.mjs` 的 action-required 期望改为：
 
@@ -496,7 +496,7 @@ assert.equal(canResumeProgress({ operational_state: 'action_required' }), false)
 
 删除 `resumeApi.test.mjs` 对公开 resume 请求的成功断言，改为断言 `researchApi.resume` 不存在。
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 ```powershell
 Set-Location 'D:\market pilot\realtime-pipeline.local\collector'
@@ -510,7 +510,7 @@ node src/research/studyProgress.test.mjs
 
 Expected: 当前恢复只清 Run/Step 字段，不改 retry cycle；公开 route/API/button 仍存在。
 
-- [ ] **Step 4: 实现内部恢复纯函数与 CAS**
+- [x] **Step 4: 实现内部恢复纯函数与 CAS**
 
 `prepare_action_required_resume()` 必须深复制 envelope，严格要求 outer v3，并先通过 `CollectionCheckpoint.from_dict()` 完整验证和重序列化 checkpoint v4，再只选择：
 
@@ -529,7 +529,7 @@ blocked[0]["last_safe_failure_class"] = None
 
 Repository commit 使用 `BEGIN IMMEDIATE`，并以 run status、step status、action code 和原始 `checkpoint_json` 做 compare-and-swap；先写新 checkpoint，再清 action 字段。第二次调用必须返回 `None`。
 
-- [ ] **Step 5: 实现内部命令并移除普通用户恢复入口**
+- [x] **Step 5: 实现内部命令并移除普通用户恢复入口**
 
 `collector/resume_study.py` 只接受 `--run-id`，调用 `InternalStudyRecovery`，输出不含 checkpoint/Provider 的 JSON：
 
@@ -539,7 +539,7 @@ Repository commit 使用 `BEGIN IMMEDIATE`，并以 run status、step status、a
 
 删除 FastAPI `POST /api/studies/{id}/resume` route、`researchApi.resume`、按钮 handler 和 `canResumeProgress=true`。公共 action-required code 统一投影为 `service_recovery_required`，保留取消能力；在 `src/i18n/copy.js` 增加中英文 `process.serviceRecovery` 文案。
 
-- [ ] **Step 6: 跑聚焦测试**
+- [x] **Step 6: 跑聚焦测试**
 
 ```powershell
 Set-Location 'D:\market pilot\realtime-pipeline.local\collector'
@@ -555,7 +555,7 @@ node src/research/resumeApi.test.mjs
 
 Expected: all exit 0；公共 UI 无 resume，内部恢复产生新 cycle。
 
-- [ ] **Step 7: 逐 hunk 暂存并提交**
+- [x] **Step 7: 逐 hunk 暂存并提交**
 
 ```powershell
 git add -- collector/research/recovery.py collector/resume_study.py collector/test_internal_study_recovery.py collector/research/repository.py collector/research/progress.py collector/api/studies.py collector/test_research_repository.py collector/test_research_progress.py collector/test_study_api.py src/research/studyProgress.js src/research/StudyProgress.jsx src/research/progressState.js src/research/resumeApi.test.mjs src/research/studyProgress.test.mjs src/research/progressState.test.mjs src/i18n/copy.js

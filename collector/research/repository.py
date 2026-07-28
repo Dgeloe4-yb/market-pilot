@@ -2774,14 +2774,63 @@ class StudyRepository:
         finally:
             con.close()
 
-    def resume_action_required(self, user_id, run_id, now) -> dict | None:
+    def action_required_recovery_snapshot(self, run_id) -> dict | None:
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("run_id must be non-empty")
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT r.id,r.status,r.current_step,r.action_required_code,"
+                "s.checkpoint_json FROM study_runs AS r "
+                "JOIN study_steps AS s ON s.study_run_id=r.id "
+                "AND s.step_name=r.current_step "
+                "WHERE r.id=? AND r.status='collecting' "
+                "AND r.current_step='collecting' "
+                "AND r.action_required_code IS NOT NULL "
+                "AND s.status='retry_wait' AND s.available_at IS NULL",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            checkpoint_json = row["checkpoint_json"]
+            try:
+                checkpoint = json.loads(checkpoint_json)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "action-required checkpoint is not valid JSON"
+                ) from exc
+            if not isinstance(checkpoint, dict):
+                raise ValueError("action-required checkpoint must be an object")
+            return {
+                "run_id": row["id"],
+                "status": row["status"],
+                "current_step": row["current_step"],
+                "action_required_code": row["action_required_code"],
+                "checkpoint": checkpoint,
+                "checkpoint_json": checkpoint_json,
+            }
+        finally:
+            con.close()
+
+    def commit_action_required_recovery(
+        self,
+        run_id,
+        expected_checkpoint_json,
+        resumed_checkpoint,
+        now,
+    ) -> dict | None:
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("run_id must be non-empty")
+        if not isinstance(expected_checkpoint_json, str):
+            raise TypeError("expected_checkpoint_json must be a string")
         now = self._time(now)
+        resumed_checkpoint_json = self._checkpoint_json(resumed_checkpoint)
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
             run = con.execute(
-                "SELECT * FROM study_runs WHERE id=? AND user_id=?",
-                (run_id, user_id),
+                "SELECT * FROM study_runs WHERE id=?",
+                (run_id,),
             ).fetchone()
             if (
                 run is None
@@ -2800,19 +2849,31 @@ class StudyRepository:
             if step is None:
                 con.commit()
                 return None
+            if step["checkpoint_json"] != expected_checkpoint_json:
+                con.commit()
+                return None
+            action_required_code = run["action_required_code"]
             step_cursor = con.execute(
-                "UPDATE study_steps SET available_at=?,error_code=NULL,"
-                "updated_at=? WHERE study_run_id=? AND step_name=? "
-                "AND status='retry_wait' AND available_at IS NULL",
-                (now, now, run_id, run["current_step"]),
+                "UPDATE study_steps SET checkpoint_json=?,available_at=?,"
+                "error_code=NULL,updated_at=? WHERE study_run_id=? "
+                "AND step_name=? AND status='retry_wait' "
+                "AND available_at IS NULL AND checkpoint_json=?",
+                (
+                    resumed_checkpoint_json,
+                    now,
+                    now,
+                    run_id,
+                    run["current_step"],
+                    expected_checkpoint_json,
+                ),
             )
             run_cursor = con.execute(
                 "UPDATE study_runs SET action_required_code=NULL,"
                 "action_required_at=NULL,error_code=NULL,updated_at=? "
-                "WHERE id=? AND user_id=? AND status='collecting' "
+                "WHERE id=? AND status='collecting' "
                 "AND current_step='collecting' "
-                "AND action_required_code IS NOT NULL",
-                (now, run_id, user_id),
+                "AND action_required_code=?",
+                (now, run_id, action_required_code),
             )
             if step_cursor.rowcount != 1 or run_cursor.rowcount != 1:
                 con.rollback()

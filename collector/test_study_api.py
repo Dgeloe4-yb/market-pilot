@@ -649,7 +649,7 @@ class StudyApiTests(unittest.TestCase):
             409,
         )
 
-    def test_resume_is_owner_scoped_and_only_requeues_action_required_collection(self):
+    def test_resume_route_is_not_available_to_ordinary_users(self):
         user_id, client = self._user_client()
         _other_id, other = self._user_client()
         runtime = SimpleNamespace(
@@ -689,6 +689,10 @@ class StudyApiTests(unittest.TestCase):
                     now,
                 ),
             )
+            con.execute(
+                "DELETE FROM study_progress_snapshots WHERE study_run_id=?",
+                (run_id,),
+            )
             con.commit()
         finally:
             con.close()
@@ -697,19 +701,14 @@ class StudyApiTests(unittest.TestCase):
             other.post(f"/api/studies/{run_id}/resume").status_code,
             404,
         )
-        resumed = client.post(f"/api/studies/{run_id}/resume")
-        self.assertEqual(resumed.status_code, 202)
-        self.assertEqual(resumed.json()["id"], run_id)
-        progress = client.get(f"/api/studies/{run_id}/progress").json()
-        self.assertEqual(progress["operational_state"], "retry_wait")
-        self.assertIsNotNone(progress["next_retry_at"])
-        self.assertIsNone(progress["action_required_code"])
         self.assertEqual(
             client.post(f"/api/studies/{run_id}/resume").status_code,
-            409,
+            404,
         )
+        progress = client.get(f"/api/studies/{run_id}/progress").json()
+        self.assertEqual(progress["operational_state"], "action_required")
 
-    def test_resume_rejects_normal_and_terminal_runs(self):
+    def test_resume_route_is_absent_for_normal_and_terminal_runs(self):
         user_id, client = self._user_client()
         runtime = SimpleNamespace(
             config_version=PLAN["config_version"],
@@ -737,14 +736,14 @@ class StudyApiTests(unittest.TestCase):
             client.post(
                 f"/api/studies/{normal.json()['id']}/resume"
             ).status_code,
-            409,
+            404,
         )
         self._set_run_state(terminal.json()["id"], "failed", "unknown")
         self.assertEqual(
             client.post(
                 f"/api/studies/{terminal.json()['id']}/resume"
             ).status_code,
-            409,
+            404,
         )
 
     def test_legacy_run_creates_only_a_planning_draft_and_job_reads_persisted_run(self):

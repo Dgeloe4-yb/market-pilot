@@ -32,16 +32,16 @@ assert.equal(stepTone('completed'), 'complete')
 assert.equal(stepTone('waiting'), 'muted')
 assert.equal(canCancelProgress({ operational_state: 'retry_wait' }), true)
 assert.equal(canCancelProgress({ operational_state: 'action_required' }), true)
-assert.equal(canResumeProgress({ operational_state: 'action_required' }), true)
+assert.equal(canResumeProgress({ operational_state: 'action_required' }), false)
 assert.equal(canResumeProgress({ operational_state: 'retry_wait' }), false)
 assert.deepEqual(
   resumePresentation({
     operational_state: 'action_required',
-    action_required_code: 'provider_payment_required',
+    action_required_code: 'service_recovery_required',
   }),
   {
-    messageKey: 'process.reasons.provider_payment_required',
-    canResume: true,
+    messageKey: 'process.serviceRecovery',
+    canResume: false,
   },
 )
 assert.deepEqual(

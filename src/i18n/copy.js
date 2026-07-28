@@ -80,6 +80,7 @@ const COPY = {
       refined: ['data refined', '数据已校准'],
       updated: ['Updated {time}', '更新于 {time}'],
       retryWait: ['A temporary source issue was detected. Collection will retry automatically.', '检测到临时来源异常，采集会自动重试。'],
+      serviceRecovery: ['The research service is recovering collection internally. You can leave this page and return later.', '研究服务正在内部恢复采集。你可以离开此页面，稍后再回来查看。'],
       connection: {
         connected: ['Live', '实时'],
         reconnecting: ['Reconnecting', '正在重连'],
@@ -218,7 +219,6 @@ const COPY = {
       cancel: ['Cancel study', '取消研究'],
       viewReport: ['Open report', '打开报告'],
       retry: ['Try again', '重试'],
-      resume: ['Resume collection', '恢复采集'],
       researchAgain: ['Research again', '重新研究'],
     },
     error: {

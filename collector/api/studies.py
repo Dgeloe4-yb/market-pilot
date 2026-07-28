@@ -614,18 +614,6 @@ def study_progress(study_run_id: str, user=Depends(current_user)):
     )
 
 
-@router.post("/{study_run_id}/resume", status_code=202)
-def resume_study(study_run_id: str, user=Depends(current_user)):
-    repo = _repository()
-    run = repo.get_run_for_user(user["id"], study_run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="study_not_found")
-    resumed = repo.resume_action_required(user["id"], study_run_id, _now())
-    if resumed is None:
-        raise HTTPException(status_code=409, detail="study_not_action_required")
-    return project_study_run(resumed)
-
-
 @router.post("/{study_run_id}/cancel", status_code=202)
 def cancel_study(study_run_id: str, user=Depends(current_user)):
     repo = _repository()

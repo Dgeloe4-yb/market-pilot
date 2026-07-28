@@ -1960,7 +1960,11 @@ def run_tests():
         action_repo.claim_next("action-owner", NOW, 10)
         has_action_contract = all(
             hasattr(action_repo, name)
-            for name in ("mark_step_action_required", "resume_action_required")
+            for name in (
+                "mark_step_action_required",
+                "action_required_recovery_snapshot",
+                "commit_action_required_recovery",
+            )
         )
         check(
             "repository exposes action-required contract",
@@ -2024,32 +2028,52 @@ def run_tests():
                 ),
                 None,
             )
-            check(
-                "foreign owner cannot resume action required",
-                action_repo.resume_action_required(
-                    2,
-                    action_run["id"],
-                    later(NOW, 3),
-                ),
-                None,
+            recovery_snapshot = (
+                action_repo.action_required_recovery_snapshot(
+                    action_run["id"]
+                )
             )
-            resumed_action = action_repo.resume_action_required(
-                1,
+            check(
+                "internal recovery snapshots the exact checkpoint",
+                recovery_snapshot["checkpoint"],
+                {"cursor": "safe"},
+            )
+            resumed_action = action_repo.commit_action_required_recovery(
                 action_run["id"],
+                recovery_snapshot["checkpoint_json"],
+                {"cursor": "new-cycle"},
                 later(NOW, 3),
             )
             check(
-                "owner resume clears safe action code",
+                "internal recovery clears safe action code",
                 resumed_action["action_required_code"],
                 None,
             )
             check(
-                "owner resume makes step due",
+                "internal recovery writes the new checkpoint",
+                action_repo.get_step(
+                    action_run["id"],
+                    "collecting",
+                )["checkpoint"],
+                {"cursor": "new-cycle"},
+            )
+            check(
+                "internal recovery makes step immediately claimable",
                 action_repo.get_step(
                     action_run["id"],
                     "collecting",
                 )["available_at"],
                 later(NOW, 3).replace("Z", ".000000Z"),
+            )
+            check(
+                "internal recovery is compare-and-swap idempotent",
+                action_repo.commit_action_required_recovery(
+                    action_run["id"],
+                    recovery_snapshot["checkpoint_json"],
+                    {"cursor": "stale-overwrite"},
+                    later(NOW, 4),
+                ),
+                None,
             )
             resumed_claim = StudyRepository(action_path).claim_next(
                 "resumed-worker",
@@ -2057,7 +2081,7 @@ def run_tests():
                 10,
             )
             check(
-                "owner-resumed action is claimable",
+                "internally recovered action is claimable",
                 resumed_claim["id"],
                 action_run["id"],
             )

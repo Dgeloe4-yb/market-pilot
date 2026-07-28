@@ -612,7 +612,7 @@ def project_public_progress(
             else None
         ),
         "action_required_code": (
-            run.get("action_required_code")
+            "service_recovery_required"
             if operational_state == "action_required"
             else None
         ),
@@ -721,9 +721,7 @@ def validate_public_progress(snapshot: Any) -> dict[str, Any]:
     action_code = value.get("action_required_code")
     if action_code not in {
         None,
-        "provider_authorization_required",
-        "provider_payment_required",
-        "hard_budget_required",
+        "service_recovery_required",
     }:
         raise ValueError("invalid action_required_code")
     if value["operational_state"] == "retry_wait":

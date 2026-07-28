@@ -297,6 +297,49 @@ def _build_case_connection() -> sqlite3.Connection:
 
 
 class PublicProgressContractTests(unittest.TestCase):
+    def test_infrastructure_action_required_codes_are_projected_as_service_recovery(self):
+        for internal_code in (
+            "provider_authorization_required",
+            "provider_payment_required",
+            "hard_budget_required",
+        ):
+            with self.subTest(internal_code=internal_code):
+                con = _build_case_connection()
+                con.execute(
+                    "ALTER TABLE study_runs ADD COLUMN action_required_code TEXT"
+                )
+                con.execute(
+                    "ALTER TABLE study_steps ADD COLUMN available_at TEXT"
+                )
+                con.execute(
+                    "UPDATE study_runs SET status='collecting',"
+                    "current_step='collecting',action_required_code=? "
+                    "WHERE id=?",
+                    (internal_code, RUN_ID),
+                )
+                con.execute(
+                    "UPDATE study_steps SET status='retry_wait',"
+                    "available_at=NULL WHERE study_run_id=? "
+                    "AND step_name='collecting'",
+                    (RUN_ID,),
+                )
+                snapshot = project_public_progress(
+                    con,
+                    RUN_ID,
+                    NOW,
+                    runtime_target_size=10,
+                )
+
+                self.assertEqual(
+                    snapshot["operational_state"], "action_required"
+                )
+                self.assertEqual(
+                    snapshot["action_required_code"],
+                    "service_recovery_required",
+                )
+                self.assertIsNone(snapshot["next_retry_at"])
+                con.close()
+
     def test_public_progress_projects_eight_business_steps(self):
         con = _build_case_connection()
         snapshot = project_public_progress(

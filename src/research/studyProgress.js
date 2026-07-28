@@ -49,8 +49,8 @@ export function stepTone(status) {
 export function resumePresentation(progress) {
   if (progress?.operational_state === 'action_required') {
     return {
-      messageKey: `process.reasons.${progress.action_required_code}`,
-      canResume: true,
+      messageKey: 'process.serviceRecovery',
+      canResume: false,
     }
   }
   if (progress?.operational_state === 'retry_wait') {
@@ -69,7 +69,7 @@ export function canCancelProgress(progress) {
 }
 
 export function canResumeProgress(progress) {
-  return progress?.operational_state === 'action_required'
+  return false
 }
 
 export function shouldAutoOpenStep(previousId, nextId, manuallyOpened) {

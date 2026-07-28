@@ -127,7 +127,7 @@ assert.doesNotThrow(() => normalizeProgress(retryWait))
 
 const actionRequired = progressFixture()
 actionRequired.operational_state = 'action_required'
-actionRequired.action_required_code = 'provider_payment_required'
+actionRequired.action_required_code = 'service_recovery_required'
 assert.doesNotThrow(() => normalizeProgress(actionRequired))
 
 const inconsistentAction = progressFixture()
