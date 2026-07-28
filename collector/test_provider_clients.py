@@ -28,6 +28,13 @@ from research.evidence import (
     provider_request_hash,
 )
 from research.model_client import ModelClient, ModelRequest, ModelResult, _response_error
+from research.query_planner import (
+    PlannerOutputInvalid,
+    QueryPlan,
+    QueryPlanner,
+    RequestedSource,
+    SearchDirection,
+)
 from research.rednote_client import REDnoteClient, _ENDPOINTS
 from research.repository import (
     LeaseOwnershipError,
@@ -1605,6 +1612,101 @@ class ProviderClientTests(unittest.TestCase):
             bad.generate_json(invalid_request)
         self.assertEqual(caught.exception.code, "invalid_response")
         self.assertEqual(len(bad_handler.requests), 1)
+
+    def test_planner_contract_failures_reach_three_cycle_repair_with_usage(self):
+        responses = [
+            {
+                "choices": [{"message": {"content": "truncated"}}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+            },
+            {
+                "choices": [{"message": {"content": '{"directions":[]}'}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+            },
+            {
+                "choices": [{"message": {"content": (
+                    '{"directions":"bad","no_new_direction":false}'
+                )}}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+            },
+        ]
+        model, handler = self.model(responses)
+        planner = QueryPlanner(
+            model,
+            study_run_id=self.run["id"],
+            max_directions=5,
+            max_persona_dimensions=8,
+            max_tokens=128,
+        )
+        plan = QueryPlan(
+            research_question="fixture research question",
+            requested_sources=(RequestedSource("rednote", True),),
+            target_constraints=(),
+            search_directions=(
+                SearchDirection(
+                    "d01",
+                    "\u732b\u54aa \u80a0\u80c3",
+                    "existing direction",
+                    "existing signal",
+                    1,
+                ),
+            ),
+        )
+
+        with self.assertRaises(PlannerOutputInvalid) as caught:
+            planner.expand(
+                plan,
+                "zh-CN",
+                {"remaining_target": 200},
+                expansion_round=1,
+                slot_count=1,
+            )
+
+        self.assertEqual(
+            caught.exception.validation_codes,
+            (
+                "response_not_object",
+                "missing_required_field",
+                "invalid_field_type",
+            ),
+        )
+        self.assertEqual(len(handler.requests), 3)
+        ledger = rows(
+            self.db_path,
+            "SELECT pc.idempotency_key,u.final_status,u.input_tokens,"
+            "u.output_tokens FROM provider_calls pc JOIN usage_ledger u "
+            "ON u.provider_call_id=pc.id WHERE pc.operation='query_plan_expand' "
+            "ORDER BY pc.idempotency_key",
+        )
+        self.assertEqual(
+            ledger,
+            [
+                {
+                    "idempotency_key": (
+                        f"query-planner:{self.run['id']}:expand:1:cycle:0:v3"
+                    ),
+                    "final_status": "succeeded",
+                    "input_tokens": 2,
+                    "output_tokens": 1,
+                },
+                {
+                    "idempotency_key": (
+                        f"query-planner:{self.run['id']}:expand:1:cycle:1:v3"
+                    ),
+                    "final_status": "succeeded",
+                    "input_tokens": 3,
+                    "output_tokens": 1,
+                },
+                {
+                    "idempotency_key": (
+                        f"query-planner:{self.run['id']}:expand:1:cycle:2:v3"
+                    ),
+                    "final_status": "succeeded",
+                    "input_tokens": 4,
+                    "output_tokens": 2,
+                },
+            ],
+        )
 
     def test_model_request_accepts_only_the_documented_local_schema_subset(self):
         valid = ModelRequest(

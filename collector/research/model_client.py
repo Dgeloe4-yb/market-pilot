@@ -212,6 +212,7 @@ class ModelRequest:
     max_tokens: int
     temperature: float
     json_schema: Mapping[str, Any] | None = None
+    defer_json_validation: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "call_key", _required_text(self.call_key, "call_key"))
@@ -240,6 +241,8 @@ class ModelRequest:
             frozen_schema = _freeze_json(self.json_schema)
             json.dumps(_thaw_json(frozen_schema), allow_nan=False)
             object.__setattr__(self, "json_schema", frozen_schema)
+        if type(self.defer_json_validation) is not bool:
+            raise TypeError("defer_json_validation must be a boolean")
 
 
 @dataclass(frozen=True)
@@ -744,16 +747,29 @@ class ModelClient(_ProviderClientBase):
                     or output_tokens < 0
                 ):
                     raise ValueError("invalid model response fields")
-                data = json.loads(content, parse_constant=_reject_json_constant)
-                if request.json_schema is not None:
-                    _validate_schema_instance(data, request.json_schema)
-                elif not isinstance(data, dict):
-                    raise ValueError("model JSON result must be an object")
-                return ModelResult(data, input_tokens, output_tokens, provider_call_id)
             except Exception:
                 raise ProviderError(
                     "invalid_response", False, "invalid_response"
                 ) from None
+            try:
+                data = json.loads(content, parse_constant=_reject_json_constant)
+            except (TypeError, ValueError):
+                if not request.defer_json_validation:
+                    raise ProviderError(
+                        "invalid_response", False, "invalid_response"
+                    ) from None
+                data = None
+            if not request.defer_json_validation:
+                try:
+                    if request.json_schema is not None:
+                        _validate_schema_instance(data, request.json_schema)
+                    elif not isinstance(data, dict):
+                        raise ValueError("model JSON result must be an object")
+                except (TypeError, ValueError):
+                    raise ProviderError(
+                        "invalid_response", False, "invalid_response"
+                    ) from None
+            return ModelResult(data, input_tokens, output_tokens, provider_call_id)
 
         return self._execute(
             operation=request.operation,

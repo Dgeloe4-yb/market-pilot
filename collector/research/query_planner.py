@@ -1152,6 +1152,7 @@ class QueryPlanner:
                 max_tokens=self.max_tokens,
                 temperature=0,
                 json_schema=_EXPANSION_SCHEMA,
+                defer_json_validation=True,
             )
             result = self.model_client.generate_json(request)
             validation_code = _expansion_validation_code(
