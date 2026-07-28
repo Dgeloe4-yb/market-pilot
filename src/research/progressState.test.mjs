@@ -133,6 +133,20 @@ assert.throws(
   })),
   /recent/,
 )
+const unicodeExcerpt = `${'🙂'.repeat(4)}${'a'.repeat(156)}`
+assert.equal(Array.from(unicodeExcerpt).length, 160)
+assert.doesNotThrow(
+  () => normalizeProgress(progressFixture({
+    recentItems: [{
+      stable_label: '#A01',
+      source_platform: 'rednote',
+      source_type: 'post',
+      excerpt: unicodeExcerpt,
+      evidence_id: 'evidence-unicode-boundary',
+      fetched_at: '2026-07-28T07:48:58+00:00',
+    }],
+  })),
+)
 assert.equal(
   progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-27T03:00:29Z'), 'live'),
   'current',

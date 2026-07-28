@@ -148,7 +148,7 @@ export function normalizeProgress(value) {
       || !['post', 'comment', 'reply'].includes(item.source_type)
       || typeof item.excerpt !== 'string'
       || !item.excerpt
-      || item.excerpt.length > 160
+      || Array.from(item.excerpt).length > 160
       || typeof item.evidence_id !== 'string'
       || !item.evidence_id
       || typeof item.fetched_at !== 'string'
