@@ -566,6 +566,49 @@ class PublicProgressContractTests(unittest.TestCase):
             snapshot["steps"][5]["metrics"]["panel_actual"], 0
         )
 
+    def test_panel_boundary_failures_are_projected_without_advancing_viewpoints(self):
+        expected_reasons = {
+            "required_persona_unavailable": "no_verified_respondents",
+            "panel_configuration_mismatch": "research_step_failed",
+        }
+        for error_code, expected_reason in expected_reasons.items():
+            with self.subTest(error_code=error_code):
+                con = _build_case_connection()
+                con.execute(
+                    """
+                    UPDATE study_runs
+                    SET status='failed',current_step='failed',report_id=NULL,
+                        error_code=?
+                    WHERE id=?
+                    """,
+                    (error_code, RUN_ID),
+                )
+                con.execute(
+                    """
+                    UPDATE study_steps
+                    SET status='failed',error_code=?,
+                        updated_at='2026-07-27T02:22:31.792567Z'
+                    WHERE study_run_id=? AND step_name='building_panel'
+                    """,
+                    (error_code, RUN_ID),
+                )
+                con.commit()
+
+                snapshot = project_public_progress(
+                    con,
+                    RUN_ID,
+                    "2026-07-27T02:22:31.792567Z",
+                    runtime_target_size=10,
+                )
+
+                self.assertEqual(snapshot["current_step_id"], "build_panel")
+                self.assertEqual(snapshot["steps"][5]["status"], "failed")
+                self.assertEqual(
+                    snapshot["steps"][5]["reason_code"],
+                    expected_reason,
+                )
+                self.assertEqual(snapshot["steps"][6]["status"], "waiting")
+
 
 class ProgressPersistenceTests(unittest.TestCase):
     def setUp(self):

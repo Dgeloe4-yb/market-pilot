@@ -625,6 +625,57 @@ def run_tests():
             domain_checkpoint,
         )
 
+        panel_boundary_path = allocate_database(temp_root)
+        db_paths.append(panel_boundary_path)
+        panel_boundary_repo = StudyRepository(panel_boundary_path)
+        panel_boundary_run = create_run(
+            panel_boundary_repo,
+            "panel-boundary-failure",
+        )
+        panel_boundary_checkpoint = {
+            "schema_version": 1,
+            "source_step": "screening",
+        }
+
+        def panel_boundary_failure(_context):
+            raise StepFailure(
+                "required_persona_unavailable",
+                panel_boundary_checkpoint,
+            )
+
+        panel_boundary_worker = ResearchWorker(
+            panel_boundary_repo,
+            config(),
+            {"collecting": panel_boundary_failure},
+            "panel-boundary-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "panel boundary failure fails the run",
+            panel_boundary_worker.run_once(),
+            "failed",
+        )
+        check(
+            "panel boundary failure keeps its stable code",
+            fetch_one(
+                panel_boundary_path,
+                "SELECT status,error_code FROM study_runs WHERE id=?",
+                (panel_boundary_run["id"],),
+            ),
+            {
+                "status": "failed",
+                "error_code": "required_persona_unavailable",
+            },
+        )
+        check(
+            "panel boundary failure keeps its exact checkpoint",
+            panel_boundary_repo.get_step(
+                panel_boundary_run["id"],
+                "collecting",
+            )["checkpoint"],
+            panel_boundary_checkpoint,
+        )
+
         collection_failure_path = allocate_database(temp_root)
         db_paths.append(collection_failure_path)
         collection_failure_repo = StudyRepository(collection_failure_path)

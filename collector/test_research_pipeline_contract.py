@@ -191,6 +191,26 @@ def run_tests():
         accepted_collection_failure,
         collection_failure_checkpoint,
     )
+    panel_boundary_checkpoint = {
+        "schema_version": 1,
+        "source_step": "screening",
+    }
+    for boundary_code in (
+        "panel_configuration_mismatch",
+        "required_persona_unavailable",
+    ):
+        try:
+            accepted_boundary = StepFailure(
+                boundary_code,
+                panel_boundary_checkpoint,
+            ).checkpoint
+        except (TypeError, ValueError):
+            accepted_boundary = None
+        check(
+            f"{boundary_code} accepts the exact screening boundary",
+            accepted_boundary,
+            panel_boundary_checkpoint,
+        )
     invalid_step_failures = (
         ("", original_checkpoint),
         ("unknown", original_checkpoint),
@@ -241,6 +261,14 @@ def run_tests():
                     "stop_reason": "sources_exhausted",
                 },
             },
+        ),
+        (
+            "panel_configuration_mismatch",
+            {**panel_boundary_checkpoint, "extra": True},
+        ),
+        (
+            "required_persona_unavailable",
+            {**panel_boundary_checkpoint, "source_step": "collecting"},
         ),
     )
     rejected = 0

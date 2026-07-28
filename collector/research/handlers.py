@@ -11,7 +11,12 @@ from typing import Any, Callable
 from .collector_service import CollectionCheckpoint, RealtimeCollector
 from .evidence import EvidenceService
 from .model_client import ModelClient
-from .panel import NoValidPersona, PanelBuilder
+from .panel import (
+    NoValidPersona,
+    PanelBuilder,
+    PanelConfigurationMismatch,
+    RequiredPersonaUnavailable,
+)
 from .personas import PersonaService, load_identity_projection_context
 from .pipeline import StepContext, StepFailure, StepHandler, StepResult
 from .projection import project_report
@@ -310,6 +315,13 @@ def _panel_checkpoint(snapshot) -> dict[str, Any]:
     }
 
 
+def _panel_failure_checkpoint() -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "source_step": "screening",
+    }
+
+
 def _response_checkpoint(summary) -> dict[str, Any]:
     return {
         "schema_version": 1,
@@ -566,6 +578,16 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         except NoValidPersona as failure:
             raise StepFailure(
                 "no_valid_persona", _panel_checkpoint(failure.snapshot)
+            ) from None
+        except RequiredPersonaUnavailable:
+            raise StepFailure(
+                "required_persona_unavailable",
+                _panel_failure_checkpoint(),
+            ) from None
+        except PanelConfigurationMismatch:
+            raise StepFailure(
+                "panel_configuration_mismatch",
+                _panel_failure_checkpoint(),
             ) from None
         return StepResult(_panel_checkpoint(snapshot), "answering")
 

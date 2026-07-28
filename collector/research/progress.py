@@ -96,6 +96,7 @@ _PUBLIC_STOP_REASONS = {
 _PUBLIC_ERROR_REASONS = {
     "provider_unavailable": "some_sources_unavailable",
     "no_valid_persona": "no_verified_respondents",
+    "required_persona_unavailable": "no_verified_respondents",
     "no_successful_response": "no_completed_viewpoints",
 }
 

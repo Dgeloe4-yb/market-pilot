@@ -41,6 +41,14 @@ class StepFailure(Exception):
             "actual_size",
             "config_version",
         },
+        "panel_configuration_mismatch": {
+            "schema_version",
+            "source_step",
+        },
+        "required_persona_unavailable": {
+            "schema_version",
+            "source_step",
+        },
         "no_successful_response": {
             "schema_version",
             "panel_snapshot_id",
@@ -94,6 +102,17 @@ class StepFailure(Exception):
                 or collection.get("stop_reason") != "technical_failure"
             ):
                 raise ValueError("collection failure checkpoint is invalid")
+            return
+        if public_code in {
+            "panel_configuration_mismatch",
+            "required_persona_unavailable",
+        }:
+            if (
+                type(checkpoint["schema_version"]) is not int
+                or checkpoint["schema_version"] != 1
+                or checkpoint["source_step"] != "screening"
+            ):
+                raise ValueError("panel boundary checkpoint is invalid")
             return
         if checkpoint["schema_version"] != 1 or type(checkpoint["schema_version"]) is not int:
             raise ValueError("checkpoint schema_version must be 1")

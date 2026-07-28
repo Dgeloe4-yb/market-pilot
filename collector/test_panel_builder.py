@@ -16,6 +16,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import MappingProxyType
+from unittest.mock import patch
 
 from research.collector_service import CollectionCheckpoint
 from research.config import ConfigSection, PipelineConfig
@@ -148,6 +149,14 @@ class PanelBuilderTests(unittest.TestCase):
                 row = con.execute(
                     "SELECT source_account_id FROM personas WHERE id=?", (persona_id,)
                 ).fetchone()
+                evidence_refs = [
+                    evidence[0]
+                    for evidence in con.execute(
+                        "SELECT link.evidence_id FROM persona_version_evidence link "
+                        "WHERE link.persona_version_id=? ORDER BY link.evidence_id",
+                        (f"ver_{persona_id}",),
+                    )
+                ]
                 con.execute(
                     "INSERT INTO study_candidates(id,study_run_id,source_platform,"
                     "source_account_id,filter_status,audit_json,accepted_persona_id,expires_at) "
@@ -163,6 +172,7 @@ class PanelBuilderTests(unittest.TestCase):
                                     f"ver_{persona_id}"
                                 ),
                                 "verified_constraints": [],
+                                "allowed_evidence_refs": evidence_refs,
                             },
                             sort_keys=True,
                         ),
@@ -435,6 +445,19 @@ class PanelBuilderTests(unittest.TestCase):
                     "VALUES(?,?,?)",
                     (version_id, evidence_id, evidence_role),
                 )
+                con.execute(
+                    "INSERT INTO study_source_observations("
+                    "id,study_run_id,source_snapshot_id,direction_id,fetched_at,"
+                    "provider_call_id) VALUES(?,?,?,?,?,?)",
+                    (
+                        f"obs_{persona_id}_{index}",
+                        run_id,
+                        snapshot_id,
+                        "direction-1",
+                        NOW,
+                        call_id,
+                    ),
+                )
             if original_execution_mode == "fixture":
                 con.execute(
                     "UPDATE study_runs SET execution_mode='fixture' WHERE id=?",
@@ -444,6 +467,68 @@ class PanelBuilderTests(unittest.TestCase):
         finally:
             con.close()
         return persona_id
+
+    def _insert_study_profile(
+        self,
+        run_id,
+        persona_id,
+        *,
+        sequence=1,
+        persona_version_id=None,
+        source_account_id=None,
+        evidence_depth="thin",
+        cohort_eligibility="unknown",
+        dimension_values=None,
+        allowed_evidence_refs=None,
+    ):
+        persona_version_id = persona_version_id or f"ver_{persona_id}"
+        source_account_id = source_account_id or f"acct_{persona_id}"
+        con = self._connect()
+        try:
+            if allowed_evidence_refs is None:
+                allowed_evidence_refs = [
+                    row[0]
+                    for row in con.execute(
+                        "SELECT evidence_id FROM persona_version_evidence "
+                        "WHERE persona_version_id=? ORDER BY evidence_id",
+                        (persona_version_id,),
+                    )
+                ]
+            if dimension_values is None:
+                dimension_values = [
+                    {
+                        "dimension_key": "usage_context",
+                        "value": "direct expression",
+                        "status": "evidenced",
+                        "confidence": "medium",
+                        "evidence_refs": list(allowed_evidence_refs),
+                    }
+                ]
+            con.execute(
+                "INSERT INTO study_persona_profiles("
+                "id,study_run_id,source_account_id,persona_id,"
+                "persona_version_id,discovered_sequence,evidence_depth,"
+                "cohort_eligibility,dimension_values_json,"
+                "allowed_evidence_refs_json,created_at,updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    f"profile_{run_id}_{persona_id}",
+                    run_id,
+                    source_account_id,
+                    persona_id,
+                    persona_version_id,
+                    sequence,
+                    evidence_depth,
+                    cohort_eligibility,
+                    json.dumps(dimension_values, ensure_ascii=False),
+                    json.dumps(allowed_evidence_refs, ensure_ascii=False),
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
 
     def _favorite(self, persona_id, *, owner_user_id=1):
         con = self._connect()
@@ -713,7 +798,7 @@ class PanelBuilderTests(unittest.TestCase):
                     "persona_version_id,discovered_sequence,evidence_depth,"
                     "cohort_eligibility,dimension_values_json,"
                     "allowed_evidence_refs_json,created_at,updated_at"
-                    ") VALUES(?,?,?,?,?,?,'thin','evidenced','[]','[]',?,?)",
+                    ") VALUES(?,?,?,?,?,?,'thin','evidenced',?,?,?,?)",
                     (
                         f"profile_{run_id}_{persona_id}",
                         run_id,
@@ -721,6 +806,20 @@ class PanelBuilderTests(unittest.TestCase):
                         persona_id,
                         f"ver_{persona_id}",
                         sequence,
+                        json.dumps(
+                            [
+                                {
+                                    "dimension_key": "usage_context",
+                                    "value": "direct expression",
+                                    "status": "evidenced",
+                                    "confidence": "medium",
+                                    "evidence_refs": [
+                                        f"ev_{persona_id}_1"
+                                    ],
+                                }
+                            ]
+                        ),
+                        json.dumps([f"ev_{persona_id}_1"]),
                         NOW,
                         NOW,
                     ),
@@ -906,6 +1005,233 @@ class PanelBuilderTests(unittest.TestCase):
         self.assertEqual(panel.actual_size, 10)
         self.assertEqual(len(panel.members), 10)
 
+    def test_accepted_candidate_without_study_profile_is_not_frozen(self):
+        plan = self._plan(question="run scoped profile")
+        run_id = self._create_run(plan=plan)
+        persona_id = self._seed_persona(
+            "per_missing_profile",
+            evidence_texts=("direct expression",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_v2_screening(run_id, plan, (persona_id,))
+
+        with self.assertRaises(NoValidPersona) as caught:
+            self.builder.build(run_id, plan, (persona_id,))
+
+        self.assertEqual(caught.exception.snapshot.actual_size, 0)
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT actual_size FROM study_panel_snapshots WHERE study_run_id=?",
+                (run_id,),
+            ).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(row[0], 0)
+
+    def test_profile_version_mismatch_is_not_frozen(self):
+        plan = self._plan(question="version closure")
+        run_id = self._create_run(plan=plan)
+        persona_id = self._seed_persona(
+            "per_profile_version",
+            evidence_texts=("accepted version expression",),
+            run_id=run_id,
+        )
+        other_id = self._seed_persona(
+            "per_other_version",
+            evidence_texts=("other expression",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._insert_study_profile(
+            run_id,
+            persona_id,
+            persona_version_id=f"ver_{other_id}",
+            source_account_id=f"acct_{persona_id}",
+        )
+
+        with self.assertRaises(NoValidPersona):
+            self.builder.build(run_id, plan, (persona_id,))
+
+    def test_profile_evidence_must_be_persona_and_run_closed(self):
+        cases = ("wrong_version", "wrong_account", "not_observed")
+        for case in cases:
+            with self.subTest(case=case):
+                plan = self._plan(question=f"evidence closure {case}")
+                run_id = self._create_run(plan=plan)
+                persona_id = self._seed_persona(
+                    f"per_{case}",
+                    evidence_texts=("candidate expression",),
+                    run_id=run_id,
+                )
+                evidence_id = f"ev_{persona_id}_1"
+                if case == "wrong_version":
+                    other_id = self._seed_persona(
+                        f"per_{case}_other",
+                        evidence_texts=("other expression",),
+                        run_id=run_id,
+                    )
+                    evidence_id = f"ev_{other_id}_1"
+                self._accept_discovered(run_id, persona_id)
+                self._complete_v2_screening(run_id, plan, (persona_id,))
+                self._insert_study_profile(
+                    run_id,
+                    persona_id,
+                    source_account_id=(
+                        "acct_wrong"
+                        if case == "wrong_account"
+                        else f"acct_{persona_id}"
+                    ),
+                    allowed_evidence_refs=[evidence_id],
+                )
+                con = self._connect()
+                try:
+                    if case == "not_observed":
+                        con.execute(
+                            "DELETE FROM study_source_observations "
+                            "WHERE study_run_id=? AND source_snapshot_id=?",
+                            (run_id, f"snap_{persona_id}_1"),
+                        )
+                    con.commit()
+                finally:
+                    con.close()
+
+                with self.assertRaises(NoValidPersona):
+                    self.builder.build(run_id, plan, (persona_id,))
+
+    def test_malformed_profile_evidence_refs_are_not_frozen(self):
+        for case in ("empty", "duplicate", "blank", "dimension_not_array"):
+            with self.subTest(case=case):
+                plan = self._plan(question=f"profile shape {case}")
+                run_id = self._create_run(plan=plan)
+                persona_id = self._seed_persona(
+                    f"per_shape_{case}",
+                    evidence_texts=("shape expression",),
+                    run_id=run_id,
+                )
+                evidence_id = f"ev_{persona_id}_1"
+                refs = {
+                    "empty": [],
+                    "duplicate": [evidence_id, evidence_id],
+                    "blank": [""],
+                    "dimension_not_array": [evidence_id],
+                }[case]
+                self._accept_discovered(run_id, persona_id)
+                self._complete_v2_screening(run_id, plan, (persona_id,))
+                self._insert_study_profile(
+                    run_id,
+                    persona_id,
+                    allowed_evidence_refs=refs,
+                )
+                if case == "dimension_not_array":
+                    con = self._connect()
+                    try:
+                        con.execute("PRAGMA ignore_check_constraints=ON")
+                        con.execute(
+                            "UPDATE study_persona_profiles "
+                            "SET dimension_values_json='{}' "
+                            "WHERE study_run_id=? AND persona_id=?",
+                            (run_id, persona_id),
+                        )
+                        con.commit()
+                    finally:
+                        con.close()
+
+                with self.assertRaises(NoValidPersona):
+                    self.builder.build(run_id, plan, (persona_id,))
+
+    def test_unknown_thin_profile_can_enter_without_hard_constraints(self):
+        plan = self._plan(question="thin but directly evidenced")
+        run_id = self._create_run(plan=plan)
+        persona_id = self._seed_persona(
+            "per_unknown_thin",
+            evidence_texts=("one meaningful direct expression",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._insert_study_profile(
+            run_id,
+            persona_id,
+            evidence_depth="thin",
+            cohort_eligibility="unknown",
+        )
+
+        panel = self.builder.build(run_id, plan, (persona_id,))
+
+        self.assertEqual([member.persona_id for member in panel.members], [persona_id])
+
+    def test_required_real_without_same_run_profile_is_unavailable(self):
+        required = "per_required_without_profile"
+        plan = self._plan(question="required run closure", required=(required,))
+        run_id = self._create_run(plan=plan)
+        self._seed_persona(
+            required,
+            evidence_texts=("required expression",),
+            run_id=run_id,
+        )
+        self._favorite(required)
+        self._complete_v2_screening(run_id, plan, ())
+
+        with self.assertRaises(RequiredPersonaUnavailable):
+            self.builder.build(run_id, plan, ())
+
+    def test_freeze_transaction_rolls_back_profile_drift(self):
+        plan = self._plan(question="freeze transaction revalidation")
+        run_id = self._create_run(plan=plan)
+        persona_id = self._seed_persona(
+            "per_profile_drift",
+            evidence_texts=("stable expression before freeze",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._insert_study_profile(run_id, persona_id)
+        original_connect = self.builder._connect
+        call_count = 0
+
+        def connect_with_drift():
+            nonlocal call_count
+            call_count += 1
+            if call_count == 2:
+                mutation = original_connect()
+                try:
+                    mutation.execute(
+                        "UPDATE study_persona_profiles "
+                        "SET allowed_evidence_refs_json='[]' "
+                        "WHERE study_run_id=? AND persona_id=?",
+                        (run_id, persona_id),
+                    )
+                    mutation.commit()
+                finally:
+                    mutation.close()
+            return original_connect()
+
+        with patch.object(
+            self.builder, "_connect", side_effect=connect_with_drift
+        ):
+            with self.assertRaises(PanelConfigurationMismatch):
+                self.builder.build(run_id, plan, (persona_id,))
+
+        con = self._connect()
+        try:
+            snapshot_count = con.execute(
+                "SELECT COUNT(*) FROM study_panel_snapshots WHERE study_run_id=?",
+                (run_id,),
+            ).fetchone()[0]
+            member_count = con.execute(
+                "SELECT COUNT(*) FROM study_panel_members member "
+                "JOIN study_panel_snapshots snapshot "
+                "ON snapshot.id=member.panel_snapshot_id "
+                "WHERE snapshot.study_run_id=?",
+                (run_id,),
+            ).fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual((snapshot_count, member_count), (0, 0))
+
     def test_v2_panel_uses_discovery_sequence_and_does_not_fill_from_library(self):
         required = "per_required_v2"
         discovered = ("per_v2_a", "per_v2_b", "per_v2_c")
@@ -913,45 +1239,34 @@ class PanelBuilderTests(unittest.TestCase):
         plan = self._plan(required=(required,))
         run_id = self._create_run(plan=plan)
         self._seed_persona(
-            required, origin="historical_import", quality=0.01
+            required,
+            origin="historical_import",
+            quality=0.01,
+            evidence_texts=("required direct expression",),
+            run_id=run_id,
         )
         self._favorite(required)
-        for persona_id in (*discovered, unrelated):
-            self._seed_persona(persona_id, quality=0.99)
+        for persona_id in discovered:
+            self._seed_persona(
+                persona_id,
+                quality=0.99,
+                evidence_texts=(f"{persona_id} direct expression",),
+                run_id=run_id,
+            )
+        self._seed_persona(unrelated, quality=0.99)
         self._accept_discovered(run_id, *discovered)
         self._complete_v2_screening(run_id, plan, discovered)
-        con = self._connect()
-        try:
-            for sequence, persona_id in (
-                (2, "per_v2_a"),
-                (1, "per_v2_b"),
-                (3, "per_v2_c"),
-            ):
-                account_id = con.execute(
-                    "SELECT source_account_id FROM personas WHERE id=?",
-                    (persona_id,),
-                ).fetchone()[0]
-                con.execute(
-                    "INSERT INTO study_persona_profiles("
-                    "id,study_run_id,source_account_id,persona_id,"
-                    "persona_version_id,discovered_sequence,evidence_depth,"
-                    "cohort_eligibility,dimension_values_json,"
-                    "allowed_evidence_refs_json,created_at,updated_at"
-                    ") VALUES(?,?,?,?,?,?,'thin','evidenced','[]','[]',?,?)",
-                    (
-                        f"profile_{persona_id}",
-                        run_id,
-                        account_id,
-                        persona_id,
-                        f"ver_{persona_id}",
-                        sequence,
-                        NOW,
-                        NOW,
-                    ),
-                )
-            con.commit()
-        finally:
-            con.close()
+        for sequence, persona_id in (
+            (2, "per_v2_a"),
+            (1, "per_v2_b"),
+            (3, "per_v2_c"),
+            (4, required),
+        ):
+            self._insert_study_profile(
+                run_id,
+                persona_id,
+                sequence=sequence,
+            )
 
         panel = self.builder.build(
             run_id,
@@ -1083,7 +1398,10 @@ class PanelBuilderTests(unittest.TestCase):
         stale_plan["config_version"] = "stale-plan-config"
         with self.assertRaises(PanelConfigurationMismatch) as stale_plan_error:
             self.builder.build(stale_plan_run, stale_plan, [persona_id])
-        self.assertEqual(stale_plan_error.exception.code, "panel_config_mismatch")
+        self.assertEqual(
+            stale_plan_error.exception.code,
+            "panel_configuration_mismatch",
+        )
 
         stale_runtime_run = self._create_run()
         stale_runtime = replace(self.config, config_version="stale-runtime-config")

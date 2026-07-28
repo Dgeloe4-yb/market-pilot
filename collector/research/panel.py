@@ -67,7 +67,7 @@ class PanelBuildError(RuntimeError):
 
 
 class PanelConfigurationMismatch(PanelBuildError):
-    code = "panel_config_mismatch"
+    code = "panel_configuration_mismatch"
 
 
 class RequiredPersonaLimitExceeded(PanelBuildError):
@@ -293,6 +293,15 @@ class PanelBuilder:
                 candidate_rows_by_id[persona_id]
                 for persona_id in sorted(candidate_rows_by_id)
             ]
+            has_hard_constraints = bool(constraints)
+            study_profile_rows = con.execute(
+                "SELECT * FROM study_persona_profiles WHERE study_run_id=? "
+                "ORDER BY discovered_sequence,id",
+                (run_id,),
+            ).fetchall()
+            study_profiles_by_persona = {
+                row["persona_id"]: row for row in study_profile_rows
+            }
             favorite_ids = {
                 row[0]
                 for row in con.execute(
@@ -307,6 +316,21 @@ class PanelBuilder:
                 for persona_id in required_ids
                 if persona_id not in by_id
                 or not self._is_personal(by_id[persona_id], favorite_ids, run["user_id"])
+                or (
+                    formal_realtime
+                    and by_id[persona_id]["persona_type"] == "real"
+                    and self._valid_realtime_profile(
+                        con,
+                        run_id=run_id,
+                        profile=study_profiles_by_persona.get(persona_id),
+                        accepted_version_id=by_id[persona_id]["persona_version_id"],
+                        expected_source_account_id=by_id[persona_id][
+                            "source_account_id"
+                        ],
+                        has_hard_constraints=has_hard_constraints,
+                    )
+                    is None
+                )
             ]
             if unavailable_required:
                 raise RequiredPersonaUnavailable(
@@ -322,6 +346,21 @@ class PanelBuilder:
                 profile = _json_object(row["profile_json"])
                 evidence = self._evidence_records(con, row["persona_version_id"])
                 evidence_texts = tuple(item["text"] for item in evidence)
+                if (
+                    formal_realtime
+                    and row["persona_type"] == "real"
+                    and row["persona_id"] in discovered_ids
+                    and self._valid_realtime_profile(
+                        con,
+                        run_id=run_id,
+                        profile=study_profiles_by_persona.get(row["persona_id"]),
+                        accepted_version_id=row["persona_version_id"],
+                        expected_source_account_id=row["source_account_id"],
+                        has_hard_constraints=has_hard_constraints,
+                    )
+                    is None
+                ):
+                    continue
                 if (
                     use_run_qualification
                     and row["persona_id"] in discovered_ids
@@ -367,22 +406,25 @@ class PanelBuilder:
                 raise RequiredPersonaUnavailable(
                     "one or more required personas fail the panel constraints"
                 )
-            study_profile_rows = con.execute(
-                "SELECT persona_id,discovered_sequence,cohort_eligibility "
-                "FROM study_persona_profiles WHERE study_run_id=? "
-                "ORDER BY discovered_sequence,id",
-                (run_id,),
-            ).fetchall()
-            has_hard_constraints = bool(constraints)
             v2_discovered_order = [
                 row["persona_id"]
                 for row in study_profile_rows
                 if row["persona_id"] in discovered_ids
-                and row["cohort_eligibility"] != "contradicted"
-                and (
-                    not has_hard_constraints
-                    or row["cohort_eligibility"] == "evidenced"
+                and self._valid_realtime_profile(
+                    con,
+                    run_id=run_id,
+                    profile=row,
+                    accepted_version_id=accepted_audits.get(
+                        row["persona_id"], {}
+                    ).get("accepted_persona_version_id"),
+                    expected_source_account_id=by_id.get(
+                        row["persona_id"], {}
+                    )["source_account_id"]
+                    if row["persona_id"] in by_id
+                    else None,
+                    has_hard_constraints=has_hard_constraints,
                 )
+                is not None
             ]
         finally:
             con.close()
@@ -490,12 +532,22 @@ class PanelBuilder:
                     raise NoValidPersona(existing)
                 return existing
             fresh_run = con.execute(
-                "SELECT user_id,config_version,plan_json FROM study_runs WHERE id=?",
+                "SELECT user_id,config_version,plan_json,execution_mode "
+                "FROM study_runs WHERE id=?",
                 (run_id,),
             ).fetchone()
             if fresh_run is None:
                 raise ValueError("study run does not exist")
             self._assert_frozen_plan(fresh_run, plan)
+            if fresh_run["execution_mode"] in {"production", "integration"}:
+                for candidate, _breadth_gain in selected:
+                    if candidate.persona_type == "real":
+                        self._assert_realtime_member_closure(
+                            con,
+                            run_id,
+                            candidate,
+                            has_hard_constraints=has_hard_constraints,
+                        )
             snapshot_id = f"panel_{uuid.uuid4().hex}"
             frozen_at = self.clock.now()
             con.execute(
@@ -560,6 +612,15 @@ class PanelBuilder:
                 )
                 members.append(member)
 
+            stored_member_count = con.execute(
+                "SELECT COUNT(*) FROM study_panel_members "
+                "WHERE panel_snapshot_id=?",
+                (snapshot_id,),
+            ).fetchone()[0]
+            if stored_member_count != len(selected):
+                raise PanelConfigurationMismatch(
+                    "frozen panel membership is incomplete"
+                )
             snapshot = StudyPanelSnapshot(
                 id=snapshot_id,
                 study_run_id=run_id,
@@ -581,6 +642,118 @@ class PanelBuilder:
         if empty_snapshot is not None:
             raise NoValidPersona(empty_snapshot)
         return snapshot
+
+    @staticmethod
+    def _valid_realtime_profile(
+        con: sqlite3.Connection,
+        *,
+        run_id: str,
+        profile,
+        accepted_version_id: str | None,
+        expected_source_account_id: str | None,
+        has_hard_constraints: bool,
+    ) -> dict[str, Any] | None:
+        if (
+            profile is None
+            or not isinstance(accepted_version_id, str)
+            or not accepted_version_id
+            or not isinstance(expected_source_account_id, str)
+            or not expected_source_account_id
+            or profile["persona_version_id"] != accepted_version_id
+            or profile["source_account_id"] != expected_source_account_id
+            or profile["cohort_eligibility"] == "contradicted"
+            or (
+                has_hard_constraints
+                and profile["cohort_eligibility"] != "evidenced"
+            )
+        ):
+            return None
+        try:
+            dimension_values = json.loads(profile["dimension_values_json"])
+            allowed_refs = json.loads(profile["allowed_evidence_refs_json"])
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(dimension_values, list):
+            return None
+        if (
+            not isinstance(allowed_refs, list)
+            or not allowed_refs
+            or not all(isinstance(item, str) and item for item in allowed_refs)
+            or len(allowed_refs) != len(set(allowed_refs))
+        ):
+            return None
+        placeholders = ",".join("?" for _item in allowed_refs)
+        valid_evidence = con.execute(
+            "SELECT evidence.id FROM persona_version_evidence link "
+            "JOIN evidence_items evidence ON evidence.id=link.evidence_id "
+            "WHERE link.persona_version_id=? "
+            f"AND evidence.id IN ({placeholders}) "
+            "AND evidence.attributed_source_account_id=? "
+            "AND EXISTS("
+            "SELECT 1 FROM study_source_observations observation "
+            "WHERE observation.study_run_id=? "
+            "AND (observation.source_snapshot_id=evidence.source_snapshot_id "
+            "OR observation.source_snapshot_id=evidence.context_snapshot_id)"
+            ") ORDER BY evidence.id LIMIT 1",
+            (
+                accepted_version_id,
+                *allowed_refs,
+                expected_source_account_id,
+                run_id,
+            ),
+        ).fetchone()
+        if valid_evidence is None:
+            return None
+        return {
+            "dimension_values": dimension_values,
+            "allowed_evidence_refs": tuple(allowed_refs),
+        }
+
+    def _assert_realtime_member_closure(
+        self,
+        con: sqlite3.Connection,
+        run_id: str,
+        candidate: _Candidate,
+        *,
+        has_hard_constraints: bool,
+    ) -> None:
+        if candidate.discovered:
+            accepted = con.execute(
+                "SELECT audit_json FROM study_candidates "
+                "WHERE study_run_id=? AND accepted_persona_id=? "
+                "AND filter_status='accepted' ORDER BY id LIMIT 1",
+                (run_id, candidate.persona_id),
+            ).fetchone()
+            if (
+                accepted is None
+                or _safe_json_object(accepted["audit_json"]).get(
+                    "accepted_persona_version_id"
+                )
+                != candidate.persona_version_id
+            ):
+                raise PanelConfigurationMismatch(
+                    "selected Persona is no longer accepted by this run"
+                )
+        profile = con.execute(
+            "SELECT * FROM study_persona_profiles "
+            "WHERE study_run_id=? AND persona_id=? "
+            "AND persona_version_id=? ORDER BY id LIMIT 1",
+            (run_id, candidate.persona_id, candidate.persona_version_id),
+        ).fetchone()
+        if (
+            self._valid_realtime_profile(
+                con,
+                run_id=run_id,
+                profile=profile,
+                accepted_version_id=candidate.persona_version_id,
+                expected_source_account_id=candidate.source_account_id,
+                has_hard_constraints=has_hard_constraints,
+            )
+            is None
+        ):
+            raise PanelConfigurationMismatch(
+                "selected Persona profile no longer closes over this run"
+            )
 
     def _assert_frozen_plan(self, run, plan: dict[str, Any]) -> None:
         try:
