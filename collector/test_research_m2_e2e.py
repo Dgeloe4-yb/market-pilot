@@ -26,7 +26,7 @@ from research.errors import ProviderError
 from research.handlers import HandlerDependencies, build_handlers
 from research.model_client import ModelClient
 from research.personas import PersonaService
-from research.pipeline import StepContext
+from research.pipeline import StepContext, StepFailure
 from research.query_planner import (
     PersonaDimension,
     QueryPlan,
@@ -539,6 +539,31 @@ class HandlerContractTests(unittest.TestCase):
         self.assertEqual(planner.calls, 1)
         self.assertEqual(restored.checkpoint, result.checkpoint)
         self.assertEqual(collector.seen_checkpoints[1], final.to_dict())
+
+    def test_collecting_technical_failure_does_not_advance_to_screening(self):
+        planner = CountingPlanner()
+        final = initial_checkpoint(stop_reason="technical_failure")
+        collector = RecordingCollector(final)
+        handlers = build_handlers(self.dependencies(planner, collector))
+
+        with self.assertRaises(StepFailure) as raised:
+            handlers["collecting"](
+                context(self.repo, self.run, self.config)
+            )
+
+        self.assertEqual(
+            raised.exception.public_code,
+            "collection_technical_failure",
+        )
+        self.assertEqual(
+            raised.exception.checkpoint["collection_checkpoint"],
+            final.to_dict(),
+        )
+        self.assertEqual(
+            raised.exception.checkpoint["query_plan"]["research_question"],
+            QUESTION,
+        )
+        self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
 
     def test_collecting_validates_initial_planner_output_before_checkpointing(self):
         planner = MalformedPlanner()

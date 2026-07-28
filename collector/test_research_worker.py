@@ -625,6 +625,69 @@ def run_tests():
             domain_checkpoint,
         )
 
+        collection_failure_path = allocate_database(temp_root)
+        db_paths.append(collection_failure_path)
+        collection_failure_repo = StudyRepository(collection_failure_path)
+        collection_failure_run = create_run(
+            collection_failure_repo,
+            "collection-technical-failure",
+        )
+        collection_failure_checkpoint = {
+            "schema_version": 2,
+            "query_plan": {"research_question": "fixture question"},
+            "collection_checkpoint": {
+                "schema_version": 3,
+                "stop_reason": "technical_failure",
+            },
+        }
+
+        def collection_failure(_context):
+            raise StepFailure(
+                "collection_technical_failure",
+                collection_failure_checkpoint,
+            )
+
+        collection_failure_worker = ResearchWorker(
+            collection_failure_repo,
+            config(),
+            {"collecting": collection_failure},
+            "collection-failure-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "collection technical failure fails the run",
+            collection_failure_worker.run_once(),
+            "failed",
+        )
+        check(
+            "collection technical failure keeps its stable code",
+            fetch_one(
+                collection_failure_path,
+                "SELECT status,error_code FROM study_runs WHERE id=?",
+                (collection_failure_run["id"],),
+            ),
+            {
+                "status": "failed",
+                "error_code": "collection_technical_failure",
+            },
+        )
+        check(
+            "collection technical failure keeps its exact checkpoint",
+            collection_failure_repo.get_step(
+                collection_failure_run["id"],
+                "collecting",
+            )["checkpoint"],
+            collection_failure_checkpoint,
+        )
+        check(
+            "collection technical failure never completes screening",
+            collection_failure_repo.get_step(
+                collection_failure_run["id"],
+                "screening",
+            ),
+            None,
+        )
+
         domain_cancel_path = allocate_database(temp_root)
         db_paths.append(domain_cancel_path)
         domain_cancel_repo = CancelBeforeFailedRepository(domain_cancel_path)

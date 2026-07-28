@@ -29,6 +29,11 @@ class StepFailure(Exception):
     """A safe, non-retryable domain failure with a durable checkpoint."""
 
     _CHECKPOINT_KEYS = {
+        "collection_technical_failure": {
+            "schema_version",
+            "query_plan",
+            "collection_checkpoint",
+        },
         "no_valid_persona": {
             "schema_version",
             "panel_snapshot_id",
@@ -69,6 +74,27 @@ class StepFailure(Exception):
     def _validate_checkpoint(cls, public_code: str, checkpoint: dict) -> None:
         if set(checkpoint) != cls._CHECKPOINT_KEYS[public_code]:
             raise ValueError("checkpoint fields do not match the domain failure")
+        if public_code == "collection_technical_failure":
+            if (
+                type(checkpoint["schema_version"]) is not int
+                or checkpoint["schema_version"] != 2
+            ):
+                raise ValueError(
+                    "collection failure envelope must use schema version 2"
+                )
+            if not isinstance(checkpoint["query_plan"], dict):
+                raise TypeError(
+                    "collection failure query_plan must be an object"
+                )
+            collection = checkpoint["collection_checkpoint"]
+            if (
+                not isinstance(collection, dict)
+                or type(collection.get("schema_version")) is not int
+                or collection.get("schema_version") != 3
+                or collection.get("stop_reason") != "technical_failure"
+            ):
+                raise ValueError("collection failure checkpoint is invalid")
+            return
         if checkpoint["schema_version"] != 1 or type(checkpoint["schema_version"]) is not int:
             raise ValueError("checkpoint schema_version must be 1")
         cls._require_nonempty_id(checkpoint["panel_snapshot_id"], "panel_snapshot_id")

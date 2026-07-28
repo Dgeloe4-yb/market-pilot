@@ -16,6 +16,7 @@ from research.dto import (
     ReplyDTO,
     SearchPageDTO,
 )
+from research.errors import ProviderError
 from research.filters import should_fetch_account
 from research.pipeline import StepContext
 from research.query_planner import (
@@ -55,7 +56,8 @@ def config(*, target=10, soft_provider_calls=100):
     )
 
 
-def plan(*, constraint=None):
+def plan(*, constraint=None, keywords=None):
+    keywords = tuple(keywords or ("猫咪肠胃零食",))
     return QueryPlan(
         research_question="养猫人怎样选择肠胃敏感猫零食？",
         requested_sources=(RequestedSource("rednote", True),),
@@ -70,14 +72,15 @@ def plan(*, constraint=None):
                 True,
             ),
         ),
-        search_directions=(
+        search_directions=tuple(
             SearchDirection(
-                "direction-1",
-                "猫咪肠胃零食",
+                f"direction-{index}",
+                keyword,
                 "寻找真实购买和喂养信号",
                 "作者帖子与评论者表达",
-                1,
-            ),
+                index,
+            )
+            for index, keyword in enumerate(keywords, start=1)
         ),
     )
 
@@ -239,26 +242,43 @@ class FakeRepository:
 
 class FakeREDnote:
     def __init__(
-        self, repo, summaries, details, comment_pages, accounts=None
+        self,
+        repo,
+        summaries,
+        details,
+        comment_pages,
+        accounts=None,
+        search_results=None,
     ):
         self.repo = repo
         self.summaries = tuple(summaries)
         self.details = details
         self.comment_pages = comment_pages
         self.accounts = accounts or {}
+        self.search_results = search_results or {}
+        self.default_search_page = SearchPageDTO(
+            "rednote", self.summaries, None, False, NOW
+        )
         self.calls = []
 
     def search_posts(self, keyword, cursor, call_key):
         self.calls.append(("search_posts", keyword, cursor))
-        self.repo.complete(call_key)
-        return SearchPageDTO(
-            "rednote", self.summaries, None, False, NOW
+        result = self.search_results.get(
+            (keyword, cursor), self.default_search_page
         )
+        if isinstance(result, Exception):
+            self.repo.fail()
+            raise result
+        self.repo.complete(call_key)
+        return result
 
     def fetch_post(self, post_id, call_key):
         self.calls.append(("fetch_post", post_id))
-        self.repo.complete(call_key)
         detail = self.details[post_id]
+        if isinstance(detail, Exception):
+            self.repo.fail()
+            raise detail
+        self.repo.complete(call_key)
         return detail, account(detail.author_account_id)
 
     def fetch_comments(self, post_id, cursor, call_key):
@@ -419,10 +439,16 @@ def build(
     query_plan=None,
     cohort_eligibility="evidenced",
     accounts=None,
+    search_results=None,
 ):
     repo = FakeRepository()
     rednote = FakeREDnote(
-        repo, summaries, details, comment_pages or {}, accounts
+        repo,
+        summaries,
+        details,
+        comment_pages or {},
+        accounts,
+        search_results,
     )
     evidence = FakeEvidence()
     personas = FakePersonaService()
@@ -517,6 +543,209 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
                         missing,
                         expected_direction_ids=("direction-1",),
                     )
+
+    def test_invalid_search_closes_only_that_direction_and_continues_next(self):
+        invalid = ProviderError(
+            "invalid_response", False, "invalid_response"
+        )
+        usable = post("post-2", "author-2", "direct useful expression")
+        query_plan = plan(keywords=("keyword-1", "keyword-2"))
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={"post-2": usable},
+            search_results={
+                ("keyword-1", None): invalid,
+                ("keyword-2", None): SearchPageDTO(
+                    "rednote", (usable,), None, False, NOW
+                ),
+            },
+            query_plan=query_plan,
+            target=1,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertTrue(
+            checkpoint.direction_state["direction-1"]["source_exhausted"]
+        )
+        self.assertIsNone(
+            checkpoint.direction_state["direction-1"]["search_cursor"]
+        )
+        self.assertEqual(checkpoint.recoverable_content_failure_count, 1)
+        self.assertEqual(
+            checkpoint.provisional_persona_ids,
+            ("persona:author-2",),
+        )
+        self.assertEqual(
+            [
+                call[:2]
+                for call in rednote.calls
+                if call[0] == "search_posts"
+            ],
+            [
+                ("search_posts", "keyword-1"),
+                ("search_posts", "keyword-2"),
+            ],
+        )
+
+    def test_unavailable_post_is_checkpointed_and_next_post_is_processed(self):
+        unavailable = ProviderError(
+            "content_unavailable", False, "content_unavailable"
+        )
+        first = post("post-1", "author-1", "unavailable detail")
+        second = post("post-2", "author-2", "usable detail")
+        collector, ctx, _repo, rednote, evidence, personas, _ = build(
+            summaries=(first, second),
+            details={"post-1": unavailable, "post-2": second},
+            target=1,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertIn(
+            "post-1",
+            checkpoint.direction_state["direction-1"][
+                "processed_post_ids"
+            ],
+        )
+        self.assertNotIn("post-1", checkpoint.post_state)
+        self.assertIn("src:post:post-1", evidence.snapshots)
+        self.assertNotIn("src:account:author-1", evidence.snapshots)
+        self.assertTrue(
+            all(
+                call["source_account_id"] != "author-1"
+                for call in personas.calls
+            )
+        )
+        self.assertEqual(
+            [
+                call[1]
+                for call in rednote.calls
+                if call[0] == "fetch_post"
+            ],
+            ["post-1", "post-2"],
+        )
+        self.assertEqual(len(personas.calls), 1)
+
+    def test_all_content_failures_end_as_technical_failure(self):
+        keywords = tuple(f"keyword-{index}" for index in range(1, 6))
+        failures = {
+            (keyword, None): ProviderError(
+                "invalid_response", False, "invalid_response"
+            )
+            for keyword in keywords
+        }
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(),
+            details={},
+            search_results=failures,
+            query_plan=plan(keywords=keywords),
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(checkpoint.stop_reason, "technical_failure")
+        self.assertEqual(checkpoint.safe_source_observation_count, 0)
+        self.assertEqual(checkpoint.recoverable_content_failure_count, 5)
+        self.assertTrue(
+            all(
+                state["source_exhausted"]
+                for state in checkpoint.direction_state.values()
+            )
+        )
+
+    def test_run_level_provider_error_stops_before_next_direction(self):
+        for code in (
+            "authentication_failed",
+            "payment_or_quota_exhausted",
+            "rate_limited",
+            "provider_unavailable",
+            "unknown",
+        ):
+            with self.subTest(code=code):
+                failure = ProviderError(code, False, code)
+                collector, ctx, repo, rednote, *_ = build(
+                    summaries=(),
+                    details={},
+                    search_results={("keyword-1", None): failure},
+                    query_plan=plan(
+                        keywords=("keyword-1", "keyword-2")
+                    ),
+                )
+
+                with self.assertRaises(ProviderError) as raised:
+                    collector.collect(ctx)
+
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(
+                    repo.checkpoints[-1][2]["stop_reason"],
+                    "technical_failure",
+                )
+                self.assertEqual(
+                    [
+                        call[:2]
+                        for call in rednote.calls
+                        if call[0] == "search_posts"
+                    ],
+                    [("search_posts", "keyword-1")],
+                )
+
+    def test_recoverable_failures_are_not_replayed_after_restore(self):
+        query_plan = plan(keywords=("keyword-1", "keyword-2"))
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            query_plan=query_plan,
+        )
+        ctx.run["step"]["checkpoint"] = {
+            "schema_version": 3,
+            "direction_state": {
+                "direction-1": {
+                    "search_cursor": None,
+                    "search_pages": 0,
+                    "processed_post_ids": [],
+                    "provider_calls": 1,
+                    "usable_unique_personas": 0,
+                    "source_exhausted": True,
+                },
+                "direction-2": {
+                    "search_cursor": None,
+                    "search_pages": 1,
+                    "processed_post_ids": ["post-1", "post-2"],
+                    "provider_calls": 3,
+                    "usable_unique_personas": 1,
+                    "source_exhausted": True,
+                },
+            },
+            "post_state": {
+                "post-2": {
+                    "direction_id": "direction-2",
+                    "comment_cursor": None,
+                    "comment_pages": 0,
+                    "usable_unique_personas": 0,
+                    "last_page_gain": 0,
+                    "has_more": False,
+                }
+            },
+            "observed_account_ids": ["author-2"],
+            "candidate_profile_state": {},
+            "provisional_persona_ids": ["persona:author-2"],
+            "processed_post_count": 2,
+            "comment_page_count": 0,
+            "provider_calls_made": 4,
+            "model_calls_made": 1,
+            "recoverable_content_failure_count": 3,
+            "safe_source_observation_count": 1,
+            "stop_reason": "sources_exhausted",
+            "started_at": NOW,
+        }
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
+        self.assertEqual(rednote.calls, [])
 
     def test_account_enrichment_predicate_requires_all_five_conditions(self):
         base = {
@@ -780,7 +1009,9 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
 
         checkpoint = collector.collect(ctx)
 
-        self.assertEqual(checkpoint.stop_reason, "technical_failure")
+        self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
+        self.assertEqual(checkpoint.recoverable_content_failure_count, 1)
+        self.assertGreater(checkpoint.safe_source_observation_count, 0)
         self.assertEqual(repo.candidates, {})
         self.assertEqual(personas.calls, [])
         self.assertNotIn(
@@ -789,8 +1020,6 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
 
     def test_invalid_comment_page_skips_post_and_continues_collection(self):
-        from research.errors import ProviderError
-
         first = post("post-1", "author-1", "first direct expression")
         second = post("post-2", "author-2", "second direct expression")
         collector, ctx, repo, rednote, *_rest = build(
@@ -811,6 +1040,8 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             ("persona:author-1", "persona:author-2"),
         )
         self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(checkpoint.recoverable_content_failure_count, 1)
+        self.assertFalse(checkpoint.post_state["post-1"]["has_more"])
         self.assertEqual(
             [call[1] for call in rednote.calls if call[0] == "fetch_post"],
             ["post-1", "post-2"],

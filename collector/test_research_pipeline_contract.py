@@ -171,6 +171,26 @@ def run_tests():
         StepFailure("no_successful_response", no_success_checkpoint).checkpoint,
         no_success_checkpoint,
     )
+    collection_failure_checkpoint = {
+        "schema_version": 2,
+        "query_plan": {"research_question": "fixture question"},
+        "collection_checkpoint": {
+            "schema_version": 3,
+            "stop_reason": "technical_failure",
+        },
+    }
+    try:
+        accepted_collection_failure = StepFailure(
+            "collection_technical_failure",
+            collection_failure_checkpoint,
+        ).checkpoint
+    except (TypeError, ValueError):
+        accepted_collection_failure = None
+    check(
+        "collection technical failure accepts the exact v3 envelope",
+        accepted_collection_failure,
+        collection_failure_checkpoint,
+    )
     invalid_step_failures = (
         ("", original_checkpoint),
         ("unknown", original_checkpoint),
@@ -190,6 +210,38 @@ def run_tests():
             {**no_success_checkpoint, "failed_response_ids": ["response-1", "response-1"]},
         ),
         ("no_successful_response", {**no_success_checkpoint, "extra": True}),
+        (
+            "collection_technical_failure",
+            {**collection_failure_checkpoint, "extra": True},
+        ),
+        (
+            "collection_technical_failure",
+            {**collection_failure_checkpoint, "schema_version": 1},
+        ),
+        (
+            "collection_technical_failure",
+            {**collection_failure_checkpoint, "query_plan": []},
+        ),
+        (
+            "collection_technical_failure",
+            {
+                **collection_failure_checkpoint,
+                "collection_checkpoint": {
+                    "schema_version": 2,
+                    "stop_reason": "technical_failure",
+                },
+            },
+        ),
+        (
+            "collection_technical_failure",
+            {
+                **collection_failure_checkpoint,
+                "collection_checkpoint": {
+                    "schema_version": 3,
+                    "stop_reason": "sources_exhausted",
+                },
+            },
+        ),
     )
     rejected = 0
     for public_code, checkpoint in invalid_step_failures:

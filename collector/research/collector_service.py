@@ -51,6 +51,9 @@ _STOP_REASONS = frozenset(
         "technical_failure",
     }
 )
+_RECOVERABLE_CONTENT_ERRORS = frozenset(
+    {"invalid_response", "content_unavailable"}
+)
 _DIRECTION_FIELDS = {
     "search_cursor",
     "search_pages",
@@ -94,6 +97,10 @@ def _safe_fragment(value: str) -> str:
 
 def _copy_json(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False))
+
+
+def _is_recoverable_content_error(error: ProviderError) -> bool:
+    return error.code in _RECOVERABLE_CONTENT_ERRORS
 
 
 def _nonempty_unique(values: tuple[str, ...], field: str) -> None:
@@ -487,7 +494,8 @@ class RealtimeCollector:
         except _StopCollection as stopped:
             stop_reason = stopped.reason
         except ProviderError:
-            stop_reason = "technical_failure"
+            self._save_checkpoint(ctx, state, "technical_failure")
+            raise
         return self._save_checkpoint(ctx, state, stop_reason)
 
     def _directions(self) -> list[dict[str, Any]]:
@@ -606,6 +614,15 @@ class RealtimeCollector:
             >= ctx.config.scheduler.max_posts_per_run
         ):
             return "post_cap"
+        if (
+            state["safe_source_observation_count"] == 0
+            and state["recoverable_content_failure_count"] > 0
+            and all(
+                item["source_exhausted"]
+                for item in state["direction_state"].values()
+            )
+        ):
+            return "technical_failure"
         if all(
             item["source_exhausted"]
             for item in state["direction_state"].values()
@@ -628,20 +645,28 @@ class RealtimeCollector:
             return
         cursor = direction_state["search_cursor"]
         page_no = direction_state["search_pages"]
-        page, call_id, call_key = self._provider_direction_call(
-            ctx,
-            state,
-            direction_id,
-            "search_posts",
-            {"query": direction["keyword"], "cursor": cursor},
-            lambda key: self.rednote_client.search_posts(
-                direction["keyword"], cursor, key
-            ),
-            call_key=(
-                f"collect:{ctx.run['id']}:search:{direction_id}:"
-                f"{page_no}:v2"
-            ),
-        )
+        try:
+            page, call_id, call_key = self._provider_direction_call(
+                ctx,
+                state,
+                direction_id,
+                "search_posts",
+                {"query": direction["keyword"], "cursor": cursor},
+                lambda key: self.rednote_client.search_posts(
+                    direction["keyword"], cursor, key
+                ),
+                call_key=(
+                    f"collect:{ctx.run['id']}:search:{direction_id}:"
+                    f"{page_no}:v2"
+                ),
+            )
+        except ProviderError as error:
+            if not _is_recoverable_content_error(error):
+                raise
+            direction_state["search_cursor"] = None
+            direction_state["source_exhausted"] = True
+            state["recoverable_content_failure_count"] += 1
+            return
         selected = None
         processed = {
             post_id
@@ -650,7 +675,13 @@ class RealtimeCollector:
         }
         for summary in page.posts:
             self._persist_source(
-                ctx, summary, call_id, direction_id, "search_posts", call_key
+                ctx,
+                state,
+                summary,
+                call_id,
+                direction_id,
+                "search_posts",
+                call_key,
             )
             if (
                 selected is None
@@ -683,35 +714,58 @@ class RealtimeCollector:
             for item in state["direction_state"].values()
         ):
             return
-        (detail, author), call_id, call_key = self._provider_direction_call(
-            ctx,
-            state,
-            direction_id,
-            "fetch_post",
-            {"post_id": post_id, "note_kind": "image"},
-            lambda key: self.rednote_client.fetch_post(post_id, key),
-            call_key=f"collect:{ctx.run['id']}:post:{post_id}:v2",
-        )
-        if (
-            detail.source_post_id != post_id
-            or detail.author_account_id != summary.author_account_id
-            or author.source_account_id != detail.author_account_id
-        ):
-            raise ProviderError(
-                "invalid_response",
-                False,
-                "invalid_response",
+        try:
+            (detail, author), call_id, call_key = (
+                self._provider_direction_call(
+                    ctx,
+                    state,
+                    direction_id,
+                    "fetch_post",
+                    {"post_id": post_id, "note_kind": "image"},
+                    lambda key: self.rednote_client.fetch_post(post_id, key),
+                    call_key=f"collect:{ctx.run['id']}:post:{post_id}:v2",
+                )
             )
+            if (
+                detail.source_post_id != post_id
+                or detail.author_account_id != summary.author_account_id
+                or author.source_account_id != detail.author_account_id
+            ):
+                raise ProviderError(
+                    "invalid_response",
+                    False,
+                    "invalid_response",
+                )
+        except ProviderError as error:
+            if not _is_recoverable_content_error(error):
+                raise
+            direction_state = state["direction_state"][direction_id]
+            direction_state["processed_post_ids"].append(post_id)
+            state["processed_post_count"] += 1
+            state["recoverable_content_failure_count"] += 1
+            return
         if "video" in detail.media_types:
             direction_state = state["direction_state"][direction_id]
             direction_state["processed_post_ids"].append(post_id)
             state["processed_post_count"] += 1
             return
         post_snapshot = self._persist_source(
-            ctx, detail, call_id, direction_id, "fetch_post", call_key
+            ctx,
+            state,
+            detail,
+            call_id,
+            direction_id,
+            "fetch_post",
+            call_key,
         )
         author_snapshot = self._persist_source(
-            ctx, author, call_id, direction_id, "fetch_post", call_key
+            ctx,
+            state,
+            author,
+            call_id,
+            direction_id,
+            "fetch_post",
+            call_key,
         )
         author_evidence = self.evidence_service.create_account_metadata(
             author.source_account_id,
@@ -820,12 +874,14 @@ class RealtimeCollector:
             post_state["comment_cursor"] = None
             post_state["has_more"] = False
             post_state["last_page_gain"] = 0
+            state["recoverable_content_failure_count"] += 1
             return
         before = state["direction_state"][direction_id][
             "usable_unique_personas"
         ]
         candidates = self._candidates_from_comments(
             ctx,
+            state,
             page.comments,
             call_id,
             direction_id,
@@ -885,6 +941,7 @@ class RealtimeCollector:
     def _candidates_from_comments(
         self,
         ctx,
+        state,
         comments,
         call_id,
         direction_id,
@@ -896,6 +953,7 @@ class RealtimeCollector:
         for comment in comments:
             comment_snapshot = self._persist_source(
                 ctx,
+                state,
                 comment,
                 call_id,
                 direction_id,
@@ -915,6 +973,7 @@ class RealtimeCollector:
             for reply in comment.replies:
                 reply_snapshot = self._persist_source(
                     ctx,
+                    state,
                     reply,
                     call_id,
                     direction_id,
@@ -1288,6 +1347,7 @@ class RealtimeCollector:
                 )
                 account_snapshot_id = self._persist_source(
                     ctx,
+                    state,
                     account,
                     call_id,
                     direction_id,
@@ -1596,6 +1656,7 @@ class RealtimeCollector:
     def _persist_source(
         self,
         ctx,
+        state,
         dto,
         provider_call_id,
         direction_id,
@@ -1612,4 +1673,5 @@ class RealtimeCollector:
             dto.fetched_at,
             provider_call_id,
         )
+        state["safe_source_observation_count"] += 1
         return snapshot_id

@@ -468,6 +468,11 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
             raise TypeError("collector must return CollectionCheckpoint")
         if final_checkpoint.stop_reason is None:
             raise ValueError("completed collection requires a stop reason")
+        if final_checkpoint.stop_reason == "technical_failure":
+            raise StepFailure(
+                "collection_technical_failure",
+                _envelope(plan, final_checkpoint),
+            )
         return StepResult(_envelope(plan, final_checkpoint), "screening")
 
     def screening(ctx: StepContext) -> StepResult:
