@@ -19,14 +19,23 @@ from types import SimpleNamespace
 
 import httpx
 
-from research.collector_service import CollectionCheckpoint, RealtimeCollector
+from research.collector_service import (
+    CollectionCheckpoint,
+    CollectionResult,
+    RealtimeCollector,
+)
 from research.config import PipelineConfig
 from research.evidence import EvidenceService
 from research.errors import ProviderError
 from research.handlers import HandlerDependencies, build_handlers
 from research.model_client import ModelClient
 from research.personas import PersonaService
-from research.pipeline import StepContext, StepFailure
+from research.pipeline import (
+    StepActionRequired,
+    StepContext,
+    StepFailure,
+    StepRetry,
+)
 from research.query_planner import (
     PersonaDimension,
     QueryPlan,
@@ -36,6 +45,7 @@ from research.query_planner import (
 )
 from research.rednote_client import REDnoteClient
 from research.repository import FrozenPlanMismatch, StudyRepository
+from research.resilience import closed_circuit
 from research.schema import apply_research_migrations
 from research.worker import ResearchWorker, _load_handler_registry
 
@@ -45,7 +55,7 @@ QUESTION = "研究咖啡订阅用户体验"
 PLAN = {
     "research_question": QUESTION,
     "output_locale": "zh-CN",
-    "config_version": "realtime-pipeline-v2-candidate-2",
+    "config_version": "realtime-pipeline-v3-resilient-candidate-1",
 }
 
 
@@ -130,7 +140,10 @@ class RecordingCollector:
             self.final_checkpoint.to_dict(),
             NOW,
         )
-        return self.final_checkpoint
+        return CollectionResult(
+            self.final_checkpoint.stop_reason,
+            self.final_checkpoint,
+        )
 
 
 class InterruptAfterFirstSearch:
@@ -164,10 +177,10 @@ class CheckpointThenRetryCollector:
         raise ProviderError("timeout", True, "timeout")
 
 
-class CheckpointThenTechnicalFailureCollector:
+class CheckpointThenProviderLeakCollector:
     def collect(self, ctx):
         checkpoint = replace(
-            initial_checkpoint(stop_reason="technical_failure"),
+            initial_checkpoint(),
             model_calls_made=1,
         )
         ctx.repo.save_step_checkpoint(
@@ -175,6 +188,29 @@ class CheckpointThenTechnicalFailureCollector:
         )
         raise ProviderError(
             "provider_unavailable", True, "provider_unavailable"
+        )
+
+
+class PausingCollector:
+    def __init__(self, disposition):
+        self.disposition = disposition
+
+    def collect(self, ctx):
+        checkpoint = initial_checkpoint()
+        ctx.repo.save_step_checkpoint(
+            ctx.run["id"], "collecting", checkpoint.to_dict(), NOW
+        )
+        if self.disposition == "retry_later":
+            return CollectionResult(
+                "retry_later",
+                checkpoint,
+                available_at="2026-07-23T08:00:30Z",
+                public_code="source_temporarily_unavailable",
+            )
+        return CollectionResult(
+            "action_required",
+            checkpoint,
+            public_code="provider_payment_required",
         )
 
 
@@ -224,7 +260,7 @@ def ready_production_run(
 
 def initial_checkpoint(*, stop_reason=None):
     return CollectionCheckpoint(
-        schema_version=3,
+        schema_version=4,
         direction_state={
             "direction-1": {
                 "search_cursor": None,
@@ -247,6 +283,30 @@ def initial_checkpoint(*, stop_reason=None):
         safe_source_observation_count=0,
         stop_reason=stop_reason,
         started_at=NOW,
+        direction_history=(
+            {
+                "direction_id": "direction-1",
+                "keyword": "鍜栧暋 璁㈤槄浣撻獙",
+                "priority": 1,
+                "status": "active",
+            },
+        ),
+        work_unit_state={
+            "search:direction-1:0": {
+                "kind": "search",
+                "status": "ready",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+        },
+        provider_circuit_state={
+            "tikhub": closed_circuit(),
+            "deepseek": closed_circuit(),
+        },
+        expansion_round=0,
+        planner_exhausted=False,
     )
 
 
@@ -266,7 +326,7 @@ class HandlerContractTests(unittest.TestCase):
             os.path.join(
                 os.path.dirname(__file__),
                 "config",
-                "realtime_pipeline.v2.json",
+                "realtime_pipeline.v3.json",
             )
         )
         self.clock = FixedClock()
@@ -525,7 +585,7 @@ class HandlerContractTests(unittest.TestCase):
 
     def test_collecting_saves_versioned_plan_before_collection_and_restores_it(self):
         planner = CountingPlanner()
-        final = initial_checkpoint(stop_reason="low_yield")
+        final = initial_checkpoint(stop_reason="evidence_exhausted")
         collector = RecordingCollector(final)
         handlers = build_handlers(self.dependencies(planner, collector))
 
@@ -560,24 +620,23 @@ class HandlerContractTests(unittest.TestCase):
         self.assertEqual(restored.checkpoint, result.checkpoint)
         self.assertEqual(collector.seen_checkpoints[1], final.to_dict())
 
-    def test_collecting_technical_failure_does_not_advance_to_screening(self):
+    def test_collecting_action_required_does_not_advance_to_screening(self):
         planner = CountingPlanner()
-        final = initial_checkpoint(stop_reason="technical_failure")
-        collector = RecordingCollector(final)
+        collector = PausingCollector("action_required")
         handlers = build_handlers(self.dependencies(planner, collector))
 
-        with self.assertRaises(StepFailure) as raised:
+        with self.assertRaises(StepActionRequired) as raised:
             handlers["collecting"](
                 context(self.repo, self.run, self.config)
             )
 
         self.assertEqual(
             raised.exception.public_code,
-            "collection_technical_failure",
+            "provider_payment_required",
         )
         self.assertEqual(
-            raised.exception.checkpoint["collection_checkpoint"],
-            final.to_dict(),
+            raised.exception.checkpoint["collection_checkpoint"]["stop_reason"],
+            None,
         )
         self.assertEqual(
             raised.exception.checkpoint["query_plan"]["research_question"],
@@ -585,25 +644,46 @@ class HandlerContractTests(unittest.TestCase):
         )
         self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
 
-    def test_collecting_rethrown_provider_error_uses_durable_failure_checkpoint(self):
+    def test_collecting_retry_uses_latest_durable_v4_checkpoint(self):
         planner = CountingPlanner()
-        collector = CheckpointThenTechnicalFailureCollector()
+        collector = PausingCollector("retry_later")
         handlers = build_handlers(self.dependencies(planner, collector))
 
-        with self.assertRaises(StepFailure) as raised:
+        with self.assertRaises(StepRetry) as raised:
+            handlers["collecting"](
+                context(self.repo, self.run, self.config)
+            )
+
+        self.assertEqual(
+            raised.exception.public_code,
+            "source_temporarily_unavailable",
+        )
+        self.assertEqual(
+            raised.exception.available_at,
+            "2026-07-23T08:00:30Z",
+        )
+        self.assertEqual(
+            raised.exception.checkpoint["collection_checkpoint"][
+                "schema_version"
+            ],
+            4,
+        )
+        self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
+
+    def test_collecting_rethrown_provider_error_remains_internal(self):
+        planner = CountingPlanner()
+        collector = CheckpointThenProviderLeakCollector()
+        handlers = build_handlers(self.dependencies(planner, collector))
+
+        with self.assertRaises(ProviderError):
             handlers["collecting"](
                 context(self.repo, self.run, self.config)
             )
 
         durable = self.repo.get_step(self.run["id"], "collecting")["checkpoint"]
         self.assertEqual(
-            raised.exception.public_code,
-            "collection_technical_failure",
-        )
-        self.assertEqual(raised.exception.checkpoint, durable)
-        self.assertEqual(
             durable["collection_checkpoint"]["stop_reason"],
-            "technical_failure",
+            None,
         )
         self.assertEqual(durable["collection_checkpoint"]["model_calls_made"], 1)
         self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
@@ -611,7 +691,7 @@ class HandlerContractTests(unittest.TestCase):
     def test_collecting_validates_initial_planner_output_before_checkpointing(self):
         planner = MalformedPlanner()
         collector = RecordingCollector(
-            initial_checkpoint(stop_reason="low_yield")
+            initial_checkpoint(stop_reason="evidence_exhausted")
         )
         handlers = build_handlers(self.dependencies(planner, collector))
         with self.assertRaises(ValueError):
@@ -625,7 +705,7 @@ class HandlerContractTests(unittest.TestCase):
     def test_collecting_rejects_a_malformed_checkpoint_before_factories(self):
         seed_planner = CountingPlanner()
         seed_collector = RecordingCollector(
-            initial_checkpoint(stop_reason="low_yield")
+            initial_checkpoint(stop_reason="evidence_exhausted")
         )
         valid = build_handlers(
             self.dependencies(seed_planner, seed_collector)
@@ -671,7 +751,7 @@ class HandlerContractTests(unittest.TestCase):
         for invalid in invalid_envelopes:
             planner = CountingPlanner()
             collector = RecordingCollector(
-                initial_checkpoint(stop_reason="low_yield")
+                initial_checkpoint(stop_reason="evidence_exhausted")
             )
             handlers = build_handlers(self.dependencies(planner, collector))
             with self.assertRaises((TypeError, ValueError)):
@@ -685,7 +765,9 @@ class HandlerContractTests(unittest.TestCase):
         handlers = build_handlers(
             self.dependencies(
                 CountingPlanner(),
-                RecordingCollector(initial_checkpoint(stop_reason="low_yield")),
+                RecordingCollector(
+                    initial_checkpoint(stop_reason="evidence_exhausted")
+                ),
             )
         )
         self.assertEqual(set(handlers), {"collecting", "screening"})
@@ -716,7 +798,7 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
             os.path.join(
                 os.path.dirname(__file__),
                 "config",
-                "realtime_pipeline.v2.json",
+                "realtime_pipeline.v3.json",
             )
         )
         self.old_config = PipelineConfig.load(
@@ -797,7 +879,9 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
         handlers = build_handlers(
             self.dependencies(
                 counters,
-                RecordingCollector(initial_checkpoint(stop_reason="low_yield")),
+                RecordingCollector(
+                    initial_checkpoint(stop_reason="evidence_exhausted")
+                ),
             )
         )
         before_assets = self.asset_counts()
@@ -818,7 +902,7 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
             "schema_version": 1,
             "query_plan": {},
             "collection_checkpoint": initial_checkpoint(
-                stop_reason="low_yield"
+                stop_reason="evidence_exhausted"
             ).to_dict(),
         }
         self.repo.save_step_checkpoint(
@@ -832,7 +916,9 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
         resume_handlers = build_handlers(
             self.dependencies(
                 resume_counters,
-                RecordingCollector(initial_checkpoint(stop_reason="low_yield")),
+                RecordingCollector(
+                    initial_checkpoint(stop_reason="evidence_exhausted")
+                ),
             )
         )
         with self.assertRaises(ValueError):
@@ -883,7 +969,7 @@ class IntegrationModeBoundaryTests(unittest.TestCase):
             os.path.join(
                 os.path.dirname(__file__),
                 "config",
-                "realtime_pipeline.v2.json",
+                "realtime_pipeline.v3.json",
             )
         )
         self.clock = FixedClock()
@@ -919,7 +1005,11 @@ class IntegrationModeBoundaryTests(unittest.TestCase):
             self.config,
             build_handlers(
                 self._dependencies(
-                    RecordingCollector(initial_checkpoint(stop_reason="low_yield"))
+                    RecordingCollector(
+                        initial_checkpoint(
+                            stop_reason="evidence_exhausted"
+                        )
+                    )
                 )
             ),
             "integration-mode-worker",
@@ -951,6 +1041,11 @@ class IntegrationModeBoundaryTests(unittest.TestCase):
         exhausted_payload["direction_state"]["direction-1"][
             "source_exhausted"
         ] = True
+        exhausted_payload["direction_history"][0]["status"] = "exhausted"
+        exhausted_payload["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+        exhausted_payload["planner_exhausted"] = True
         exhausted = CollectionCheckpoint.from_dict(exhausted_payload)
         collector = RealtimeCollector(
             rednote_client=object(),
@@ -969,7 +1064,10 @@ class IntegrationModeBoundaryTests(unittest.TestCase):
         result = collector.collect(
             context(self.repo, claimed, self.config, checkpoint=exhausted.to_dict())
         )
-        self.assertEqual(result.stop_reason, "sources_exhausted")
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(
+            result.checkpoint.stop_reason, "evidence_exhausted"
+        )
 
         other_path = self.path + ".fixture.db"
         create_database(other_path)

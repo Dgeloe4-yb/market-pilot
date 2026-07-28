@@ -8,9 +8,12 @@ import json
 import sqlite3
 from typing import Any, Callable
 
-from .collector_service import CollectionCheckpoint, RealtimeCollector
+from .collector_service import (
+    CollectionCheckpoint,
+    CollectionResult,
+    RealtimeCollector,
+)
 from .evidence import EvidenceService
-from .errors import ProviderError
 from .model_client import ModelClient
 from .panel import (
     NoValidPersona,
@@ -19,7 +22,14 @@ from .panel import (
     RequiredPersonaUnavailable,
 )
 from .personas import PersonaService, load_identity_projection_context
-from .pipeline import StepContext, StepFailure, StepHandler, StepResult
+from .pipeline import (
+    StepActionRequired,
+    StepContext,
+    StepFailure,
+    StepHandler,
+    StepResult,
+    StepRetry,
+)
 from .projection import project_report
 from .query_planner import (
     QueryPlan,
@@ -28,6 +38,7 @@ from .query_planner import (
 )
 from .rednote_client import REDnoteClient
 from .repository import FrozenPlanMismatch
+from .resilience import closed_circuit
 from .reporting import (
     ReportComposer,
     _synthesis_checkpoint,
@@ -208,7 +219,7 @@ def _deserialize_plan(
 
 def _envelope(plan: QueryPlan, checkpoint: CollectionCheckpoint) -> dict:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "query_plan": _serialize_plan(plan),
         "collection_checkpoint": checkpoint.to_dict(),
     }
@@ -221,8 +232,8 @@ def _restore_envelope(
     max_persona_dimensions: int,
 ):
     if not isinstance(payload, dict) or set(payload) != _ENVELOPE_FIELDS:
-        raise ValueError("collecting checkpoint envelope fields do not match v2")
-    if type(payload["schema_version"]) is not int or payload["schema_version"] != 2:
+        raise ValueError("collecting checkpoint envelope fields do not match v3")
+    if type(payload["schema_version"]) is not int or payload["schema_version"] != 3:
         raise ValueError("unsupported collecting checkpoint schema version")
     plan = _deserialize_plan(
         payload["query_plan"],
@@ -230,18 +241,24 @@ def _restore_envelope(
         max_directions,
         max_persona_dimensions,
     )
-    planned_ids = {direction.direction_id for direction in plan.search_directions}
     checkpoint = CollectionCheckpoint.from_dict(
         payload["collection_checkpoint"],
-        expected_direction_ids=tuple(planned_ids),
     )
+    planned_ids = {direction.direction_id for direction in plan.search_directions}
+    history_ids = {
+        item["direction_id"] for item in checkpoint.direction_history
+    }
+    if checkpoint.schema_version != 4 or not planned_ids <= history_ids:
+        raise ValueError(
+            "collecting checkpoint is not compatible with the frozen plan"
+        )
     return plan, checkpoint
 
 
 def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
     direction_ids = [direction.direction_id for direction in plan.search_directions]
     return CollectionCheckpoint(
-        schema_version=3,
+        schema_version=4,
         direction_state={
             direction_id: {
                 "search_cursor": None,
@@ -265,6 +282,32 @@ def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
         safe_source_observation_count=0,
         stop_reason=None,
         started_at=_canonical_time(now),
+        direction_history=tuple(
+            {
+                "direction_id": direction.direction_id,
+                "keyword": direction.keyword,
+                "priority": direction.initial_priority,
+                "status": "active",
+            }
+            for direction in plan.search_directions
+        ),
+        work_unit_state={
+            f"search:{direction.direction_id}:0": {
+                "kind": "search",
+                "status": "ready",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+            for direction in plan.search_directions
+        },
+        provider_circuit_state={
+            "tikhub": closed_circuit(),
+            "deepseek": closed_circuit(),
+        },
+        expansion_round=0,
+        planner_exhausted=False,
     )
 
 
@@ -399,9 +442,9 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         raise TypeError("deps must be HandlerDependencies")
 
     def collecting(ctx: StepContext) -> StepResult:
-        if ctx.config.schema_version != 2:
+        if ctx.config.schema_version != 3:
             raise FrozenPlanMismatch(
-                "legacy realtime runs are read-only and cannot use the v2 scheduler"
+                "legacy realtime runs are read-only and cannot use the v3 scheduler"
             )
         _assert_config_version(ctx)
         if ctx.repo is not deps.repository:
@@ -476,44 +519,35 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
             clock=deps.clock,
             feedback_planner=planner,
         )
-        try:
-            final_checkpoint = collector.collect(collection_context)
-        except ProviderError:
-            durable_step = deps.repository.get_step(
-                ctx.run["id"], "collecting"
+        collection_result = collector.collect(collection_context)
+        if not isinstance(collection_result, CollectionResult):
+            raise TypeError("v3 collector must return CollectionResult")
+        final_checkpoint = collection_result.checkpoint
+        final_envelope = _envelope(plan, final_checkpoint)
+        if collection_result.disposition == "retry_later":
+            raise StepRetry(
+                collection_result.public_code,
+                final_envelope,
+                collection_result.available_at,
             )
-            durable_envelope = (
-                durable_step.get("checkpoint")
-                if isinstance(durable_step, dict)
-                else None
+        if collection_result.disposition == "action_required":
+            raise StepActionRequired(
+                collection_result.public_code,
+                final_envelope,
             )
-            _durable_plan, durable_checkpoint = _restore_envelope(
-                durable_envelope,
-                ctx.plan,
-                ctx.config.query_planner.max_directions,
-                ctx.config.query_planner.max_persona_dimensions,
-            )
-            if durable_checkpoint.stop_reason != "technical_failure":
-                raise
-            raise StepFailure(
-                "collection_technical_failure",
-                durable_envelope,
-            ) from None
-        if not isinstance(final_checkpoint, CollectionCheckpoint):
-            raise TypeError("collector must return CollectionCheckpoint")
         if final_checkpoint.stop_reason is None:
             raise ValueError("completed collection requires a stop reason")
-        if final_checkpoint.stop_reason == "technical_failure":
-            raise StepFailure(
-                "collection_technical_failure",
-                _envelope(plan, final_checkpoint),
-            )
-        return StepResult(_envelope(plan, final_checkpoint), "screening")
+        if collection_result.disposition not in {
+            "target_reached",
+            "evidence_exhausted",
+        }:
+            raise ValueError("collector returned an invalid completed disposition")
+        return StepResult(final_envelope, "screening")
 
     def screening(ctx: StepContext) -> StepResult:
-        if ctx.config.schema_version != 2:
+        if ctx.config.schema_version != 3:
             raise FrozenPlanMismatch(
-                "legacy realtime runs are read-only and cannot use the v2 scheduler"
+                "legacy realtime runs are read-only and cannot use the v3 scheduler"
             )
         _assert_config_version(ctx)
         if ctx.repo is not deps.repository:

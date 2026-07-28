@@ -8,7 +8,11 @@ import unittest
 from types import SimpleNamespace
 
 from research.errors import ProviderError
-from research.query_planner import QueryPlanner, restore_query_plan
+from research.query_planner import (
+    DirectionExpansion,
+    QueryPlanner,
+    restore_query_plan,
+)
 
 
 QUESTION = (
@@ -279,6 +283,111 @@ class QueryPlannerV2Tests(unittest.TestCase):
 
         restored = restore_query_plan(payload, QUESTION, 5, 8)
         self.assertEqual(restored, plan)
+
+    def test_expand_requests_only_open_slots_and_keeps_query_out_of_keywords(self):
+        planner, client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+        client.payload = {
+            "directions": [
+                {
+                    "keyword": "猫咪 软便",
+                    "intent_internal": "寻找软便养护讨论",
+                    "expected_signal_internal": "症状和零食选择理由",
+                    "initial_priority": 3,
+                },
+                {
+                    "keyword": "猫咪 零食适口",
+                    "intent_internal": "寻找适口性讨论",
+                    "expected_signal_internal": "拒食和复购信号",
+                    "initial_priority": 4,
+                },
+            ],
+            "no_new_direction": False,
+        }
+
+        expanded = planner.expand(
+            plan,
+            "zh-CN",
+            {
+                "directions": [
+                    {
+                        "direction_id": "d01",
+                        "usable_unique": 2,
+                        "provider_calls": 8,
+                        "exhaustion_reason": "low_yield",
+                    }
+                ],
+                "provisional_count": 7,
+                "remaining_to_target": 193,
+            },
+            expansion_round=2,
+            slot_count=2,
+        )
+
+        self.assertIsInstance(expanded, DirectionExpansion)
+        self.assertFalse(expanded.no_new_direction)
+        self.assertEqual(len(expanded.directions), 2)
+        self.assertEqual(
+            [item.direction_id for item in expanded.directions],
+            ["d03", "d04"],
+        )
+        self.assertTrue(
+            all(QUESTION not in item.keyword for item in expanded.directions)
+        )
+        request = client.requests[-1]
+        self.assertEqual(request.operation, "query_plan_expand")
+        prompt = "\n".join(item["content"] for item in request.messages)
+        self.assertIn("open_slots=2", prompt)
+        self.assertIn(QUESTION, prompt)
+        self.assertIn("persona_dimension_schema", prompt)
+        self.assertIn("historical_keywords", prompt)
+        self.assertIn("remaining_to_target", prompt)
+
+    def test_expand_accepts_explicit_no_new_direction(self):
+        planner, client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+        client.payload = {"directions": [], "no_new_direction": True}
+
+        expanded = planner.expand(
+            plan,
+            "zh-CN",
+            {"directions": [], "provisional_count": 9, "remaining_to_target": 191},
+            expansion_round=2,
+            slot_count=2,
+        )
+
+        self.assertEqual(expanded, DirectionExpansion((), True))
+
+    def test_expand_rejects_duplicate_historical_keyword_atomically(self):
+        planner, client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+        client.payload = {
+            "directions": [
+                {
+                    "keyword": "  猫咪   肠胃敏感  ",
+                    "intent_internal": "重复历史方向",
+                    "expected_signal_internal": "不应接受",
+                    "initial_priority": 3,
+                }
+            ],
+            "no_new_direction": False,
+        }
+
+        with self.assertRaises(ProviderError) as raised:
+            planner.expand(
+                plan,
+                "zh-CN",
+                {
+                    "directions": [],
+                    "provisional_count": 1,
+                    "remaining_to_target": 199,
+                },
+                expansion_round=2,
+                slot_count=1,
+            )
+
+        self.assertEqual(raised.exception.scope, "content_failure")
+        self.assertEqual(raised.exception.code, "invalid_response")
 
 
 if __name__ == "__main__":

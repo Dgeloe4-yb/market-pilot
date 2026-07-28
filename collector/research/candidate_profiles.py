@@ -293,7 +293,10 @@ class CandidateProfileBatchService:
         packets: tuple[CandidateEvidencePacket, ...],
         dimensions: tuple[PersonaDimension, ...],
         before_request: Callable[[], None] | None = None,
+        retry_cycle: int = 0,
     ):
+        if type(retry_cycle) is not int or retry_cycle < 0:
+            raise ValueError("retry_cycle must be a non-negative integer")
         payload = {
             "persona_dimension_schema": [
                 self._dimension_payload(item) for item in dimensions
@@ -312,7 +315,8 @@ class CandidateProfileBatchService:
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         request = ModelRequest(
             call_key=(
-                f"candidate-profile:{self.study_run_id}:{digest}:v1"
+                f"candidate-profile:{self.study_run_id}:{digest}:"
+                f"cycle:{retry_cycle}:v3"
             ),
             operation="candidate_profile_batch",
             messages=(
@@ -470,12 +474,14 @@ class CandidateProfileBatchService:
         dimensions: tuple[PersonaDimension, ...],
         results: dict[str, CandidateProfile | CandidateProfileFailure],
         before_request: Callable[[], None] | None = None,
+        retry_cycle: int = 0,
     ) -> None:
         try:
             generated = self._request(
                 packets,
                 dimensions,
                 before_request=before_request,
+                retry_cycle=retry_cycle,
             )
         except ProviderError as error:
             if error.code != "invalid_response":
@@ -494,6 +500,7 @@ class CandidateProfileBatchService:
                         dimensions,
                         results,
                         before_request=before_request,
+                        retry_cycle=retry_cycle,
                     )
             return
         try:
@@ -546,6 +553,7 @@ class CandidateProfileBatchService:
                     dimensions,
                     results,
                     before_request=before_request,
+                    retry_cycle=retry_cycle,
                 )
 
     def profile_batches(
@@ -554,6 +562,7 @@ class CandidateProfileBatchService:
         dimensions: Sequence[PersonaDimension],
         *,
         before_request: Callable[[], None] | None = None,
+        retry_cycle: int = 0,
     ):
         packets = tuple(packets)
         dimensions = tuple(dimensions)
@@ -579,6 +588,7 @@ class CandidateProfileBatchService:
                 dimensions,
                 results,
                 before_request=before_request,
+                retry_cycle=retry_cycle,
             )
             yield {
                 packet.candidate_id: results[packet.candidate_id]
@@ -591,6 +601,7 @@ class CandidateProfileBatchService:
         dimensions: Sequence[PersonaDimension],
         *,
         before_request: Callable[[], None] | None = None,
+        retry_cycle: int = 0,
     ) -> dict[str, CandidateProfile | CandidateProfileFailure]:
         packets = tuple(packets)
         results = {}
@@ -598,6 +609,7 @@ class CandidateProfileBatchService:
             packets,
             dimensions,
             before_request=before_request,
+            retry_cycle=retry_cycle,
         ):
             results.update(batch_results)
         return {

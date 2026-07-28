@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import cmp_to_key
 from typing import Literal
 
@@ -12,6 +13,47 @@ class WorkUnit:
     direction_id: str
     kind: Literal["continue_comments", "open_post"]
     post_id: str | None
+
+
+@dataclass(frozen=True)
+class ExecuteWork:
+    work_unit_id: str
+
+
+@dataclass(frozen=True)
+class ExpandDirections:
+    slot_count: int
+    expansion_round: int
+
+    def __post_init__(self) -> None:
+        if type(self.slot_count) is not int or self.slot_count < 1:
+            raise ValueError("slot_count must be a positive integer")
+        if type(self.expansion_round) is not int or self.expansion_round < 1:
+            raise ValueError("expansion_round must be a positive integer")
+
+
+@dataclass(frozen=True)
+class RetryLater:
+    available_at: str
+
+
+@dataclass(frozen=True)
+class TargetReached:
+    stop_reason: Literal["target_reached"] = "target_reached"
+
+
+@dataclass(frozen=True)
+class EvidenceExhausted:
+    stop_reason: Literal["evidence_exhausted"] = "evidence_exhausted"
+
+
+SchedulerAction = (
+    ExecuteWork
+    | ExpandDirections
+    | RetryLater
+    | TargetReached
+    | EvidenceExhausted
+)
 
 
 @dataclass(frozen=True)
@@ -168,6 +210,107 @@ def select_next_work(
             continuations[selected.direction_id][0].post_id,
         )
     return WorkUnit(selected.direction_id, "open_post", None)
+
+
+def _canonical_time(value) -> str:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise TypeError("now must be an aware datetime or ISO timestamp")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("now must include a timezone")
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _work_sort_key(item):
+    work_id, work = item
+    kind_order = {
+        "search": 0,
+        "candidate_profile": 1,
+        "comments": 2,
+        "post": 3,
+        "direction_expansion": 4,
+    }
+    return (kind_order.get(work.get("kind"), 99), work_id)
+
+
+def select_next_action(state: dict, config, now) -> SchedulerAction:
+    """Select one durable action without mutating the checkpoint state."""
+
+    if not isinstance(state, dict):
+        raise TypeError("state must be a dict")
+    target = int(config.valid_persona_limit)
+    if len(set(state.get("provisional_persona_ids") or ())) >= target:
+        return TargetReached()
+
+    canonical_now = _canonical_time(now)
+    work_units = state.get("work_unit_state")
+    if not isinstance(work_units, dict):
+        raise TypeError("work_unit_state must be a dict")
+    ready = []
+    cooling = []
+    for work_id, work in work_units.items():
+        if not isinstance(work_id, str) or not isinstance(work, dict):
+            raise ValueError("work unit state is invalid")
+        status = work.get("status")
+        if status == "ready":
+            ready.append((work_id, work))
+        elif status == "cooling_down":
+            available_at = work.get("next_retry_at")
+            if not isinstance(available_at, str):
+                raise ValueError("cooling work requires next_retry_at")
+            available_at = _canonical_time(available_at)
+            if available_at <= canonical_now:
+                ready.append((work_id, work))
+            else:
+                cooling.append(available_at)
+    if ready:
+        return ExecuteWork(sorted(ready, key=_work_sort_key)[0][0])
+    cooling_expansion = [
+        available_at
+        for work_id, work in work_units.items()
+        if (
+            work.get("kind") == "direction_expansion"
+            and work.get("status") == "cooling_down"
+            and isinstance(work.get("next_retry_at"), str)
+        )
+        for available_at in [_canonical_time(work["next_retry_at"])]
+        if available_at > canonical_now
+    ]
+    if cooling_expansion:
+        return RetryLater(min(cooling_expansion))
+
+    history = state.get("direction_history")
+    if not isinstance(history, (list, tuple)):
+        raise TypeError("direction_history must be a sequence")
+    max_directions = int(config.query_planner.max_directions)
+    remaining_history_slots = max_directions - len(history)
+    active_count = sum(
+        1 for item in history
+        if isinstance(item, dict) and item.get("status") == "active"
+    )
+    active_slots = max_directions - active_count
+    expansion_slots = min(remaining_history_slots, active_slots)
+    if expansion_slots > 0 and not state.get("planner_exhausted", False):
+        return ExpandDirections(
+            slot_count=expansion_slots,
+            expansion_round=int(state.get("expansion_round", 0)) + 1,
+        )
+
+    if cooling:
+        return RetryLater(min(cooling))
+
+    if (
+        not state.get("planner_exhausted", False)
+        and remaining_history_slots > 0
+    ):
+        return ExpandDirections(
+            slot_count=remaining_history_slots,
+            expansion_round=int(state.get("expansion_round", 0)) + 1,
+        )
+    return EvidenceExhausted()
 
 
 def credit_usable_account(

@@ -24,8 +24,24 @@ from .filters import (
     deterministic_filter,
 )
 from .repository import ProviderBudgetExceeded
-from .resilience import validate_circuit
-from .scheduler import credit_usable_account, select_next_work
+from .resilience import (
+    authorize_circuit_probe,
+    close_circuit,
+    next_retry_at,
+    record_transient_failure,
+    validate_circuit,
+)
+from .query_planner import SearchDirection
+from .scheduler import (
+    EvidenceExhausted,
+    ExecuteWork,
+    ExpandDirections,
+    RetryLater,
+    TargetReached,
+    credit_usable_account,
+    select_next_action,
+    select_next_work,
+)
 
 
 StopReason = Literal[
@@ -476,6 +492,48 @@ class CollectionCheckpoint:
         )
 
 
+@dataclass(frozen=True)
+class CollectionResult:
+    disposition: Literal[
+        "target_reached",
+        "evidence_exhausted",
+        "retry_later",
+        "action_required",
+    ]
+    checkpoint: CollectionCheckpoint
+    available_at: str | None = None
+    public_code: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.checkpoint, CollectionCheckpoint):
+            raise TypeError("checkpoint must be a CollectionCheckpoint")
+        if self.checkpoint.schema_version != 4:
+            raise ValueError("collection result requires checkpoint v4")
+        if self.disposition in {"target_reached", "evidence_exhausted"}:
+            if self.available_at is not None or self.public_code is not None:
+                raise ValueError("completed collection cannot contain pause fields")
+            return
+        if self.disposition == "retry_later":
+            if (
+                self.available_at is None
+                or self.public_code != "source_temporarily_unavailable"
+            ):
+                raise ValueError("retry_later requires its exact public contract")
+            _canonical_time(self.available_at)
+            return
+        if self.disposition == "action_required":
+            if self.available_at is not None or self.public_code not in {
+                "provider_authorization_required",
+                "provider_payment_required",
+                "hard_budget_required",
+            }:
+                raise ValueError(
+                    "action_required requires an allowed public code"
+                )
+            return
+        raise ValueError("unsupported collection disposition")
+
+
 @dataclass
 class _Expression:
     dto: PostDTO | CommentDTO | ReplyDTO
@@ -581,7 +639,7 @@ class RealtimeCollector:
         self.feedback_planner = feedback_planner
         self.candidate_profile_service = candidate_profile_service
 
-    def collect(self, ctx) -> CollectionCheckpoint:
+    def collect(self, ctx) -> CollectionCheckpoint | CollectionResult:
         run = ctx.run
         if (
             run.get("status") != "collecting"
@@ -594,6 +652,12 @@ class RealtimeCollector:
             raise ValueError(
                 "formal realtime personas require a real collection mode"
             )
+        raw_checkpoint = ((run.get("step") or {}).get("checkpoint")) or None
+        if (
+            isinstance(raw_checkpoint, dict)
+            and raw_checkpoint.get("schema_version") == 4
+        ):
+            return self._collect_v4(ctx, raw_checkpoint)
         directions = self._directions()
         state = self._restore_state(ctx, directions)
         priorities = {
@@ -638,6 +702,702 @@ class RealtimeCollector:
             self._save_checkpoint(ctx, state, "technical_failure")
             raise
         return self._save_checkpoint(ctx, state, stop_reason)
+
+    def _collect_v4(self, ctx, raw_checkpoint) -> CollectionResult:
+        checkpoint = CollectionCheckpoint.from_dict(raw_checkpoint)
+        state = checkpoint.to_dict()
+        state["stop_reason"] = None
+        self._sync_usage(ctx, state)
+        target = min(
+            int(ctx.config.valid_persona_limit),
+            int(ctx.config.panel.target_size),
+        )
+        if target != int(ctx.config.valid_persona_limit):
+            raise ValueError("v4 valid persona limit must equal panel target")
+
+        while True:
+            checkpoint = self._save_checkpoint(ctx, state, None)
+            action = select_next_action(state, ctx.config, self._now())
+            if isinstance(action, ExecuteWork):
+                result = self._execute_v4_work(
+                    ctx, state, action.work_unit_id, target
+                )
+                if result is not None:
+                    return result
+                continue
+            if isinstance(action, ExpandDirections):
+                result = self._execute_v4_expansion(ctx, state, action)
+                if result is not None:
+                    return result
+                continue
+            if isinstance(action, RetryLater):
+                return CollectionResult(
+                    "retry_later",
+                    checkpoint,
+                    available_at=action.available_at,
+                    public_code="source_temporarily_unavailable",
+                )
+            if isinstance(action, TargetReached):
+                return self._complete_v4(ctx, state, "target_reached")
+            if isinstance(action, EvidenceExhausted):
+                return self._complete_v4(ctx, state, "evidence_exhausted")
+            raise RuntimeError("scheduler returned an unsupported action")
+
+    @staticmethod
+    def _ready_work(kind: str) -> dict[str, Any]:
+        return {
+            "kind": kind,
+            "status": "ready",
+            "retry_cycle": 0,
+            "transient_failure_count": 0,
+            "next_retry_at": None,
+            "last_safe_failure_class": None,
+        }
+
+    def _complete_v4(self, ctx, state, reason) -> CollectionResult:
+        checkpoint = self._save_checkpoint(ctx, state, reason)
+        return CollectionResult(reason, checkpoint)
+
+    @staticmethod
+    def _public_action_code(error: ProviderError) -> str:
+        mapping = {
+            "authentication_failed": "provider_authorization_required",
+            "payment_or_quota_exhausted": "provider_payment_required",
+            "hard_budget_exhausted": "hard_budget_required",
+        }
+        try:
+            return mapping[error.code]
+        except KeyError as exc:
+            raise RuntimeError(
+                "global provider failure has no public action mapping"
+            ) from exc
+
+    def _execute_v4_work(self, ctx, state, work_id, target):
+        work = state["work_unit_state"].get(work_id)
+        if not isinstance(work, dict):
+            raise RuntimeError("scheduled work unit is missing")
+        if work["status"] not in {"ready", "cooling_down"}:
+            raise RuntimeError("scheduled work unit is not executable")
+        provider = (
+            "deepseek"
+            if work["kind"] in {"candidate_profile", "direction_expansion"}
+            else "tikhub"
+        )
+        authorization = authorize_circuit_probe(
+            state["provider_circuit_state"][provider],
+            _safe_fragment(work_id),
+            self._now(),
+        )
+        state["provider_circuit_state"][provider] = authorization["circuit"]
+        if not authorization["authorized"]:
+            work["status"] = "cooling_down"
+            work["next_retry_at"] = authorization["circuit"][
+                "next_probe_at"
+            ]
+            work["last_safe_failure_class"] = "transient_failure"
+            self._save_checkpoint(ctx, state, None)
+            return None
+        try:
+            if work["kind"] == "search":
+                self._execute_v4_search(ctx, state, work_id)
+            elif work["kind"] == "post":
+                self._execute_v4_post(ctx, state, work_id, target)
+            elif work["kind"] == "comments":
+                self._execute_v4_comments(ctx, state, work_id, target)
+            elif work["kind"] == "candidate_profile":
+                self._execute_v4_profile(ctx, state, work_id, target)
+            else:
+                raise RuntimeError(
+                    f"unsupported v4 work kind {work['kind']!r}"
+                )
+        except ProviderError as error:
+            if error.scope == "content_failure":
+                work.update(
+                    {
+                        "status": "exhausted",
+                        "next_retry_at": None,
+                        "last_safe_failure_class": "content_failure",
+                    }
+                )
+                state["recoverable_content_failure_count"] += 1
+                self._save_checkpoint(ctx, state, None)
+                return None
+            if error.scope == "transient_failure":
+                work["transient_failure_count"] += 1
+                work["retry_cycle"] += 1
+                work["status"] = "cooling_down"
+                work["next_retry_at"] = next_retry_at(
+                    self._now(),
+                    work["transient_failure_count"],
+                    error.retry_after_seconds,
+                    ctx.config.resilience,
+                )
+                work["last_safe_failure_class"] = "transient_failure"
+                state["provider_circuit_state"][provider] = (
+                    record_transient_failure(
+                        state["provider_circuit_state"][provider],
+                        _safe_fragment(work_id),
+                        self._now(),
+                        ctx.config.resilience,
+                    )
+                )
+                self._save_checkpoint(ctx, state, None)
+                return None
+            if error.scope == "global_external_failure":
+                work["last_safe_failure_class"] = "global_external_failure"
+                checkpoint = self._save_checkpoint(ctx, state, None)
+                return CollectionResult(
+                    "action_required",
+                    checkpoint,
+                    public_code=self._public_action_code(error),
+                )
+            raise
+        work.update(
+            {
+                "status": "completed",
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+        )
+        state["provider_circuit_state"][provider] = close_circuit(
+            state["provider_circuit_state"][provider]
+        )
+        self._save_checkpoint(ctx, state, None)
+        return None
+
+    def _execute_v4_search(self, ctx, state, work_id) -> None:
+        _kind, direction_id, page_text = work_id.split(":", 2)
+        page_no = int(page_text)
+        direction = next(
+            item
+            for item in state["direction_history"]
+            if item["direction_id"] == direction_id
+        )
+        direction_state = state["direction_state"][direction_id]
+        cursor = direction_state["search_cursor"]
+        cycle = state["work_unit_state"][work_id]["retry_cycle"]
+        page, call_id, call_key = self._provider_direction_call(
+            ctx,
+            state,
+            direction_id,
+            "search_posts",
+            {
+                "query": direction["keyword"],
+                "cursor": cursor,
+                "media_type": "image",
+            },
+            lambda key: self.rednote_client.search_posts(
+                direction["keyword"], cursor, key
+            ),
+            call_key=(
+                f"collect:{ctx.run['id']}:search:{direction_id}:"
+                f"{page_no}:cycle:{cycle}:v3"
+            ),
+        )
+        processed = {
+            post_id
+            for item in state["direction_state"].values()
+            for post_id in item["processed_post_ids"]
+        }
+        for summary in page.posts:
+            self._persist_source(
+                ctx,
+                state,
+                summary,
+                call_id,
+                direction_id,
+                "search_posts",
+                call_key,
+            )
+            post_id = summary.source_post_id
+            if post_id in processed or not self._image_summary(summary):
+                continue
+            direction_state["processed_post_ids"].append(post_id)
+            state["processed_post_count"] += 1
+            state["post_state"][post_id] = {
+                "direction_id": direction_id,
+                "comment_cursor": None,
+                "comment_pages": 0,
+                "usable_unique_personas": 0,
+                "last_page_gain": 0,
+                "has_more": True,
+            }
+            state["work_unit_state"][
+                f"post:{direction_id}:{post_id}"
+            ] = self._ready_work("post")
+            processed.add(post_id)
+        direction_state["search_pages"] += 1
+        direction_state["search_cursor"] = page.cursor if page.has_more else None
+        direction_state["source_exhausted"] = not page.has_more
+        if page.has_more:
+            state["work_unit_state"][
+                f"search:{direction_id}:{page_no + 1}"
+            ] = self._ready_work("search")
+        else:
+            direction["status"] = "exhausted"
+
+    def _execute_v4_post(self, ctx, state, work_id, target) -> None:
+        _kind, direction_id, post_id = work_id.split(":", 2)
+        cycle = state["work_unit_state"][work_id]["retry_cycle"]
+        (detail, author), call_id, call_key = self._provider_direction_call(
+            ctx,
+            state,
+            direction_id,
+            "fetch_post",
+            {"post_id": post_id, "note_kind": "image"},
+            lambda key: self.rednote_client.fetch_post(post_id, key),
+            call_key=(
+                f"collect:{ctx.run['id']}:post:{post_id}:"
+                f"cycle:{cycle}:v3"
+            ),
+        )
+        if (
+            detail.source_post_id != post_id
+            or author.source_account_id != detail.author_account_id
+        ):
+            raise ProviderError(
+                "invalid_response", False, "invalid_response"
+            )
+        if "video" in detail.media_types:
+            state["post_state"][post_id]["has_more"] = False
+            return
+        post_snapshot = self._persist_source(
+            ctx,
+            state,
+            detail,
+            call_id,
+            direction_id,
+            "fetch_post",
+            call_key,
+        )
+        author_snapshot = self._persist_source(
+            ctx,
+            state,
+            author,
+            call_id,
+            direction_id,
+            "fetch_post",
+            call_key,
+        )
+        author_evidence = self.evidence_service.create_account_metadata(
+            author.source_account_id,
+            author_snapshot,
+            self._now(),
+        )
+        post_text = detail.body_text or detail.title
+        self._queue_v4_profile_candidates(
+            ctx,
+            state,
+            direction_id,
+            post_id,
+            self._candidate_from_author(
+                author,
+                detail,
+                post_snapshot,
+                post_text,
+                author_snapshot,
+                author_evidence,
+            ),
+            target,
+        )
+        if len(state["provisional_persona_ids"]) < target:
+            state["work_unit_state"][
+                f"comments:{direction_id}:{post_id}:0"
+            ] = self._ready_work("comments")
+
+    def _execute_v4_comments(self, ctx, state, work_id, target) -> None:
+        _kind, direction_id, post_and_page = work_id.split(":", 2)
+        post_id, page_text = post_and_page.rsplit(":", 1)
+        post_state = state["post_state"][post_id]
+        if int(page_text) != post_state["comment_pages"]:
+            raise RuntimeError("comment work page does not match checkpoint")
+        loader = getattr(self.evidence_service, "snapshot_for_post", None)
+        if not callable(loader):
+            raise ValueError(
+                "resuming comment pagination requires post context lookup"
+            )
+        post_snapshot, post_text = loader(ctx.run["id"], post_id)
+        self._collect_v4_comment_page(
+            ctx, state, direction_id, post_id, post_snapshot, post_text
+        )
+        if (
+            len(state["provisional_persona_ids"]) < target
+            and post_state["has_more"]
+            and post_state["last_page_gain"] > 0
+        ):
+            state["work_unit_state"][
+                f"comments:{direction_id}:{post_id}:"
+                f"{post_state['comment_pages']}"
+            ] = self._ready_work("comments")
+
+    def _collect_v4_comment_page(
+        self,
+        ctx,
+        state,
+        direction_id,
+        post_id,
+        post_snapshot,
+        post_text,
+    ) -> None:
+        post_state = state["post_state"][post_id]
+        cursor = post_state["comment_cursor"]
+        page_no = post_state["comment_pages"]
+        work_id = f"comments:{direction_id}:{post_id}:{page_no}"
+        cycle = state["work_unit_state"][work_id]["retry_cycle"]
+        page, call_id, call_key = self._provider_direction_call(
+            ctx,
+            state,
+            direction_id,
+            "fetch_comments",
+            {
+                "post_id": post_id,
+                "cursor": cursor,
+                "sort": "like_count",
+                "include_embedded_replies": True,
+            },
+            lambda key: self.rednote_client.fetch_comments(
+                post_id, cursor, key
+            ),
+            call_key=(
+                f"collect:{ctx.run['id']}:comments:{post_id}:{page_no}:"
+                f"cycle:{cycle}:v3"
+            ),
+        )
+        candidates = self._candidates_from_comments(
+            ctx,
+            state,
+            page.comments,
+            call_id,
+            direction_id,
+            call_key,
+            post_snapshot,
+            post_text,
+        )
+        queued = self._queue_v4_profile_candidates(
+            ctx,
+            state,
+            direction_id,
+            post_id,
+            candidates,
+        )
+        post_state["comment_pages"] += 1
+        state["comment_page_count"] += 1
+        post_state["comment_cursor"] = page.cursor if page.has_more else None
+        post_state["has_more"] = bool(page.has_more)
+        post_state["last_page_gain"] = queued
+
+    def _queue_v4_profile_candidates(
+        self,
+        ctx,
+        state,
+        direction_id,
+        post_id,
+        candidates,
+        target=None,
+    ) -> int:
+        if target is None:
+            target = int(ctx.config.valid_persona_limit)
+        pending = self._prepare_profile_candidates(
+            ctx, state, direction_id, candidates
+        )
+        queued = 0
+        for candidate, packet in pending:
+            if len(state["provisional_persona_ids"]) >= target:
+                break
+            profile_state = state["candidate_profile_state"].setdefault(
+                candidate.source_account_id, {}
+            )
+            if profile_state.get("pending_profile") is not None:
+                continue
+            prefix = (
+                f"candidate-profile:"
+                f"{_safe_fragment(candidate.source_account_id)}:"
+            )
+            sequence = 1 + sum(
+                1
+                for existing_id in state["work_unit_state"]
+                if existing_id.startswith(prefix)
+            )
+            work_id = f"{prefix}{sequence}"
+            profile_state["pending_profile"] = {
+                "work_unit_id": work_id,
+                "direction_id": direction_id,
+                "post_id": post_id,
+                "candidate_id": packet.candidate_id,
+                "display_name": candidate.display_name,
+                "post_evidence_ref": packet.post_evidence_ref,
+                "expression_context_refs": {
+                    ref: list(context_refs)
+                    for ref, context_refs in packet.expression_context_refs.items()
+                },
+                "allowed_evidence_refs": sorted(
+                    packet.allowed_evidence_refs
+                ),
+                "account_snapshot_id": candidate.account_snapshot_id,
+                "account_evidence_id": candidate.account_evidence_id,
+            }
+            state["work_unit_state"][work_id] = self._ready_work(
+                "candidate_profile"
+            )
+            queued += 1
+        return queued
+
+    def _execute_v4_profile(self, ctx, state, work_id, target) -> None:
+        account_id = None
+        pending = None
+        for candidate_account_id, profile_state in (
+            state["candidate_profile_state"].items()
+        ):
+            candidate_pending = profile_state.get("pending_profile")
+            if (
+                isinstance(candidate_pending, dict)
+                and candidate_pending.get("work_unit_id") == work_id
+            ):
+                account_id = candidate_account_id
+                pending = candidate_pending
+                break
+        if account_id is None or pending is None:
+            raise RuntimeError("candidate profile work has no durable payload")
+        contexts = {
+            ref: tuple(context_refs)
+            for ref, context_refs in pending[
+                "expression_context_refs"
+            ].items()
+        }
+        loader_contexts = {
+            **contexts,
+            pending["post_evidence_ref"]: (),
+        }
+        evidence = self.evidence_service.load_candidate_evidence_texts(
+            account_id,
+            loader_contexts,
+        )
+        packet = CandidateEvidencePacket(
+            candidate_id=pending["candidate_id"],
+            source_account_id=account_id,
+            display_name=pending["display_name"],
+            post_evidence_ref=pending["post_evidence_ref"],
+            evidence_text_by_ref=evidence,
+            expression_context_refs=contexts,
+            allowed_evidence_refs=frozenset(
+                pending["allowed_evidence_refs"]
+            ),
+        )
+        candidate = _Candidate(
+            account_id,
+            pending["display_name"],
+            "",
+            pending["post_evidence_ref"],
+            evidence[pending["post_evidence_ref"]],
+            [],
+            account_snapshot_id=pending["account_snapshot_id"],
+            account_evidence_id=pending["account_evidence_id"],
+        )
+
+        def guard_request():
+            self._sync_usage(ctx, state)
+            self._guard_external(
+                ctx, state, "deepseek", "candidate_profile_batch"
+            )
+
+        service = self._profile_service(ctx)
+        if isinstance(service, CandidateProfileBatchService):
+            results = service.profile(
+                (packet,),
+                self.query_plan.persona_dimension_schema,
+                before_request=guard_request,
+                retry_cycle=state["work_unit_state"][work_id][
+                    "retry_cycle"
+                ],
+            )
+        else:
+            guard_request()
+            results = service.profile(
+                (packet,), self.query_plan.persona_dimension_schema
+            )
+        self._sync_usage(ctx, state)
+        result = results[packet.candidate_id]
+        if isinstance(result, CandidateProfileFailure):
+            self._record_candidate(
+                ctx,
+                candidate,
+                "ambiguous",
+                result.error_code,
+                None,
+                {
+                    "filter_stage": "candidate_profile",
+                    "allowed_evidence_refs": sorted(
+                        packet.allowed_evidence_refs
+                    ),
+                },
+            )
+            self._mark_observed(state, account_id, "technical_failure")
+        else:
+            before = state["direction_state"][pending["direction_id"]][
+                "usable_unique_personas"
+            ]
+            self._persist_profile(
+                ctx,
+                state,
+                pending["direction_id"],
+                candidate,
+                packet,
+                result,
+                target,
+            )
+            gained = (
+                state["direction_state"][pending["direction_id"]][
+                    "usable_unique_personas"
+                ]
+                - before
+            )
+            if pending["post_id"] in state["post_state"]:
+                state["post_state"][pending["post_id"]][
+                    "usable_unique_personas"
+                ] += gained
+        state["candidate_profile_state"][account_id].pop(
+            "pending_profile", None
+        )
+
+    def _execute_v4_expansion(self, ctx, state, action):
+        work_id = f"direction-expansion:{action.expansion_round}"
+        state["work_unit_state"].setdefault(
+            work_id, self._ready_work("direction_expansion")
+        )
+        planner = self.feedback_planner
+        if planner is None:
+            raise RuntimeError(
+                "v4 direction expansion requires a query planner"
+            )
+        authorization = authorize_circuit_probe(
+            state["provider_circuit_state"]["deepseek"],
+            _safe_fragment(work_id),
+            self._now(),
+        )
+        state["provider_circuit_state"]["deepseek"] = authorization[
+            "circuit"
+        ]
+        if not authorization["authorized"]:
+            work = state["work_unit_state"][work_id]
+            work["status"] = "cooling_down"
+            work["next_retry_at"] = authorization["circuit"][
+                "next_probe_at"
+            ]
+            work["last_safe_failure_class"] = "transient_failure"
+            self._save_checkpoint(ctx, state, None)
+            return None
+        yield_summary = {
+            "remaining_target": (
+                int(ctx.config.valid_persona_limit)
+                - len(state["provisional_persona_ids"])
+            ),
+            "direction_history": _copy_json(state["direction_history"]),
+            "direction_yield": _copy_json(state["direction_state"]),
+        }
+        original_directions = {
+            item.direction_id: item
+            for item in self.query_plan.search_directions
+        }
+        history_plan = replace(
+            self.query_plan,
+            search_directions=tuple(
+                original_directions.get(item["direction_id"])
+                or SearchDirection(
+                    item["direction_id"],
+                    item["keyword"],
+                    "adaptive evidence direction",
+                    "new author or commenter expressions",
+                    item["priority"],
+                )
+                for item in state["direction_history"]
+            ),
+        )
+        try:
+            expansion = planner.expand(
+                history_plan,
+                ctx.plan["output_locale"],
+                yield_summary,
+                action.expansion_round,
+                action.slot_count,
+                retry_cycle=state["work_unit_state"][work_id][
+                    "retry_cycle"
+                ],
+            )
+        except ProviderError as error:
+            work = state["work_unit_state"][work_id]
+            state["expansion_round"] = action.expansion_round
+            if error.scope == "content_failure":
+                work.update(
+                    {
+                        "status": "exhausted",
+                        "next_retry_at": None,
+                        "last_safe_failure_class": "content_failure",
+                    }
+                )
+                state["recoverable_content_failure_count"] += 1
+                self._save_checkpoint(ctx, state, None)
+                if action.expansion_round >= 3:
+                    raise
+                return None
+            if error.scope == "transient_failure":
+                work["transient_failure_count"] += 1
+                work["retry_cycle"] += 1
+                work["status"] = "cooling_down"
+                work["next_retry_at"] = next_retry_at(
+                    self._now(),
+                    work["transient_failure_count"],
+                    error.retry_after_seconds,
+                    ctx.config.resilience,
+                )
+                work["last_safe_failure_class"] = "transient_failure"
+                state["provider_circuit_state"]["deepseek"] = (
+                    record_transient_failure(
+                        state["provider_circuit_state"]["deepseek"],
+                        _safe_fragment(work_id),
+                        self._now(),
+                        ctx.config.resilience,
+                    )
+                )
+                self._save_checkpoint(ctx, state, None)
+                return None
+            if error.scope == "global_external_failure":
+                work["last_safe_failure_class"] = "global_external_failure"
+                checkpoint = self._save_checkpoint(ctx, state, None)
+                return CollectionResult(
+                    "action_required",
+                    checkpoint,
+                    public_code=self._public_action_code(error),
+                )
+            raise
+        state["expansion_round"] = action.expansion_round
+        if expansion.no_new_direction:
+            state["planner_exhausted"] = True
+        for direction in expansion.directions:
+            state["direction_history"].append(
+                {
+                    "direction_id": direction.direction_id,
+                    "keyword": direction.keyword,
+                    "priority": direction.initial_priority,
+                    "status": "active",
+                }
+            )
+            state["direction_state"][direction.direction_id] = {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": False,
+            }
+            state["work_unit_state"][
+                f"search:{direction.direction_id}:0"
+            ] = self._ready_work("search")
+        state["work_unit_state"][work_id]["status"] = "completed"
+        state["provider_circuit_state"]["deepseek"] = close_circuit(
+            state["provider_circuit_state"]["deepseek"]
+        )
+        self._save_checkpoint(ctx, state, None)
+        return None
 
     def _directions(self) -> list[dict[str, Any]]:
         raw = getattr(self.query_plan, "search_directions", None)
@@ -709,9 +1469,8 @@ class RealtimeCollector:
         return state
 
     def _checkpoint(self, state, stop_reason):
-        return CollectionCheckpoint.from_dict(
-            {
-                "schema_version": 3,
+        payload = {
+                "schema_version": state["schema_version"],
                 "direction_state": state["direction_state"],
                 "post_state": state["post_state"],
                 "observed_account_ids": state["observed_account_ids"],
@@ -733,7 +1492,21 @@ class RealtimeCollector:
                 ],
                 "stop_reason": stop_reason,
                 "started_at": state["started_at"],
-            },
+            }
+        if state["schema_version"] == 4:
+            payload.update(
+                {
+                    "direction_history": state["direction_history"],
+                    "work_unit_state": state["work_unit_state"],
+                    "provider_circuit_state": state[
+                        "provider_circuit_state"
+                    ],
+                    "expansion_round": state["expansion_round"],
+                    "planner_exhausted": state["planner_exhausted"],
+                }
+            )
+        return CollectionCheckpoint.from_dict(
+            payload,
             expected_direction_ids=tuple(state["direction_state"]),
         )
 
@@ -1178,54 +1951,9 @@ class RealtimeCollector:
     def _profile_candidates(
         self, ctx, state, direction_id, post_id, candidates, target
     ) -> None:
-        pending: list[tuple[_Candidate, CandidateEvidencePacket]] = []
-        for candidate in candidates:
-            texts = tuple(
-                (
-                    expression.dto.body_text
-                    if isinstance(expression.dto, PostDTO)
-                    else expression.dto.text
-                )
-                for expression in candidate.expressions
-            )
-            decision = deterministic_filter(
-                FilterCandidate(
-                    source_account_id=candidate.source_account_id,
-                    nickname=candidate.display_name,
-                    bio_text=candidate.bio_text,
-                    expressions=texts,
-                    direction_query=direction_id,
-                )
-            )
-            if decision.status != "accepted":
-                self._record_candidate(
-                    ctx,
-                    candidate,
-                    "rejected",
-                    decision.reason_code,
-                    None,
-                    {
-                        "filter_stage": "quality",
-                        "allowed_evidence_refs": [
-                            item.evidence_id
-                            for item in candidate.expressions
-                            if item.evidence_id
-                        ],
-                    },
-                )
-                self._mark_observed(
-                    state, candidate.source_account_id, "invalid"
-                )
-                continue
-            packet = self._packet(candidate)
-            packet = self._merge_prior_expressions(
-                state,
-                candidate,
-                packet,
-            )
-            if packet is None:
-                continue
-            pending.append((candidate, packet))
+        pending = self._prepare_profile_candidates(
+            ctx, state, direction_id, candidates
+        )
 
         if not pending or len(state["provisional_persona_ids"]) >= target:
             return
@@ -1238,7 +1966,8 @@ class RealtimeCollector:
         def guard_request():
             self._sync_usage(ctx, state)
             if (
-                state["model_calls_made"]
+                state["schema_version"] != 4
+                and state["model_calls_made"]
                 >= ctx.config.budget.soft_model_calls
             ):
                 raise _StopCollection("model_budget")
@@ -1316,6 +2045,59 @@ class RealtimeCollector:
                 self._save_checkpoint(ctx, state, None)
         finally:
             self._sync_usage(ctx, state)
+
+    def _prepare_profile_candidates(
+        self, ctx, state, direction_id, candidates
+    ):
+        pending: list[tuple[_Candidate, CandidateEvidencePacket]] = []
+        for candidate in candidates:
+            texts = tuple(
+                (
+                    expression.dto.body_text
+                    if isinstance(expression.dto, PostDTO)
+                    else expression.dto.text
+                )
+                for expression in candidate.expressions
+            )
+            decision = deterministic_filter(
+                FilterCandidate(
+                    source_account_id=candidate.source_account_id,
+                    nickname=candidate.display_name,
+                    bio_text=candidate.bio_text,
+                    expressions=texts,
+                    direction_query=direction_id,
+                )
+            )
+            if decision.status != "accepted":
+                self._record_candidate(
+                    ctx,
+                    candidate,
+                    "rejected",
+                    decision.reason_code,
+                    None,
+                    {
+                        "filter_stage": "quality",
+                        "allowed_evidence_refs": [
+                            item.evidence_id
+                            for item in candidate.expressions
+                            if item.evidence_id
+                        ],
+                    },
+                )
+                self._mark_observed(
+                    state, candidate.source_account_id, "invalid"
+                )
+                continue
+            packet = self._packet(candidate)
+            packet = self._merge_prior_expressions(
+                state,
+                candidate,
+                packet,
+            )
+            if packet is None:
+                continue
+            pending.append((candidate, packet))
+        return pending
 
     def _packet(self, candidate):
         evidence = {
@@ -1687,6 +2469,8 @@ class RealtimeCollector:
     def _guard_non_call(self, ctx, state):
         if ctx.repo.is_cancel_requested(ctx.run["id"]):
             raise _StopCollection("cancelled")
+        if state.get("schema_version") == 4:
+            return
         if (
             _seconds_between(state["started_at"], self._now())
             >= ctx.config.collection.time_limit_seconds
@@ -1700,6 +2484,12 @@ class RealtimeCollector:
                 ctx.run["id"], provider, operation, ctx.config
             )
         except ProviderBudgetExceeded:
+            if state.get("schema_version") == 4:
+                raise ProviderError(
+                    "hard_budget_exhausted",
+                    False,
+                    "hard_budget_exhausted",
+                ) from None
             reason = (
                 "provider_budget" if provider == "tikhub" else "model_budget"
             )
@@ -1772,6 +2562,8 @@ class RealtimeCollector:
         )
         if completed is None:
             if (
+                state.get("schema_version") != 4
+                and
                 state["provider_calls_made"]
                 >= ctx.config.budget.soft_provider_calls
             ):

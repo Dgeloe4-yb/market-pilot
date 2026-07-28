@@ -10,14 +10,23 @@ from types import SimpleNamespace
 from research.collector_service import CollectionCheckpoint
 from research.scheduler import (
     DirectionStats,
+    EvidenceExhausted,
+    ExecuteWork,
+    ExpandDirections,
     PostState,
+    RetryLater,
+    TargetReached,
     WorkUnit,
     compare_roi,
     credit_usable_account,
     post_can_continue,
     select_direction,
+    select_next_action,
     select_next_work,
 )
+
+
+NOW = "2026-07-28T08:00:00Z"
 
 
 def config():
@@ -30,6 +39,7 @@ def config():
             max_posts_per_run=30,
         ),
         valid_persona_limit=200,
+        query_planner=SimpleNamespace(max_directions=5),
     )
 
 
@@ -89,6 +99,224 @@ def checkpoint_payload(**changes):
 
 
 class RealtimeSchedulerTests(unittest.TestCase):
+    def test_target_200_has_absolute_priority_over_all_other_work(self):
+        state = state_with_three_directions()
+        state.update({
+            "provisional_persona_ids": [
+                f"persona-{index}" for index in range(200)
+            ],
+            "direction_history": [
+                {
+                    "direction_id": direction_id,
+                    "keyword": direction_id,
+                    "priority": index,
+                    "status": "active",
+                }
+                for index, direction_id in enumerate(
+                    ("d1", "d2", "d3"), start=1
+                )
+            ],
+            "work_unit_state": {
+                "search:d1:0": {
+                    "kind": "search",
+                    "status": "ready",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                }
+            },
+            "planner_exhausted": False,
+            "expansion_round": 0,
+        })
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            TargetReached(),
+        )
+
+    def test_transient_d04_does_not_block_ready_d05(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                "d04": direction(4),
+                "d05": direction(5),
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d04",
+                    "keyword": "方向四",
+                    "priority": 4,
+                    "status": "active",
+                },
+                {
+                    "direction_id": "d05",
+                    "keyword": "方向五",
+                    "priority": 5,
+                    "status": "active",
+                },
+            ],
+            "post_state": {},
+            "work_unit_state": {
+                "search:d04:0": {
+                    "kind": "search",
+                    "status": "cooling_down",
+                    "retry_cycle": 1,
+                    "transient_failure_count": 1,
+                    "next_retry_at": "2026-07-28T08:01:00Z",
+                    "last_safe_failure_class": "transient_failure",
+                },
+                "search:d05:0": {
+                    "kind": "search",
+                    "status": "ready",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                },
+            },
+            "planner_exhausted": True,
+            "expansion_round": 1,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork("search:d05:0"),
+        )
+
+    def test_all_cooling_returns_earliest_retry_without_sleeping(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index) for index in range(1, 6)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"方向{index}",
+                    "priority": index,
+                    "status": "active",
+                }
+                for index in range(1, 6)
+            ],
+            "post_state": {},
+            "work_unit_state": {
+                "search:d01:0": {
+                    "kind": "search",
+                    "status": "cooling_down",
+                    "retry_cycle": 1,
+                    "transient_failure_count": 1,
+                    "next_retry_at": "2026-07-28T08:02:00Z",
+                    "last_safe_failure_class": "transient_failure",
+                },
+                "search:d02:0": {
+                    "kind": "search",
+                    "status": "cooling_down",
+                    "retry_cycle": 1,
+                    "transient_failure_count": 1,
+                    "next_retry_at": "2026-07-28T08:01:00Z",
+                    "last_safe_failure_class": "transient_failure",
+                },
+            },
+            "planner_exhausted": True,
+            "expansion_round": 1,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            RetryLater("2026-07-28T08:01:00Z"),
+        )
+
+    def test_exhausted_slot_requests_one_batched_expansion(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index, exhausted=True)
+                for index in range(1, 4)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"方向{index}",
+                    "priority": index,
+                    "status": "exhausted",
+                }
+                for index in range(1, 4)
+            ],
+            "post_state": {},
+            "work_unit_state": {},
+            "planner_exhausted": False,
+            "expansion_round": 1,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExpandDirections(slot_count=2, expansion_round=2),
+        )
+
+    def test_five_directions_never_request_a_sixth_slot(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index, exhausted=True)
+                for index in range(1, 6)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"方向{index}",
+                    "priority": index,
+                    "status": "exhausted",
+                }
+                for index in range(1, 6)
+            ],
+            "post_state": {},
+            "work_unit_state": {},
+            "planner_exhausted": True,
+            "expansion_round": 2,
+        }
+
+        self.assertNotIsInstance(
+            select_next_action(state, config(), NOW),
+            ExpandDirections,
+        )
+
+    def test_evidence_exhausted_requires_no_ready_no_cooling_and_no_new(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index, exhausted=True)
+                for index in range(1, 6)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"方向{index}",
+                    "priority": index,
+                    "status": "exhausted",
+                }
+                for index in range(1, 6)
+            ],
+            "post_state": {},
+            "work_unit_state": {
+                "search:d1:0": {
+                    "kind": "search",
+                    "status": "exhausted",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": "content_failure",
+                }
+            },
+            "planner_exhausted": True,
+            "expansion_round": 2,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            EvidenceExhausted(),
+        )
+
     def test_roi_counts_new_usable_accounts_over_real_tikhub_calls(self):
         high = DirectionStats(
             "d1", usable_unique=12, provider_calls=6, posts=2,

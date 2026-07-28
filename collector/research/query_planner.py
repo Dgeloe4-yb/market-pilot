@@ -128,6 +128,37 @@ _QUERY_PLAN_SCHEMA = {
     "additionalProperties": False,
 }
 
+_EXPANSION_SCHEMA = {
+    "type": "object",
+    "required": ["directions", "no_new_direction"],
+    "properties": {
+        "directions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [
+                    "keyword",
+                    "intent_internal",
+                    "expected_signal_internal",
+                    "initial_priority",
+                ],
+                "properties": {
+                    "keyword": {"type": "string"},
+                    "intent_internal": {"type": "string"},
+                    "expected_signal_internal": {"type": "string"},
+                    "initial_priority": {
+                        "type": "integer",
+                        "enum": [1, 2, 3, 4, 5],
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        "no_new_direction": {"type": "boolean"},
+    },
+    "additionalProperties": False,
+}
+
 
 @dataclass(frozen=True)
 class RequestedSource:
@@ -194,6 +225,25 @@ class QueryPlan:
                 self, "search_directions", self.persona_dimension_schema
             )
             object.__setattr__(self, "persona_dimension_schema", ())
+
+
+@dataclass(frozen=True)
+class DirectionExpansion:
+    directions: tuple[SearchDirection, ...]
+    no_new_direction: bool
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.directions, tuple) or any(
+            not isinstance(item, SearchDirection)
+            for item in self.directions
+        ):
+            raise TypeError("directions must contain SearchDirection values")
+        if type(self.no_new_direction) is not bool:
+            raise TypeError("no_new_direction must be a boolean")
+        if self.no_new_direction != (not self.directions):
+            raise ValueError(
+                "no_new_direction must match whether directions are empty"
+            )
 
 
 def _invalid_response() -> ProviderError:
@@ -433,6 +483,27 @@ _FORBIDDEN_KEYWORD_MARKERS = (
 )
 
 
+def _validated_keyword(
+    value: Any,
+    original_query: str,
+    normalized_keywords: set[str],
+) -> str:
+    keyword = _required_text(value)
+    normalized_keyword = _normalized_literal(keyword)
+    if (
+        not _has_chinese(keyword)
+        or len(keyword) > 20
+        or len(keyword.split()) > 4
+        or _KEYWORD_PUNCTUATION.search(keyword)
+        or original_query in keyword
+        or any(marker in keyword for marker in _FORBIDDEN_KEYWORD_MARKERS)
+        or normalized_keyword in normalized_keywords
+    ):
+        raise ValueError("provider keyword is polluted or duplicated")
+    normalized_keywords.add(normalized_keyword)
+    return keyword
+
+
 def _v2_plan_payload(plan: QueryPlan) -> dict[str, Any]:
     return {
         "research_question": plan.research_question,
@@ -587,19 +658,11 @@ def _project_v2_plan(
         item = _exact_object(raw_direction, _DIRECTION_FIELDS)
         direction_id = _required_text(item["direction_id"])
         provided_direction_ids.append(direction_id)
-        keyword = _required_text(item["keyword"])
-        normalized_keyword = _normalized_literal(keyword)
-        if (
-            not _has_chinese(keyword)
-            or len(keyword) > 20
-            or len(keyword.split()) > 4
-            or _KEYWORD_PUNCTUATION.search(keyword)
-            or original_query in keyword
-            or any(marker in keyword for marker in _FORBIDDEN_KEYWORD_MARKERS)
-            or normalized_keyword in normalized_keywords
-        ):
-            raise ValueError("provider keyword is polluted or duplicated")
-        normalized_keywords.add(normalized_keyword)
+        keyword = _validated_keyword(
+            item["keyword"],
+            original_query,
+            normalized_keywords,
+        )
         priority = item["initial_priority"]
         if (
             type(priority) is not int
@@ -650,6 +713,63 @@ def _project_v2_plan(
         persona_dimension_schema=tuple(dimensions),
         search_directions=tuple(directions),
     )
+
+
+def _project_direction_expansion(
+    data: Any,
+    existing_plan: QueryPlan,
+    expansion_round: int,
+    slot_count: int,
+) -> DirectionExpansion:
+    root = _exact_object(data, {"directions", "no_new_direction"})
+    raw_directions = root["directions"]
+    no_new_direction = root["no_new_direction"]
+    if type(no_new_direction) is not bool or not isinstance(
+        raw_directions, list
+    ):
+        raise TypeError("direction expansion result is invalid")
+    if no_new_direction:
+        if raw_directions:
+            raise ValueError("no-new expansion must not contain directions")
+        return DirectionExpansion((), True)
+    if not 1 <= len(raw_directions) <= slot_count:
+        raise ValueError("direction expansion exceeds its open slots")
+
+    normalized_keywords = {
+        _normalized_literal(item.keyword)
+        for item in existing_plan.search_directions
+    }
+    directions = []
+    start = len(existing_plan.search_directions) + 1
+    for offset, raw_direction in enumerate(raw_directions):
+        item = _exact_object(
+            raw_direction,
+            {
+                "keyword",
+                "intent_internal",
+                "expected_signal_internal",
+                "initial_priority",
+            },
+        )
+        priority = item["initial_priority"]
+        if type(priority) is not int or not 1 <= priority <= 5:
+            raise ValueError("direction priority is invalid")
+        directions.append(
+            SearchDirection(
+                direction_id=f"d{start + offset:02d}",
+                keyword=_validated_keyword(
+                    item["keyword"],
+                    existing_plan.research_question,
+                    normalized_keywords,
+                ),
+                intent_internal=_required_text(item["intent_internal"]),
+                expected_signal_internal=_required_text(
+                    item["expected_signal_internal"]
+                ),
+                initial_priority=priority,
+            )
+        )
+    return DirectionExpansion(tuple(directions), False)
 
 
 def restore_query_plan(
@@ -783,8 +903,10 @@ class QueryPlanner:
         output_locale: str,
         yield_summary: dict[str, Any],
         expansion_round: int,
-    ) -> tuple[SearchDirection, ...]:
-        """V2 plans all directions once; later yield never triggers DeepSeek."""
+        slot_count: int | None = None,
+        retry_cycle: int = 0,
+    ) -> DirectionExpansion:
+        """Request one atomic batch of new directions for open slots."""
 
         if not isinstance(existing_plan, QueryPlan):
             raise TypeError("existing_plan must be a QueryPlan")
@@ -794,7 +916,87 @@ class QueryPlanner:
             raise TypeError("yield_summary must be a JSON object")
         if type(expansion_round) is not int or expansion_round < 1:
             raise ValueError("expansion_round must be a positive integer")
+        if type(retry_cycle) is not int or retry_cycle < 0:
+            raise ValueError("retry_cycle must be a non-negative integer")
         if not 1 <= len(existing_plan.search_directions) <= self.max_directions:
             raise ValueError("existing_plan direction count is outside the budget")
-
-        return ()
+        remaining = self.max_directions - len(existing_plan.search_directions)
+        if slot_count is None:
+            slot_count = remaining
+        if type(slot_count) is not int or slot_count < 1:
+            if remaining == 0 and slot_count == 0:
+                return DirectionExpansion((), True)
+            raise ValueError("slot_count must be a positive integer")
+        if slot_count > remaining:
+            raise ValueError("slot_count exceeds the direction budget")
+        try:
+            yield_json = json.dumps(
+                yield_summary,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError):
+            raise ValueError("yield_summary must be finite JSON") from None
+        plan_payload = _v2_plan_payload(existing_plan)
+        dimensions_json = json.dumps(
+            plan_payload["persona_dimension_schema"],
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        historical_keywords = json.dumps(
+            [item.keyword for item in existing_plan.search_directions],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        request = ModelRequest(
+            call_key=(
+                f"query-planner:{self.study_run_id}:expand:"
+                f"{expansion_round}:cycle:{retry_cycle}:v3"
+            ),
+            operation="query_plan_expand",
+            messages=(
+                {
+                    "role": "system",
+                    "content": (
+                        "Expand a REDnote image-post research plan with short "
+                        "Chinese tag-level search keywords only. The complete "
+                        "question is planning context, never a provider keyword. "
+                        "Use the frozen Persona dimensions and seek author post "
+                        "text plus commenter expressions from the same post. "
+                        "Do not add unsupported target constraints. Return "
+                        "strict JSON; set no_new_direction=true only when no "
+                        "non-duplicate evidence direction remains."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"output_locale={output_locale}\n"
+                        f"open_slots={slot_count}\n"
+                        f"expansion_round={expansion_round}\n"
+                        "original_research_question="
+                        f"{existing_plan.research_question}\n"
+                        "persona_dimension_schema="
+                        f"{dimensions_json}\n"
+                        f"historical_keywords={historical_keywords}\n"
+                        f"yield_summary={yield_json}"
+                    ),
+                },
+            ),
+            max_tokens=self.max_tokens,
+            temperature=0,
+            json_schema=_EXPANSION_SCHEMA,
+        )
+        result = self.model_client.generate_json(request)
+        try:
+            return _project_direction_expansion(
+                result.data,
+                existing_plan,
+                expansion_round,
+                slot_count,
+            )
+        except (TypeError, ValueError, KeyError):
+            raise _invalid_response() from None

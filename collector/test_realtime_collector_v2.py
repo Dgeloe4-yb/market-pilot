@@ -7,7 +7,11 @@ import unittest
 from types import SimpleNamespace
 
 from research.candidate_profiles import CandidateProfile, DimensionValue
-from research.collector_service import CollectionCheckpoint, RealtimeCollector
+from research.collector_service import (
+    CollectionCheckpoint,
+    CollectionResult,
+    RealtimeCollector,
+)
 from research.dto import (
     AccountDTO,
     CommentDTO,
@@ -20,6 +24,7 @@ from research.errors import ProviderError
 from research.filters import should_fetch_account
 from research.pipeline import StepContext
 from research.query_planner import (
+    DirectionExpansion,
     PersonaDimension,
     QueryPlan,
     RequestedSource,
@@ -114,6 +119,14 @@ def config(*, target=10, soft_provider_calls=100):
         budget=SimpleNamespace(
             soft_provider_calls=soft_provider_calls,
             soft_model_calls=100,
+        ),
+        query_planner=SimpleNamespace(max_directions=5),
+        resilience=SimpleNamespace(
+            initial_backoff_seconds=30,
+            max_backoff_seconds=600,
+            circuit_failure_threshold=3,
+            circuit_window_seconds=60,
+            max_retry_after_seconds=600,
         ),
         collection=SimpleNamespace(time_limit_seconds=1800),
         retention=SimpleNamespace(candidate_days=7),
@@ -488,6 +501,49 @@ class FakeProfiler:
             yield self.profile(packets[offset : offset + 8], dimensions)
 
 
+class FailOnceProfiler(FakeProfiler):
+    def __init__(self, repo):
+        super().__init__(repo)
+        self.failed = False
+
+    def profile(self, packets, dimensions):
+        if not self.failed:
+            self.failed = True
+            self.repo.usage["model_calls_made"] += 1
+            raise ProviderError(
+                "provider_unavailable",
+                True,
+                "provider_unavailable",
+            )
+        return super().profile(packets, dimensions)
+
+
+class NoNewDirectionPlanner:
+    def __init__(self):
+        self.calls = []
+
+    def expand(
+        self,
+        existing_plan,
+        output_locale,
+        yield_summary,
+        expansion_round,
+        slot_count,
+        retry_cycle=0,
+    ):
+        self.calls.append(
+            (
+                existing_plan,
+                output_locale,
+                yield_summary,
+                expansion_round,
+                slot_count,
+                retry_cycle,
+            )
+        )
+        return DirectionExpansion((), True)
+
+
 class Clock:
     def now(self):
         return NOW
@@ -504,6 +560,8 @@ def build(
     cohort_eligibility="evidenced",
     accounts=None,
     search_results=None,
+    profiler_factory=None,
+    feedback_planner=None,
 ):
     repo = FakeRepository()
     rednote = FakeREDnote(
@@ -516,8 +574,12 @@ def build(
     )
     evidence = FakeEvidence()
     personas = FakePersonaService()
-    profiler = FakeProfiler(
-        repo, cohort_eligibility=cohort_eligibility
+    profiler = (
+        profiler_factory(repo)
+        if profiler_factory is not None
+        else FakeProfiler(
+            repo, cohort_eligibility=cohort_eligibility
+        )
     )
     query_plan = query_plan or plan()
     collector = RealtimeCollector(
@@ -527,6 +589,7 @@ def build(
         persona_service=personas,
         query_plan=query_plan,
         clock=Clock(),
+        feedback_planner=feedback_planner,
         candidate_profile_service=profiler,
     )
     ctx = StepContext(
@@ -552,6 +615,246 @@ def build(
 
 
 class RealtimeCollectorV2ContractTests(unittest.TestCase):
+    def test_collection_result_enforces_terminal_retry_and_action_contracts(self):
+        checkpoint = CollectionCheckpoint.from_dict(valid_v4_checkpoint())
+
+        for disposition in ("target_reached", "evidence_exhausted"):
+            with self.subTest(disposition=disposition):
+                result = CollectionResult(disposition, checkpoint)
+                self.assertEqual(result.disposition, disposition)
+        retry = CollectionResult(
+            "retry_later",
+            checkpoint,
+            available_at="2026-07-28T08:00:30Z",
+            public_code="source_temporarily_unavailable",
+        )
+        self.assertEqual(retry.available_at, "2026-07-28T08:00:30Z")
+        for kwargs in (
+            {"disposition": "retry_later"},
+            {
+                "disposition": "retry_later",
+                "available_at": "2026-07-28T08:00:30Z",
+                "public_code": "provider_payment_required",
+            },
+            {
+                "disposition": "action_required",
+                "public_code": "source_temporarily_unavailable",
+            },
+            {
+                "disposition": "target_reached",
+                "public_code": "provider_authorization_required",
+            },
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    CollectionResult(checkpoint=checkpoint, **kwargs)
+
+    def test_b784_topology_continues_after_d04_transient_and_runs_d05(self):
+        keywords = tuple(f"keyword-{index}" for index in range(1, 6))
+        usable = post("post-5", "author-5", "direct useful expression")
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={"post-5": usable},
+            search_results={
+                ("keyword-4", None): ProviderError(
+                    "provider_unavailable",
+                    True,
+                    "provider_unavailable",
+                ),
+                ("keyword-5", None): SearchPageDTO(
+                    "rednote", (usable,), None, False, NOW
+                ),
+            },
+            query_plan=plan(keywords=keywords),
+            target=1,
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["direction_state"] = {
+            f"direction-{index}": {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": index <= 3,
+            }
+            for index in range(1, 6)
+        }
+        checkpoint["direction_history"] = [
+            {
+                "direction_id": f"direction-{index}",
+                "keyword": f"keyword-{index}",
+                "priority": index,
+                "status": "exhausted" if index <= 3 else "active",
+            }
+            for index in range(1, 6)
+        ]
+        checkpoint["work_unit_state"] = {
+            **{
+                f"search:direction-{index}:0": {
+                    "kind": "search",
+                    "status": "exhausted",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                }
+                for index in range(1, 4)
+            },
+            **{
+                f"search:direction-{index}:0": {
+                    "kind": "search",
+                    "status": "ready",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                }
+                for index in (4, 5)
+            },
+        }
+        checkpoint["planner_exhausted"] = True
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "target_reached")
+        self.assertEqual(
+            result.checkpoint.work_unit_state[
+                "search:direction-4:0"
+            ]["status"],
+            "cooling_down",
+        )
+        self.assertEqual(
+            [
+                call[:2]
+                for call in rednote.calls
+                if call[0] == "search_posts"
+            ],
+            [
+                ("search_posts", "keyword-4"),
+                ("search_posts", "keyword-5"),
+            ],
+        )
+        self.assertEqual(
+            result.checkpoint.provisional_persona_ids,
+            ("persona:author-5",),
+        )
+
+    def test_v4_stops_at_exactly_two_hundred_before_any_external_call(self):
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            target=200,
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["provisional_persona_ids"] = [
+            f"persona-{index}" for index in range(200)
+        ]
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "target_reached")
+        self.assertEqual(result.checkpoint.stop_reason, "target_reached")
+        self.assertEqual(rednote.calls, [])
+
+    def test_candidate_profile_transient_resumes_without_repaying_tikhub(self):
+        detail = post("post-1", "author-1", "direct useful expression")
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+            profiler_factory=FailOnceProfiler,
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["planner_exhausted"] = True
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        paused = collector.collect(ctx)
+
+        self.assertEqual(paused.disposition, "retry_later")
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_post"],
+            [("fetch_post", "post-1")],
+        )
+        profile_work_id = next(
+            work_id
+            for work_id, work in paused.checkpoint.work_unit_state.items()
+            if work["kind"] == "candidate_profile"
+        )
+        resumed_checkpoint = paused.checkpoint.to_dict()
+        resumed_checkpoint["work_unit_state"][profile_work_id][
+            "next_retry_at"
+        ] = NOW
+        ctx.run["step"]["checkpoint"] = resumed_checkpoint
+
+        completed = collector.collect(ctx)
+
+        self.assertEqual(completed.disposition, "target_reached")
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_post"],
+            [("fetch_post", "post-1")],
+        )
+        self.assertEqual(
+            completed.checkpoint.provisional_persona_ids,
+            ("persona:author-1",),
+        )
+
+    def test_v4_global_provider_failure_returns_action_required(self):
+        query_plan = plan()
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(),
+            details={},
+            search_results={
+                (
+                    query_plan.search_directions[0].keyword,
+                    None,
+                ): ProviderError(
+                    "authentication_failed",
+                    False,
+                    "authentication_failed",
+                )
+            },
+            query_plan=query_plan,
+        )
+        ctx.run["step"]["checkpoint"] = valid_v4_checkpoint()
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "action_required")
+        self.assertEqual(
+            result.public_code, "provider_authorization_required"
+        )
+        self.assertIsNone(result.checkpoint.stop_reason)
+
+    def test_only_successful_planner_no_new_can_finish_evidence_exhausted(self):
+        feedback_planner = NoNewDirectionPlanner()
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=feedback_planner,
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
+        checkpoint["direction_history"][0]["status"] = "exhausted"
+        checkpoint["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(
+            result.checkpoint.stop_reason, "evidence_exhausted"
+        )
+        self.assertTrue(result.checkpoint.planner_exhausted)
+        self.assertEqual(len(feedback_planner.calls), 1)
+        self.assertEqual(rednote.calls, [])
+
     def test_checkpoint_v4_round_trips_work_units_circuit_and_direction_history(self):
         payload = valid_v4_checkpoint()
         checkpoint = CollectionCheckpoint.from_dict(payload)
