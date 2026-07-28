@@ -199,6 +199,7 @@ class PanelBuilderTests(unittest.TestCase):
         *,
         dynamic_directions=(),
         initial_history_keyword=None,
+        initial_history_status="exhausted",
     ):
         persona_ids = list(persona_ids)
         query_plan = self._query_plan_payload(
@@ -211,7 +212,7 @@ class PanelBuilderTests(unittest.TestCase):
                 "direction_id": "direction-1",
                 "keyword": initial_history_keyword or initial_keyword,
                 "priority": 1,
-                "status": "exhausted",
+                "status": initial_history_status,
             },
             *[dict(item) for item in dynamic_directions],
         ]
@@ -1027,6 +1028,27 @@ class PanelBuilderTests(unittest.TestCase):
 
         self.assertEqual(panel.actual_size, 1)
         self.assertEqual(panel.members[0].persona_id, persona_id)
+
+    def test_panel_rejects_six_active_collecting_directions(self):
+        plan = self._plan()
+        run_id = self._create_run(plan=plan)
+        self._complete_screening(
+            run_id,
+            plan,
+            initial_history_status="active",
+            dynamic_directions=tuple(
+                {
+                    "direction_id": f"direction-{index}",
+                    "keyword": f"dynamic-keyword-{index}",
+                    "priority": index,
+                    "status": "active",
+                }
+                for index in range(2, 7)
+            ),
+        )
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, ())
 
     def test_panel_rejects_mutated_initial_direction_history(self):
         persona_id = "per_mutated_initial_direction"

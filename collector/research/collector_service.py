@@ -323,8 +323,16 @@ class CollectionCheckpoint:
             history_ids.append(item["direction_id"])
         if len(history_ids) != len(set(history_ids)):
             raise ValueError("direction history identifiers are duplicated")
-        if set(self.direction_state) - set(history_ids):
-            raise ValueError("active direction is absent from direction history")
+        if set(self.direction_state) != set(history_ids):
+            raise ValueError("direction history and direction state differ")
+        normalized_keywords = [
+            " ".join(item["keyword"].casefold().split())
+            for item in self.direction_history
+        ]
+        if any(not keyword for keyword in normalized_keywords):
+            raise ValueError("direction history keyword is blank")
+        if len(normalized_keywords) != len(set(normalized_keywords)):
+            raise ValueError("direction history keyword is duplicated")
 
         if not isinstance(self.work_unit_state, dict):
             raise TypeError("work_unit_state must be an object")
@@ -420,6 +428,15 @@ class CollectionCheckpoint:
             if not isinstance(provider, str) or not provider:
                 raise ValueError("provider circuit key is invalid")
             validate_circuit(circuit)
+
+    def validate_active_direction_limit(self, max_directions: int) -> None:
+        if type(max_directions) is not int or max_directions < 1:
+            raise ValueError("max_directions must be a positive integer")
+        active_count = sum(
+            item["status"] == "active" for item in self.direction_history
+        )
+        if active_count > max_directions:
+            raise ValueError("active direction count exceeds configured maximum")
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -763,6 +780,9 @@ class RealtimeCollector:
 
     def _collect_v4(self, ctx, raw_checkpoint) -> CollectionResult:
         checkpoint = CollectionCheckpoint.from_dict(raw_checkpoint)
+        checkpoint.validate_active_direction_limit(
+            int(ctx.config.query_planner.max_directions)
+        )
         state = checkpoint.to_dict()
         state["stop_reason"] = None
         self._sync_usage(ctx, state)

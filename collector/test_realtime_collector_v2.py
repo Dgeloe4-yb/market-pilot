@@ -1150,6 +1150,82 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(checkpoint.to_dict(), payload)
         self.assertEqual(checkpoint.schema_version, 4)
 
+    def test_checkpoint_v4_rejects_orphan_history_and_duplicate_normalized_keyword(self):
+        orphan = valid_v4_checkpoint()
+        orphan["direction_history"].append(
+            {
+                "direction_id": "direction-orphan",
+                "keyword": "orphan keyword",
+                "priority": 2,
+                "status": "exhausted",
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "direction history"):
+            CollectionCheckpoint.from_dict(orphan)
+
+        duplicate = valid_v4_checkpoint()
+        duplicate["direction_state"]["direction-2"] = {
+            "search_cursor": None,
+            "search_pages": 0,
+            "processed_post_ids": [],
+            "provider_calls": 0,
+            "usable_unique_personas": 0,
+            "source_exhausted": True,
+        }
+        duplicate["direction_history"].append(
+            {
+                "direction_id": "direction-2",
+                "keyword": "  \u732b\u54aa   \u80a0\u80c3\u96f6\u98df  ",
+                "priority": 2,
+                "status": "exhausted",
+            }
+        )
+        duplicate["direction_history"][0]["keyword"] = "\u732b\u54aa \u80a0\u80c3\u96f6\u98df"
+        with self.assertRaisesRegex(ValueError, "keyword"):
+            CollectionCheckpoint.from_dict(duplicate)
+
+    def test_collector_rejects_six_active_directions_before_provider_work(self):
+        keywords = tuple(f"keyword-{index}" for index in range(1, 7))
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            search_results={},
+            query_plan=plan(keywords=keywords),
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = keywords[0]
+        for index in range(2, 7):
+            direction_id = f"direction-{index}"
+            state["direction_state"][direction_id] = {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": False,
+            }
+            state["direction_history"].append(
+                {
+                    "direction_id": direction_id,
+                    "keyword": keywords[index - 1],
+                    "priority": index,
+                    "status": "active",
+                }
+            )
+            state["work_unit_state"][f"search:{direction_id}:0"] = {
+                "kind": "search",
+                "status": "ready",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+        ctx.run["step"]["checkpoint"] = state
+
+        with self.assertRaisesRegex(ValueError, "active direction count"):
+            collector.collect(ctx)
+        self.assertEqual(rednote.calls, [])
+
     def test_checkpoint_v4_accepts_soft_paused_comments_only(self):
         payload = valid_v4_checkpoint()
         payload["direction_state"]["direction-1"].update(

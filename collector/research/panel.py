@@ -983,6 +983,9 @@ class PanelBuilder:
                 collection_checkpoint = CollectionCheckpoint.from_dict(
                     collecting["collection_checkpoint"],
                 )
+                collection_checkpoint.validate_active_direction_limit(
+                    int(self.config.query_planner.max_directions)
+                )
                 history_by_id = {
                     item["direction_id"]: item
                     for item in collection_checkpoint.direction_history
