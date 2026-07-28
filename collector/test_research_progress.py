@@ -302,6 +302,7 @@ class PublicProgressContractTests(unittest.TestCase):
             "provider_authorization_required",
             "provider_payment_required",
             "hard_budget_required",
+            "planner_output_invalid",
         ):
             with self.subTest(internal_code=internal_code):
                 con = _build_case_connection()

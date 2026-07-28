@@ -596,7 +596,7 @@ PLANNER_VALIDATION_CODES = frozenset({
 - One `expand()` invocation makes at most three deterministic cycles: base, base+1, base+2.
 - Exhausting three contract attempts returns Collector disposition `action_required` with internal code `planner_output_invalid`.
 
-- [ ] **Step 1: 写 Planner 三次修复失败测试**
+- [x] **Step 1: 写 Planner 三次修复失败测试**
 
 扩展 `RecordingModelClient` 支持响应队列并记录 call keys：
 
@@ -630,7 +630,7 @@ def test_expand_repairs_two_invalid_outputs_with_distinct_cycles(self):
 
 再写三次均非法时抛 `PlannerOutputInvalid(next_retry_cycle=3)`，以及非法响应永不产生 `no_new_direction=True` 的测试。
 
-- [ ] **Step 2: 写 Collector 第三次失败不进入 internal failure 的测试**
+- [x] **Step 2: 写 Collector 第三次失败不进入 internal failure 的测试**
 
 ```python
 def test_three_invalid_planner_outputs_pause_for_internal_recovery(self):
@@ -638,13 +638,13 @@ def test_three_invalid_planner_outputs_pause_for_internal_recovery(self):
     result = collector.collect(ctx)
     work = result.checkpoint.work_unit_state["direction-expansion:1"]
     self.assertEqual(result.disposition, "action_required")
-    self.assertEqual(result.public_code, "service_recovery_required")
+    self.assertEqual(result.public_code, "planner_output_invalid")
     self.assertEqual(work["retry_cycle"], 3)
     self.assertFalse(result.checkpoint.planner_exhausted)
     self.assertIsNone(result.checkpoint.stop_reason)
 ```
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 ```powershell
 python test_query_planner.py
@@ -654,7 +654,7 @@ python test_research_progress.py
 
 Expected: 当前第三个 expansion round 重新抛 `ProviderError`，Worker 路径会成为 internal failure。
 
-- [ ] **Step 4: 实现 allowlist 校验反馈与三 cycle 循环**
+- [x] **Step 4: 实现 allowlist 校验反馈与三 cycle 循环**
 
 QueryPlanner 每次 parse 失败只生成 allowlist code，不保存模型原文或 Python 异常文本。下一次 user prompt 增加：
 
@@ -672,13 +672,13 @@ checkpoint = self._save_checkpoint(ctx, state, None)
 return CollectionResult(
     "action_required",
     checkpoint,
-    public_code="service_recovery_required",
+    public_code="planner_output_invalid",
 )
 ```
 
 删除 `if action.expansion_round >= 3: raise`。`expansion_round` 只表示有效扩展轮次，不再冒充格式重试次数。
 
-- [ ] **Step 5: 跑聚焦测试并提交**
+- [x] **Step 5: 跑聚焦测试并提交**
 
 ```powershell
 python test_query_planner.py

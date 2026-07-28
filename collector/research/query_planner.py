@@ -159,6 +159,44 @@ _EXPANSION_SCHEMA = {
     "additionalProperties": False,
 }
 
+PLANNER_VALIDATION_CODES = frozenset(
+    {
+        "response_not_object",
+        "missing_required_field",
+        "invalid_field_type",
+        "direction_count_exceeds_slots",
+        "keyword_invalid",
+        "historical_keyword_duplicate",
+        "no_new_conflict",
+    }
+)
+
+
+class PlannerOutputInvalid(Exception):
+    """Safe signal that three Planner contract attempts were rejected."""
+
+    __slots__ = ("next_retry_cycle", "validation_codes")
+
+    def __init__(
+        self,
+        next_retry_cycle: int,
+        validation_codes: tuple[str, ...],
+    ) -> None:
+        if type(next_retry_cycle) is not int or next_retry_cycle < 1:
+            raise ValueError("next_retry_cycle must be a positive integer")
+        if (
+            not isinstance(validation_codes, tuple)
+            or len(validation_codes) != 3
+            or any(
+                code not in PLANNER_VALIDATION_CODES
+                for code in validation_codes
+            )
+        ):
+            raise ValueError("validation_codes must contain three safe codes")
+        super().__init__()
+        self.next_retry_cycle = next_retry_cycle
+        self.validation_codes = validation_codes
+
 
 @dataclass(frozen=True)
 class RequestedSource:
@@ -791,6 +829,84 @@ def _project_direction_expansion(
     return DirectionExpansion(tuple(directions), False)
 
 
+def _expansion_validation_code(
+    data: Any,
+    existing_plan: QueryPlan,
+    slot_count: int,
+    direction_history: tuple[dict[str, Any], ...],
+) -> str | None:
+    required_root = {"directions", "no_new_direction"}
+    if not isinstance(data, dict):
+        return "response_not_object"
+    if not required_root.issubset(data):
+        return "missing_required_field"
+    if set(data) != required_root:
+        return "invalid_field_type"
+
+    raw_directions = data["directions"]
+    no_new_direction = data["no_new_direction"]
+    if not isinstance(raw_directions, list) or type(no_new_direction) is not bool:
+        return "invalid_field_type"
+    if no_new_direction != (not raw_directions):
+        return "no_new_conflict"
+    if no_new_direction:
+        return None
+    if len(raw_directions) > slot_count:
+        return "direction_count_exceeds_slots"
+
+    required_direction = {
+        "keyword",
+        "intent_internal",
+        "expected_signal_internal",
+        "initial_priority",
+    }
+    normalized_keywords = {
+        _normalized_literal(item.keyword)
+        for item in existing_plan.search_directions
+    }
+    normalized_keywords.update(
+        _normalized_literal(item["keyword"])
+        for item in direction_history
+    )
+    for raw_direction in raw_directions:
+        if not isinstance(raw_direction, dict):
+            return "invalid_field_type"
+        if not required_direction.issubset(raw_direction):
+            return "missing_required_field"
+        if set(raw_direction) != required_direction:
+            return "invalid_field_type"
+        if (
+            not isinstance(raw_direction["intent_internal"], str)
+            or not raw_direction["intent_internal"].strip()
+            or not isinstance(raw_direction["expected_signal_internal"], str)
+            or not raw_direction["expected_signal_internal"].strip()
+            or type(raw_direction["initial_priority"]) is not int
+            or not 1 <= raw_direction["initial_priority"] <= 5
+        ):
+            return "invalid_field_type"
+
+        keyword = raw_direction["keyword"]
+        if not isinstance(keyword, str) or not keyword.strip():
+            return "keyword_invalid"
+        keyword = keyword.strip()
+        normalized_keyword = _normalized_literal(keyword)
+        if normalized_keyword in normalized_keywords:
+            return "historical_keyword_duplicate"
+        if (
+            not _has_chinese(keyword)
+            or len(keyword) > 20
+            or len(keyword.split()) > 4
+            or _KEYWORD_PUNCTUATION.search(keyword)
+            or existing_plan.research_question in keyword
+            or any(
+                marker in keyword for marker in _FORBIDDEN_KEYWORD_MARKERS
+            )
+        ):
+            return "keyword_invalid"
+        normalized_keywords.add(normalized_keyword)
+    return None
+
+
 def restore_query_plan(
     payload: Any,
     original_query: str,
@@ -986,53 +1102,74 @@ class QueryPlanner:
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        request = ModelRequest(
-            call_key=(
-                f"query-planner:{self.study_run_id}:expand:"
-                f"{expansion_round}:cycle:{retry_cycle}:v3"
-            ),
-            operation="query_plan_expand",
-            messages=(
-                {
-                    "role": "system",
-                    "content": (
-                        "Expand a REDnote image-post research plan with short "
-                        "Chinese tag-level search keywords only. The complete "
-                        "question is planning context, never a provider keyword. "
-                        "Use the frozen Persona dimensions and seek author post "
-                        "text plus commenter expressions from the same post. "
-                        "Do not add unsupported target constraints. Return "
-                        "strict JSON; set no_new_direction=true only when no "
-                        "non-duplicate evidence direction remains."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"output_locale={output_locale}\n"
-                        f"open_slots={slot_count}\n"
-                        f"expansion_round={expansion_round}\n"
-                        "original_research_question="
-                        f"{existing_plan.research_question}\n"
-                        "persona_dimension_schema="
-                        f"{dimensions_json}\n"
-                        f"historical_keywords={historical_keywords}\n"
-                        f"yield_summary={yield_json}"
-                    ),
-                },
-            ),
-            max_tokens=self.max_tokens,
-            temperature=0,
-            json_schema=_EXPANSION_SCHEMA,
-        )
-        result = self.model_client.generate_json(request)
-        try:
-            return _project_direction_expansion(
+        validation_codes = []
+        for attempt in range(3):
+            cycle = retry_cycle + attempt
+            feedback = ""
+            if validation_codes:
+                feedback = (
+                    "\nprevious_validation_codes="
+                    + json.dumps(validation_codes, separators=(",", ":"))
+                    + "\nReturn one complete JSON object matching the schema. "
+                    "Do not explain."
+                )
+            request = ModelRequest(
+                call_key=(
+                    f"query-planner:{self.study_run_id}:expand:"
+                    f"{expansion_round}:cycle:{cycle}:v3"
+                ),
+                operation="query_plan_expand",
+                messages=(
+                    {
+                        "role": "system",
+                        "content": (
+                            "Expand a REDnote image-post research plan with short "
+                            "Chinese tag-level search keywords only. The complete "
+                            "question is planning context, never a provider keyword. "
+                            "Use the frozen Persona dimensions and seek author post "
+                            "text plus commenter expressions from the same post. "
+                            "Do not add unsupported target constraints. Return "
+                            "strict JSON; set no_new_direction=true only when no "
+                            "non-duplicate evidence direction remains."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"output_locale={output_locale}\n"
+                            f"open_slots={slot_count}\n"
+                            f"expansion_round={expansion_round}\n"
+                            "original_research_question="
+                            f"{existing_plan.research_question}\n"
+                            "persona_dimension_schema="
+                            f"{dimensions_json}\n"
+                            f"historical_keywords={historical_keywords}\n"
+                            f"yield_summary={yield_json}"
+                            f"{feedback}"
+                        ),
+                    },
+                ),
+                max_tokens=self.max_tokens,
+                temperature=0,
+                json_schema=_EXPANSION_SCHEMA,
+            )
+            result = self.model_client.generate_json(request)
+            validation_code = _expansion_validation_code(
                 result.data,
                 existing_plan,
-                expansion_round,
                 slot_count,
                 direction_history,
             )
-        except (TypeError, ValueError, KeyError):
-            raise _invalid_response() from None
+            if validation_code is None:
+                return _project_direction_expansion(
+                    result.data,
+                    existing_plan,
+                    expansion_round,
+                    slot_count,
+                    direction_history,
+                )
+            validation_codes.append(validation_code)
+        raise PlannerOutputInvalid(
+            retry_cycle + 3,
+            tuple(validation_codes),
+        )

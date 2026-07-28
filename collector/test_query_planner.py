@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from research.errors import ProviderError
 from research.query_planner import (
     DirectionExpansion,
+    PlannerOutputInvalid,
     QueryPlanner,
     restore_query_plan,
 )
@@ -84,6 +85,7 @@ class RecordingModelClient:
         self.study_run_id = "run-v2-planner"
         self.stage = "collecting"
         self.payload = payload
+        self.responses = list(payload) if isinstance(payload, list) else None
         self.question = question
         self.requests = []
 
@@ -93,7 +95,12 @@ class RecordingModelClient:
 
     def generate_json(self, request):
         self.requests.append(request)
-        return SimpleNamespace(data=copy.deepcopy(self.payload))
+        payload = (
+            self.responses.pop(0)
+            if self.responses is not None
+            else self.payload
+        )
+        return SimpleNamespace(data=copy.deepcopy(payload))
 
 
 class QueryPlannerV2Tests(unittest.TestCase):
@@ -405,7 +412,7 @@ class QueryPlannerV2Tests(unittest.TestCase):
         prompt = client.requests[-1].messages[1]["content"]
         self.assertIn('"历史词8"', prompt)
 
-    def test_expand_rejects_duplicate_historical_keyword_atomically(self):
+    def test_expand_rejects_duplicate_historical_keyword_after_repairs(self):
         planner, client = self.planner()
         plan = planner.plan(QUESTION, "zh-CN")
         client.payload = {
@@ -420,7 +427,7 @@ class QueryPlannerV2Tests(unittest.TestCase):
             "no_new_direction": False,
         }
 
-        with self.assertRaises(ProviderError) as raised:
+        with self.assertRaises(PlannerOutputInvalid) as raised:
             planner.expand(
                 plan,
                 "zh-CN",
@@ -433,8 +440,99 @@ class QueryPlannerV2Tests(unittest.TestCase):
                 slot_count=1,
             )
 
-        self.assertEqual(raised.exception.scope, "content_failure")
-        self.assertEqual(raised.exception.code, "invalid_response")
+        self.assertEqual(raised.exception.next_retry_cycle, 3)
+        self.assertEqual(
+            raised.exception.validation_codes,
+            ("historical_keyword_duplicate",) * 3,
+        )
+        self.assertEqual(
+            len(
+                [
+                    request
+                    for request in client.requests
+                    if request.operation == "query_plan_expand"
+                ]
+            ),
+            3,
+        )
+
+    def test_expand_repairs_two_invalid_outputs_with_distinct_cycles(self):
+        payloads = [
+            {"directions": "bad", "no_new_direction": False},
+            {"directions": [], "no_new_direction": False},
+            {
+                "directions": [
+                    {
+                        "keyword": "猫咪 软便护理",
+                        "intent_internal": "寻找新的护理经验",
+                        "expected_signal_internal": "真实症状和处理选择",
+                        "initial_priority": 1,
+                    }
+                ],
+                "no_new_direction": False,
+            },
+        ]
+        planner, client = self.planner(payloads)
+        existing_plan = self.planner()[0].plan(QUESTION, "zh-CN")
+
+        result = planner.expand(
+            existing_plan,
+            "zh-CN",
+            {"remaining_to_target": 10},
+            2,
+            slot_count=1,
+            retry_cycle=4,
+        )
+
+        self.assertEqual(result.directions[0].keyword, "猫咪 软便护理")
+        self.assertEqual(
+            [request.call_key for request in client.requests],
+            [
+                "query-planner:run-v2-planner:expand:2:cycle:4:v3",
+                "query-planner:run-v2-planner:expand:2:cycle:5:v3",
+                "query-planner:run-v2-planner:expand:2:cycle:6:v3",
+            ],
+        )
+        self.assertNotIn(
+            "previous_validation_codes=",
+            client.requests[0].messages[1]["content"],
+        )
+        self.assertIn(
+            'previous_validation_codes=["invalid_field_type",'
+            '"no_new_conflict"]',
+            client.requests[2].messages[1]["content"],
+        )
+
+    def test_expand_three_invalid_outputs_raise_safe_recoverable_error(self):
+        planner, client = self.planner(
+            [
+                "truncated",
+                {"directions": []},
+                {"directions": [], "no_new_direction": False},
+            ]
+        )
+        existing_plan = self.planner()[0].plan(QUESTION, "zh-CN")
+
+        with self.assertRaises(PlannerOutputInvalid) as raised:
+            planner.expand(
+                existing_plan,
+                "zh-CN",
+                {"remaining_to_target": 10},
+                1,
+                slot_count=1,
+                retry_cycle=0,
+            )
+
+        self.assertEqual(raised.exception.next_retry_cycle, 3)
+        self.assertEqual(
+            raised.exception.validation_codes,
+            (
+                "response_not_object",
+                "missing_required_field",
+                "no_new_conflict",
+            ),
+        )
+        self.assertEqual(len(client.requests), 3)
 
 
 if __name__ == "__main__":

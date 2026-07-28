@@ -192,8 +192,13 @@ class CheckpointThenProviderLeakCollector:
 
 
 class PausingCollector:
-    def __init__(self, disposition):
+    def __init__(
+        self,
+        disposition,
+        action_code="provider_payment_required",
+    ):
         self.disposition = disposition
+        self.action_code = action_code
 
     def collect(self, ctx):
         checkpoint = initial_checkpoint()
@@ -210,7 +215,7 @@ class PausingCollector:
         return CollectionResult(
             "action_required",
             checkpoint,
-            public_code="provider_payment_required",
+            public_code=self.action_code,
         )
 
 
@@ -641,6 +646,25 @@ class HandlerContractTests(unittest.TestCase):
         self.assertEqual(
             raised.exception.checkpoint["query_plan"]["research_question"],
             QUESTION,
+        )
+        self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
+
+    def test_planner_contract_pause_keeps_internal_code_at_handler_boundary(self):
+        planner = CountingPlanner()
+        collector = PausingCollector(
+            "action_required",
+            action_code="planner_output_invalid",
+        )
+        handlers = build_handlers(self.dependencies(planner, collector))
+
+        with self.assertRaises(StepActionRequired) as raised:
+            handlers["collecting"](
+                context(self.repo, self.run, self.config)
+            )
+
+        self.assertEqual(
+            raised.exception.public_code,
+            "planner_output_invalid",
         )
         self.assertIsNone(self.repo.get_step(self.run["id"], "screening"))
 

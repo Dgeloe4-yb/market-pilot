@@ -24,6 +24,7 @@ from .filters import (
     deterministic_filter,
 )
 from .repository import ProviderBudgetExceeded
+from .query_planner import PlannerOutputInvalid
 from .resilience import (
     authorize_circuit_probe,
     close_circuit,
@@ -528,6 +529,7 @@ class CollectionResult:
                 "provider_authorization_required",
                 "provider_payment_required",
                 "hard_budget_required",
+                "planner_output_invalid",
             }:
                 raise ValueError(
                     "action_required requires an allowed public code"
@@ -1322,6 +1324,20 @@ class RealtimeCollector:
                 ],
                 direction_history=tuple(state["direction_history"]),
             )
+        except PlannerOutputInvalid as error:
+            work = state["work_unit_state"][work_id]
+            work["retry_cycle"] = error.next_retry_cycle
+            work["last_safe_failure_class"] = "global_external_failure"
+            if state["provider_circuit_state"]["deepseek"]["state"] == "half_open":
+                state["provider_circuit_state"]["deepseek"] = close_circuit(
+                    state["provider_circuit_state"]["deepseek"]
+                )
+            checkpoint = self._save_checkpoint(ctx, state, None)
+            return CollectionResult(
+                "action_required",
+                checkpoint,
+                public_code="planner_output_invalid",
+            )
         except ProviderError as error:
             work = state["work_unit_state"][work_id]
             state["expansion_round"] = action.expansion_round
@@ -1342,8 +1358,6 @@ class RealtimeCollector:
                         state["provider_circuit_state"]["deepseek"]
                     )
                 self._save_checkpoint(ctx, state, None)
-                if action.expansion_round >= 3:
-                    raise
                 return None
             if error.scope == "transient_failure":
                 work["transient_failure_count"] += 1

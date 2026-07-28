@@ -65,6 +65,7 @@ def validate_pause_code(public_code: Any, *, retry: bool) -> str:
             "provider_authorization_required",
             "provider_payment_required",
             "hard_budget_required",
+            "planner_output_invalid",
         }
     )
     if public_code not in allowed:

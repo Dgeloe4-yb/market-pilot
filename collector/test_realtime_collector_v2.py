@@ -26,6 +26,7 @@ from research.pipeline import StepContext
 from research.query_planner import (
     DirectionExpansion,
     PersonaDimension,
+    PlannerOutputInvalid,
     QueryPlan,
     RequestedSource,
     SearchDirection,
@@ -906,6 +907,48 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             tuple(checkpoint["direction_history"]),
         )
         self.assertEqual(rednote.calls, [])
+
+    def test_three_invalid_planner_outputs_pause_for_internal_recovery(self):
+        failure = PlannerOutputInvalid(
+            3,
+            (
+                "invalid_field_type",
+                "no_new_conflict",
+                "keyword_invalid",
+            ),
+        )
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=FailingExpansionPlanner(failure),
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
+        checkpoint["direction_history"][0]["status"] = "exhausted"
+        checkpoint["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+        self._open_due_circuit(checkpoint, "deepseek")
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        work = result.checkpoint.work_unit_state["direction-expansion:1"]
+        self.assertEqual(result.disposition, "action_required")
+        self.assertEqual(result.public_code, "planner_output_invalid")
+        self.assertEqual(work["retry_cycle"], 3)
+        self.assertEqual(
+            work["last_safe_failure_class"],
+            "global_external_failure",
+        )
+        self.assertFalse(result.checkpoint.planner_exhausted)
+        self.assertIsNone(result.checkpoint.stop_reason)
+        self.assertEqual(
+            result.checkpoint.provider_circuit_state["deepseek"]["state"],
+            "closed",
+        )
 
     def test_half_open_content_failure_closes_and_allows_next_search(self):
         invalid = ProviderError("invalid_response", False, "invalid_response")

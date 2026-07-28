@@ -2712,6 +2712,7 @@ class StudyRepository:
             "provider_authorization_required",
             "provider_payment_required",
             "hard_budget_required",
+            "planner_output_invalid",
         }:
             raise ValueError("unsupported action-required code")
         con = self._connect()
