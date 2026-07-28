@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping, Sequence
 
+from .errors import ProviderError
 from .model_client import ModelRequest
 from .query_planner import PersonaDimension
 
@@ -470,11 +471,31 @@ class CandidateProfileBatchService:
         results: dict[str, CandidateProfile | CandidateProfileFailure],
         before_request: Callable[[], None] | None = None,
     ) -> None:
-        generated = self._request(
-            packets,
-            dimensions,
-            before_request=before_request,
-        )
+        try:
+            generated = self._request(
+                packets,
+                dimensions,
+                before_request=before_request,
+            )
+        except ProviderError as error:
+            if error.code != "invalid_response":
+                raise
+            if len(packets) == 1:
+                packet = packets[0]
+                results[packet.candidate_id] = CandidateProfileFailure(
+                    packet.candidate_id, error.code
+                )
+                return
+            midpoint = max(1, len(packets) // 2)
+            for group in (packets[:midpoint], packets[midpoint:]):
+                if group:
+                    self._profile_group(
+                        group,
+                        dimensions,
+                        results,
+                        before_request=before_request,
+                    )
+            return
         try:
             data = getattr(generated, "data", None)
             if not isinstance(data, dict) or set(data) != {"profiles"}:

@@ -270,6 +270,40 @@ class CandidateProfileTests(unittest.TestCase):
 
         self.assertEqual(model.calls, 1)
 
+    def test_invalid_model_response_isolated_to_candidate_failures(self):
+        class InvalidResponseModel:
+            study_run_id = "run-candidate-profile"
+            stage = "collecting"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate_json(self, _request):
+                self.calls += 1
+                raise ProviderError(
+                    "invalid_response",
+                    False,
+                    "invalid_response",
+                )
+
+        model = InvalidResponseModel()
+        packets = (
+            packet("candidate-a", "acct-a", "ev-a", "本人真实表达"),
+            packet("candidate-b", "acct-b", "ev-b", "另一条真实表达"),
+        )
+
+        results = self.service(model).profile(packets, DIMENSIONS)
+
+        self.assertEqual(set(results), {"candidate-a", "candidate-b"})
+        self.assertTrue(
+            all(
+                isinstance(result, CandidateProfileFailure)
+                and result.error_code == "invalid_response"
+                for result in results.values()
+            )
+        )
+        self.assertEqual(model.calls, 3)
+
     def test_before_request_gate_runs_for_each_split_request(self):
         model = IsolationModel()
         gates = []
