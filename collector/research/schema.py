@@ -1038,6 +1038,16 @@ _MIGRATION_007 = (
     """,
 )
 
+_MIGRATION_008 = (
+    "ALTER TABLE study_runs ADD COLUMN action_required_code TEXT",
+    "ALTER TABLE study_runs ADD COLUMN action_required_at TEXT",
+    "ALTER TABLE usage_ledger ADD COLUMN failure_scope TEXT",
+    "ALTER TABLE usage_ledger ADD COLUMN safe_failure_subtype TEXT",
+    "ALTER TABLE usage_ledger ADD COLUMN http_status_code INTEGER",
+    "ALTER TABLE usage_ledger ADD COLUMN retry_cycle INTEGER",
+    "ALTER TABLE usage_ledger ADD COLUMN work_unit_hash TEXT",
+)
+
 
 def apply_research_migrations(con: sqlite3.Connection) -> None:
     """Apply pending research schema migrations in a short transaction."""
@@ -1065,6 +1075,7 @@ def apply_research_migrations(con: sqlite3.Connection) -> None:
             (5, "research_legacy_persona_import", _MIGRATION_005),
             (6, "research_public_progress_snapshots", _MIGRATION_006),
             (7, "research_study_persona_profiles", _MIGRATION_007),
+            (8, "research_resilient_collection_state", _MIGRATION_008),
         )
         for version, name, statements in migrations:
             applied = con.execute(

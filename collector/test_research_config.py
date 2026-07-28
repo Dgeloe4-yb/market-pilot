@@ -7,6 +7,7 @@ from research.config import ConfigNotCalibrated, PipelineConfig, PipelineConfigE
 
 V1_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v1.json"
 V2_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v2.json"
+V3_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
 CANDIDATE_PATH = V1_PATH
 
 
@@ -67,6 +68,10 @@ try:
     v2_cfg = PipelineConfig.load(str(V2_PATH))
 except PipelineConfigError:
     v2_cfg = None
+try:
+    v3_cfg = PipelineConfig.load(str(V3_PATH))
+except PipelineConfigError:
+    v3_cfg = None
 checks = [
     check("version is candidate 3", cfg.config_version, "realtime-pipeline-v1-candidate-3"),
     check("v1 remains readable", cfg.schema_version, 1),
@@ -168,9 +173,49 @@ checks = [
         "local-ten-test",
     ),
     check(
-        "ordinary runtime uses v2 default",
+        "v3 config loads",
+        v3_cfg is not None,
+        True,
+    ),
+    check(
+        "v3 rednote has no in-client retry setting",
+        hasattr(getattr(v3_cfg, "rednote", None), "max_retries"),
+        False,
+    ),
+    check(
+        "v3 keeps model retries for non-collecting stages",
+        getattr(getattr(v3_cfg, "model", None), "max_retries", None),
+        2,
+    ),
+    check(
+        "v3 initial backoff",
+        getattr(getattr(v3_cfg, "resilience", None), "initial_backoff_seconds", None),
+        30,
+    ),
+    check(
+        "v3 maximum backoff",
+        getattr(getattr(v3_cfg, "resilience", None), "max_backoff_seconds", None),
+        600,
+    ),
+    check(
+        "v3 circuit threshold",
+        getattr(getattr(v3_cfg, "resilience", None), "circuit_failure_threshold", None),
+        3,
+    ),
+    check(
+        "v3 circuit window",
+        getattr(getattr(v3_cfg, "resilience", None), "circuit_window_seconds", None),
+        60,
+    ),
+    check(
+        "v3 retry-after ceiling",
+        getattr(getattr(v3_cfg, "resilience", None), "max_retry_after_seconds", None),
+        600,
+    ),
+    check(
+        "ordinary runtime uses v3 default",
         PipelineConfig.load_runtime({}).config_version,
-        getattr(v2_cfg, "config_version", "missing-v2"),
+        getattr(v3_cfg, "config_version", "missing-v3"),
     ),
     check("response max tokens is versioned", cfg.model.response_max_tokens, 700),
     check("response temperature is versioned", cfg.model.response_temperature, 0.2),

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
@@ -255,26 +258,100 @@ def _as_provider_error(error: Exception) -> ProviderError:
     return ProviderError.from_exception(error)
 
 
-def _response_error(response: httpx.Response) -> ProviderError | None:
+def _retry_after_seconds(response: httpx.Response, now: Any = None) -> int | None:
+    value = response.headers.get("Retry-After")
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isdecimal():
+        return min(int(value), 600)
+    try:
+        retry_at = parsedate_to_datetime(value)
+        current = now() if callable(now) else now
+        if current is None:
+            current = datetime.now(timezone.utc)
+        elif isinstance(current, str):
+            current = datetime.fromisoformat(current.replace("Z", "+00:00"))
+        if retry_at.tzinfo is None or current.tzinfo is None:
+            return None
+        seconds = max(
+            0,
+            int(
+                (
+                    retry_at.astimezone(timezone.utc)
+                    - current.astimezone(timezone.utc)
+                ).total_seconds()
+            ),
+        )
+        return min(seconds, 600)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _response_error(
+    response: httpx.Response, now: Any = None
+) -> ProviderError | None:
     status = response.status_code
     if status in (404, 410):
-        return ProviderError("content_unavailable", False, "content_unavailable")
+        return ProviderError(
+            "content_unavailable",
+            False,
+            "content_unavailable",
+            http_status_code=status,
+        )
     if status == 408:
-        return ProviderError("timeout", True, "timeout")
+        return ProviderError(
+            "timeout",
+            True,
+            "timeout",
+            http_status_code=status,
+        )
     if status == 429:
-        return ProviderError("rate_limited", True, "rate_limited")
+        return ProviderError(
+            "rate_limited",
+            True,
+            "rate_limited",
+            http_status_code=status,
+            retry_after_seconds=_retry_after_seconds(response, now),
+        )
     if status in (401, 403):
-        return ProviderError("authentication_failed", False, "authentication_failed")
+        return ProviderError(
+            "authentication_failed",
+            False,
+            "authentication_failed",
+            http_status_code=status,
+        )
     if status == 402:
         return ProviderError(
-            "payment_or_quota_exhausted", False, "payment_or_quota_exhausted"
+            "payment_or_quota_exhausted",
+            False,
+            "payment_or_quota_exhausted",
+            http_status_code=status,
         )
     if status in (400, 422):
-        return ProviderError("unknown", False, "unknown")
+        return ProviderError(
+            "invalid_response",
+            False,
+            "invalid_response",
+            safe_subtype="http_4xx_content",
+            http_status_code=status,
+        )
     if 500 <= status <= 599:
-        return ProviderError("provider_unavailable", True, "provider_unavailable")
+        return ProviderError(
+            "provider_unavailable",
+            True,
+            "provider_unavailable",
+            safe_subtype="http_5xx",
+            http_status_code=status,
+        )
     if not 200 <= status <= 299:
-        return ProviderError("unknown", False, "unknown")
+        return ProviderError(
+            "invalid_response",
+            False,
+            "invalid_response",
+            safe_subtype="http_4xx_content",
+            http_status_code=status,
+        )
     return None
 
 
@@ -290,6 +367,15 @@ def _plus_days(value: Any, days: int) -> str:
     return (parsed.astimezone(timezone.utc) + timedelta(days=days)).isoformat().replace(
         "+00:00", "Z"
     )
+
+
+def _retry_cycle_from_call_key(call_key: str) -> int | None:
+    matched = re.search(r":cycle:(\d+):v3$", call_key)
+    return int(matched.group(1)) if matched is not None else None
+
+
+def _safe_work_unit_hash(call_key: str) -> str:
+    return hashlib.sha256(call_key.encode("utf-8")).hexdigest()
 
 
 class _ProviderClientBase:
@@ -355,8 +441,13 @@ class _ProviderClientBase:
                     completed["provider_call_id"],
                 )
 
-            final_error = ProviderError("unknown", False, "unknown")
-            for attempt_no in range(1, self.max_retries + 2):
+            attempt_limit = (
+                1
+                if self.config.schema_version >= 3 and self.stage == "collecting"
+                else self.max_retries + 1
+            )
+            final_error = None
+            for attempt_no in range(1, attempt_limit + 1):
                 if self.repository.is_cancel_requested(self.study_run_id):
                     raise ProviderError("cancelled", False, "cancelled")
                 started_at = self.now()
@@ -391,14 +482,26 @@ class _ProviderClientBase:
                     if persisted_error in {
                         "timeout", "rate_limited", "provider_unavailable",
                         "authentication_failed", "payment_or_quota_exhausted",
-                        "invalid_response", "content_unavailable", "cancelled", "unknown",
+                        "hard_budget_exhausted", "invalid_response",
+                        "content_unavailable", "cancelled",
                     }:
                         raise ProviderError(
                             persisted_error,
                             persisted_error in RETRYABLE_PROVIDER_ERRORS,
                             persisted_error,
                         )
-                    raise ProviderError("unknown", False, "unknown")
+                    if (
+                        persisted_error in {"unknown", "orphaned_reservation"}
+                        or reservation.get("reconciliation_status")
+                        == "orphaned_reservation"
+                    ):
+                        raise ProviderError(
+                            "provider_unavailable",
+                            True,
+                            "provider_unavailable",
+                            safe_subtype="legacy_unknown",
+                        )
+                    raise RuntimeError("provider reservation has no safe error")
 
                 reserved_attempt_no = reservation["attempt_no"]
 
@@ -407,7 +510,7 @@ class _ProviderClientBase:
                 completed_at = None
                 try:
                     response = send()
-                    response_error = _response_error(response)
+                    response_error = _response_error(response, now=self.now)
                     if response_error is not None:
                         raise response_error
                     raw_response = response.json()
@@ -437,11 +540,16 @@ class _ProviderClientBase:
                         now=completed_at,
                         request_units=failure_request_units,
                         error_code=provider_error.code,
+                        failure_scope=provider_error.scope,
+                        safe_failure_subtype=provider_error.safe_subtype,
+                        http_status_code=provider_error.http_status_code,
+                        retry_cycle=_retry_cycle_from_call_key(call_key),
+                        work_unit_hash=_safe_work_unit_hash(call_key),
                     )
                     final_error = provider_error
                     if (
                         not provider_error.retryable
-                        or reserved_attempt_no > self.max_retries
+                        or reserved_attempt_no >= attempt_limit
                     ):
                         raise provider_error from None
                     continue
@@ -466,6 +574,8 @@ class _ProviderClientBase:
                     output_tokens=output_tokens,
                 )
                 return parsed
+            if final_error is None:
+                raise RuntimeError("provider execution produced no result")
             raise final_error
 
 

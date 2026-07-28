@@ -10,11 +10,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Literal, Sequence
 
 from .config import PipelineConfig
-from .errors import ProviderError
 from .pipeline import (
+    StepActionRequired,
     StepContext,
     StepFailure,
     StepHandler,
+    StepRetry,
     StepResult,
     validate_step_result,
 )
@@ -26,7 +27,14 @@ from .repository import (
 from .state import InvalidTransition
 
 
-WorkerResult = Literal["idle", "completed", "cancelled", "retry_wait", "failed"]
+WorkerResult = Literal[
+    "idle",
+    "completed",
+    "cancelled",
+    "retry_wait",
+    "action_required",
+    "failed",
+]
 _PRODUCTION_STEP_NAMES = frozenset(
     {"collecting", "screening", "building_panel", "answering", "synthesizing"}
 )
@@ -209,6 +217,29 @@ class ResearchWorker:
         if not lease_retained:
             return "failed"
         if failure is not None:
+            if isinstance(failure, StepRetry):
+                outcome = self.repo.mark_step_retry(
+                    run["id"],
+                    step["step_name"],
+                    failure.checkpoint,
+                    failure.available_at,
+                    failure.public_code,
+                    self.clock.now(),
+                )
+                if outcome["status"] == "cancelled":
+                    return "cancelled"
+                return "retry_wait"
+            if isinstance(failure, StepActionRequired):
+                outcome = self.repo.mark_step_action_required(
+                    run["id"],
+                    step["step_name"],
+                    failure.checkpoint,
+                    failure.public_code,
+                    self.clock.now(),
+                )
+                if outcome["status"] == "cancelled":
+                    return "cancelled"
+                return "action_required"
             if isinstance(failure, StepFailure):
                 outcome = self.repo.mark_step_failed(
                     run["id"],
@@ -218,29 +249,17 @@ class ResearchWorker:
                     self.clock.now(),
                 )
                 return "cancelled" if outcome["status"] == "cancelled" else "failed"
-            error = (
-                failure
-                if isinstance(failure, ProviderError)
-                else ProviderError.from_exception(failure)
-            )
-            latest_step = self.repo.get_step(run["id"], step["step_name"])
-            checkpoint = (
-                latest_step["checkpoint"]
-                if latest_step is not None
-                and isinstance(latest_step.get("checkpoint"), dict)
-                else step["checkpoint"] or {}
-            )
-            if error.retryable:
-                outcome_now = self.clock.now()
-                retry_at = _time_after(outcome_now, self.config.worker.poll_seconds)
-                outcome = self.repo.mark_step_retry(
-                    run["id"], step["step_name"], checkpoint,
-                    retry_at, error.public_code, outcome_now
-                )
-                return "cancelled" if outcome["status"] == "cancelled" else "retry_wait"
             outcome = self.repo.mark_step_failed(
-                run["id"], step["step_name"], checkpoint,
-                error.public_code, self.clock.now()
+                run["id"],
+                step["step_name"],
+                _latest_durable_checkpoint(
+                    self.repo,
+                    run["id"],
+                    step["step_name"],
+                    step["checkpoint"] or {},
+                ),
+                "internal_failure",
+                self.clock.now(),
             )
             return "cancelled" if outcome["status"] == "cancelled" else "failed"
 
@@ -339,6 +358,21 @@ def _time_after(value, seconds):
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("clock.now() must include a timezone offset")
     return parsed.astimezone(timezone.utc) + timedelta(seconds=seconds)
+
+
+def _latest_durable_checkpoint(
+    repo,
+    run_id,
+    step_name,
+    fallback,
+) -> dict:
+    latest_step = repo.get_step(run_id, step_name)
+    if (
+        latest_step is not None
+        and isinstance(latest_step.get("checkpoint"), dict)
+    ):
+        return latest_step["checkpoint"]
+    return fallback if isinstance(fallback, dict) else {}
 
 
 def parse_worker_args(argv: Sequence[str] | None = None):

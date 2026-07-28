@@ -27,7 +27,7 @@ from research.evidence import (
     canonical_request_json,
     provider_request_hash,
 )
-from research.model_client import ModelClient, ModelRequest, ModelResult
+from research.model_client import ModelClient, ModelRequest, ModelResult, _response_error
 from research.rednote_client import REDnoteClient, _ENDPOINTS
 from research.repository import (
     LeaseOwnershipError,
@@ -103,7 +103,9 @@ def create_claimed_run(path: str, *, execution_mode: str = "integration"):
 
 
 def config_with(*, rednote=None, model=None, budget=None) -> PipelineConfig:
-    config = PipelineConfig.load()
+    config = PipelineConfig.load(
+        Path(__file__).parent / "config" / "realtime_pipeline.v2.json"
+    )
 
     def section(current, changes):
         values = dict(current.values)
@@ -193,6 +195,156 @@ class ProviderClientTests(unittest.TestCase):
             now=lambda: NOW,
         )
         return client, handler
+
+    def test_http_failures_have_explicit_scope_and_safe_subtype(self):
+        cases = (
+            (400, "content_failure", "http_4xx_content"),
+            (422, "content_failure", "http_4xx_content"),
+            (429, "transient_failure", "rate_limited"),
+            (503, "transient_failure", "http_5xx"),
+            (401, "global_external_failure", "authentication_failed"),
+            (402, "global_external_failure", "payment_or_quota_exhausted"),
+        )
+        for status, scope, subtype in cases:
+            with self.subTest(status=status):
+                response = httpx.Response(
+                    status,
+                    headers={"Retry-After": "45"},
+                    request=httpx.Request("GET", "https://provider.invalid"),
+                )
+                error = _response_error(response)
+                self.assertEqual(getattr(error, "scope", None), scope)
+                self.assertEqual(getattr(error, "safe_subtype", None), subtype)
+                self.assertNotIn("body", str(error))
+
+    def test_unexpected_internal_exception_is_not_wrapped_as_provider_unknown(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        client, _handler = self.rednote(
+            [RuntimeError("internal invariant")],
+            config=config,
+        )
+
+        caught = None
+        try:
+            client.search_posts("猫咪零食", None, "call:v3:internal")
+        except BaseException as error:
+            caught = error
+
+        self.assertIsInstance(caught, RuntimeError)
+        self.assertEqual(str(caught), "internal invariant")
+
+    def test_v3_collecting_call_executes_at_most_one_http_attempt(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        client, handler = self.rednote(
+            [httpx.Response(503), load_fixture("search_page.json")],
+            config=config,
+        )
+
+        with self.assertRaises(ProviderError) as caught:
+            client.search_posts("猫咪零食", None, "call:v3:single-attempt")
+
+        self.assertEqual(caught.exception.scope, "transient_failure")
+        self.assertEqual(caught.exception.safe_subtype, "http_5xx")
+        self.assertEqual(len(handler.requests), 1)
+
+    def test_v3_collecting_failure_is_not_reserved_again_after_restart(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        safe_request = {"query": "restart single attempt", "cursor": None}
+        request_hash = provider_request_hash(safe_request)
+        call_key = "collect:run:search-unit:cycle:1:v3"
+        reservation = self.repo.reserve_provider_attempt(
+            self.run["id"],
+            call_key,
+            "collecting",
+            "tikhub",
+            "search_posts",
+            request_hash,
+            1,
+            NOW,
+            budget_config=config,
+        )
+        self.repo.record_provider_attempt(
+            self.run["id"],
+            call_key,
+            "collecting",
+            "tikhub",
+            "search_posts",
+            request_hash,
+            reservation["attempt_no"],
+            "technical_failure",
+            NOW,
+            later(NOW, 1),
+            now=later(NOW, 1),
+            request_units=1,
+            error_code="timeout",
+        )
+
+        restarted = StudyRepository(self.db_path)
+        restarted.claim_next("provider-worker-restarted", later(NOW, 601), 600)
+        replay = restarted.reserve_provider_attempt(
+            self.run["id"],
+            call_key,
+            "collecting",
+            "tikhub",
+            "search_posts",
+            request_hash,
+            1,
+            later(NOW, 601),
+            budget_config=config,
+        )
+
+        self.assertFalse(replay["should_execute"])
+        self.assertEqual(replay["reconciliation_status"], "retry_exhausted")
+        self.assertEqual(rows(
+            self.db_path,
+            "SELECT COUNT(*) AS count FROM usage_ledger "
+            "WHERE provider_call_id=?",
+            (reservation["id"],),
+        )[0]["count"], 1)
+
+    def test_v3_failure_ledger_contains_only_safe_resilience_diagnostics(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        call_key = "collect:run:comment-unit:cycle:2:v3"
+        client, handler = self.rednote(
+            [httpx.Response(429, headers={"Retry-After": "45"})],
+            config=config,
+        )
+
+        with self.assertRaises(ProviderError):
+            client.search_posts("safe diagnostics", None, call_key)
+
+        self.assertEqual(len(handler.requests), 1)
+        ledger = rows(
+            self.db_path,
+            "SELECT failure_scope,safe_failure_subtype,http_status_code,"
+            "retry_cycle,work_unit_hash FROM usage_ledger u "
+            "JOIN provider_calls pc ON pc.id=u.provider_call_id "
+            "WHERE pc.idempotency_key=?",
+            (call_key,),
+        )[0]
+        self.assertEqual(
+            {
+                "failure_scope": ledger["failure_scope"],
+                "safe_failure_subtype": ledger["safe_failure_subtype"],
+                "http_status_code": ledger["http_status_code"],
+                "retry_cycle": ledger["retry_cycle"],
+            },
+            {
+                "failure_scope": "transient_failure",
+                "safe_failure_subtype": "rate_limited",
+                "http_status_code": 429,
+                "retry_cycle": 2,
+            },
+        )
+        self.assertRegex(ledger["work_unit_hash"], r"^[0-9a-f]{64}$")
 
     def test_search_uses_image_notes_only(self):
         client, handler = self.rednote([load_fixture("search_page.json")])
@@ -559,7 +711,6 @@ class ProviderClientTests(unittest.TestCase):
             "payment_or_quota_exhausted",
             "invalid_response",
             "content_unavailable",
-            "unknown",
         )
         for index, error_code in enumerate(nonretryable_codes):
             with self.subTest(error_code=error_code):
@@ -682,7 +833,9 @@ class ProviderClientTests(unittest.TestCase):
         )
         with self.assertRaises(ProviderError) as caught:
             client.search_posts("预算孤儿", None, "budget-history:orphan")
-        self.assertEqual(caught.exception.code, "unknown")
+        self.assertEqual(caught.exception.code, "provider_unavailable")
+        self.assertEqual(caught.exception.scope, "transient_failure")
+        self.assertEqual(caught.exception.safe_subtype, "legacy_unknown")
         self.assertEqual(len(handler.requests), 0)
         self.assertEqual(rows(
             self.db_path,

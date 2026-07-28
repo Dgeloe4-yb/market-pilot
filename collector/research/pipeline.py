@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Callable, Literal, TypeAlias
+from datetime import datetime, timezone
+from typing import Any, Callable, Literal, TypeAlias
 
 from .config import PipelineConfig
 from .repository import StudyRepository
@@ -23,6 +24,76 @@ StudyStatus = Literal[
     "cancelled",
     "failed",
 ]
+
+
+def canonical_checkpoint(checkpoint: Any) -> dict:
+    if not isinstance(checkpoint, dict):
+        raise TypeError("checkpoint must be a dict")
+    try:
+        canonical = json.dumps(
+            checkpoint,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("checkpoint must be canonical JSON") from exc
+    return json.loads(canonical)
+
+
+def canonical_utc_time(value: datetime | str) -> str:
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("available_at must be an ISO timestamp") from exc
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        raise TypeError("available_at must be a datetime or ISO timestamp")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("available_at must include a timezone")
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def validate_pause_code(public_code: Any, *, retry: bool) -> str:
+    allowed = (
+        {"source_temporarily_unavailable"}
+        if retry
+        else {
+            "provider_authorization_required",
+            "provider_payment_required",
+            "hard_budget_required",
+        }
+    )
+    if public_code not in allowed:
+        raise ValueError("public_code is not an allowed pause reason")
+    return public_code
+
+
+class StepRetry(Exception):
+    """A safe durable retry request with an exact resume time."""
+
+    def __init__(
+        self,
+        public_code: str,
+        checkpoint: dict,
+        available_at: datetime | str,
+    ):
+        self.public_code = validate_pause_code(public_code, retry=True)
+        self.checkpoint = canonical_checkpoint(checkpoint)
+        self.available_at = canonical_utc_time(available_at)
+        super().__init__(self.public_code)
+
+
+class StepActionRequired(Exception):
+    """A safe owner-resumable pause for global external blockers."""
+
+    def __init__(self, public_code: str, checkpoint: dict):
+        self.public_code = validate_pause_code(public_code, retry=False)
+        self.checkpoint = canonical_checkpoint(checkpoint)
+        super().__init__(self.public_code)
 
 
 class StepFailure(Exception):

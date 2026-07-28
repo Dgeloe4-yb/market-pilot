@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -24,11 +24,13 @@ from .filters import (
     deterministic_filter,
 )
 from .repository import ProviderBudgetExceeded
+from .resilience import validate_circuit
 from .scheduler import credit_usable_account, select_next_work
 
 
 StopReason = Literal[
     "target_reached",
+    "evidence_exhausted",
     "post_cap",
     "provider_budget",
     "model_budget",
@@ -41,6 +43,7 @@ StopReason = Literal[
 _STOP_REASONS = frozenset(
     {
         "target_reached",
+        "evidence_exhausted",
         "post_cap",
         "provider_budget",
         "model_budget",
@@ -69,6 +72,20 @@ _POST_FIELDS = {
     "usable_unique_personas",
     "last_page_gain",
     "has_more",
+}
+_DIRECTION_HISTORY_FIELDS = {
+    "direction_id",
+    "keyword",
+    "priority",
+    "status",
+}
+_WORK_UNIT_FIELDS = {
+    "kind",
+    "status",
+    "retry_cycle",
+    "transient_failure_count",
+    "next_retry_at",
+    "last_safe_failure_class",
 }
 
 
@@ -126,12 +143,25 @@ class CollectionCheckpoint:
     safe_source_observation_count: int
     stop_reason: StopReason | None
     started_at: str
+    direction_history: tuple[dict[str, Any], ...] = ()
+    work_unit_state: dict[str, dict[str, Any]] = field(default_factory=dict)
+    provider_circuit_state: dict[str, dict[str, Any]] = field(
+        default_factory=dict
+    )
+    expansion_round: int = 0
+    planner_exhausted: bool = False
 
     def __post_init__(self) -> None:
-        if self.schema_version != 3:
-            raise ValueError("collection checkpoint must use schema version 3")
+        if self.schema_version not in {3, 4}:
+            raise ValueError("collection checkpoint must use schema version 3 or 4")
         if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:
             raise ValueError("unsupported collection stop reason")
+        if self.schema_version == 4 and self.stop_reason not in {
+            None,
+            "target_reached",
+            "evidence_exhausted",
+        }:
+            raise ValueError("checkpoint v4 has an invalid terminal reason")
         for value in (
             self.processed_post_count,
             self.comment_page_count,
@@ -241,11 +271,86 @@ class CollectionCheckpoint:
                 raise ValueError("credited direction is invalid")
         if len(sequences) != len(set(sequences)):
             raise ValueError("discovery sequence must be unique")
+        if self.schema_version == 4:
+            self._validate_v4_state()
         _canonical_time(self.started_at)
 
+    def _validate_v4_state(self) -> None:
+        if type(self.expansion_round) is not int or self.expansion_round < 0:
+            raise ValueError("expansion_round must be a non-negative integer")
+        if type(self.planner_exhausted) is not bool:
+            raise TypeError("planner_exhausted must be a boolean")
+        if not isinstance(self.direction_history, tuple):
+            raise TypeError("direction_history must be an immutable sequence")
+        history_ids = []
+        for item in self.direction_history:
+            if not isinstance(item, dict) or set(item) != _DIRECTION_HISTORY_FIELDS:
+                raise ValueError("direction history fields are invalid")
+            if (
+                not isinstance(item["direction_id"], str)
+                or not item["direction_id"]
+                or not isinstance(item["keyword"], str)
+                or not item["keyword"]
+            ):
+                raise ValueError("direction history identifiers are invalid")
+            if type(item["priority"]) is not int or item["priority"] < 1:
+                raise ValueError("direction history priority is invalid")
+            if item["status"] not in {"active", "exhausted"}:
+                raise ValueError("direction history status is invalid")
+            history_ids.append(item["direction_id"])
+        if len(history_ids) != len(set(history_ids)):
+            raise ValueError("direction history identifiers are duplicated")
+        if set(self.direction_state) - set(history_ids):
+            raise ValueError("active direction is absent from direction history")
+
+        if not isinstance(self.work_unit_state, dict):
+            raise TypeError("work_unit_state must be an object")
+        for work_key, state in self.work_unit_state.items():
+            if (
+                not isinstance(work_key, str)
+                or not work_key
+                or not isinstance(state, dict)
+                or set(state) != _WORK_UNIT_FIELDS
+            ):
+                raise ValueError("work unit state is invalid")
+            if state["kind"] not in {
+                "search",
+                "post",
+                "comments",
+                "direction_expansion",
+                "candidate_profile",
+            }:
+                raise ValueError("work unit kind is invalid")
+            if state["status"] not in {
+                "ready",
+                "cooling_down",
+                "completed",
+                "exhausted",
+            }:
+                raise ValueError("work unit status is invalid")
+            for field_name in ("retry_cycle", "transient_failure_count"):
+                if type(state[field_name]) is not int or state[field_name] < 0:
+                    raise ValueError("work unit counter is invalid")
+            if state["next_retry_at"] is not None:
+                _canonical_time(state["next_retry_at"])
+            if state["last_safe_failure_class"] not in {
+                None,
+                "content_failure",
+                "transient_failure",
+                "global_external_failure",
+            }:
+                raise ValueError("work unit failure class is invalid")
+
+        if not isinstance(self.provider_circuit_state, dict):
+            raise TypeError("provider_circuit_state must be an object")
+        for provider, circuit in self.provider_circuit_state.items():
+            if not isinstance(provider, str) or not provider:
+                raise ValueError("provider circuit key is invalid")
+            validate_circuit(circuit)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": 3,
+        payload = {
+            "schema_version": self.schema_version,
             "direction_state": _copy_json(self.direction_state),
             "post_state": _copy_json(self.post_state),
             "observed_account_ids": list(self.observed_account_ids),
@@ -266,6 +371,21 @@ class CollectionCheckpoint:
             "stop_reason": self.stop_reason,
             "started_at": self.started_at,
         }
+        if self.schema_version == 4:
+            payload.update(
+                {
+                    "direction_history": _copy_json(
+                        list(self.direction_history)
+                    ),
+                    "work_unit_state": _copy_json(self.work_unit_state),
+                    "provider_circuit_state": _copy_json(
+                        self.provider_circuit_state
+                    ),
+                    "expansion_round": self.expansion_round,
+                    "planner_exhausted": self.planner_exhausted,
+                }
+            )
+        return payload
 
     @classmethod
     def from_dict(
@@ -274,7 +394,7 @@ class CollectionCheckpoint:
         *,
         expected_direction_ids: tuple[str, ...] | list[str] | None = None,
     ) -> CollectionCheckpoint:
-        expected = {
+        legacy_expected = {
             "schema_version",
             "direction_state",
             "post_state",
@@ -290,8 +410,20 @@ class CollectionCheckpoint:
             "stop_reason",
             "started_at",
         }
-        if not isinstance(payload, dict) or set(payload) != expected:
-            raise ValueError("checkpoint fields do not match the v3 contract")
+        if not isinstance(payload, dict):
+            raise ValueError("checkpoint must be an object")
+        schema_version = payload.get("schema_version")
+        expected = set(legacy_expected)
+        if schema_version == 4:
+            expected |= {
+                "direction_history",
+                "work_unit_state",
+                "provider_circuit_state",
+                "expansion_round",
+                "planner_exhausted",
+            }
+        if set(payload) != expected:
+            raise ValueError("checkpoint fields do not match its versioned contract")
         if not isinstance(payload["direction_state"], dict) or not isinstance(
             payload["post_state"], dict
         ):
@@ -332,6 +464,15 @@ class CollectionCheckpoint:
             ],
             stop_reason=payload["stop_reason"],
             started_at=_canonical_time(payload["started_at"]),
+            direction_history=tuple(
+                _copy_json(payload.get("direction_history", []))
+            ),
+            work_unit_state=_copy_json(payload.get("work_unit_state", {})),
+            provider_circuit_state=_copy_json(
+                payload.get("provider_circuit_state", {})
+            ),
+            expansion_round=payload.get("expansion_round", 0),
+            planner_exhausted=payload.get("planner_exhausted", False),
         )
 
 

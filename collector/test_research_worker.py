@@ -14,7 +14,12 @@ from types import SimpleNamespace
 
 from research.config import PipelineConfig
 from research.errors import ProviderError
-from research.pipeline import StepFailure, StepResult
+from research.pipeline import (
+    StepActionRequired,
+    StepFailure,
+    StepResult,
+    StepRetry,
+)
 from research.repository import LeaseOwnershipError, StudyRepository
 from research.schema import apply_research_migrations
 from research.worker import (
@@ -250,6 +255,24 @@ def create_run(repo, key, now=NOW):
     return repo.confirm_draft(1, draft["id"], PLAN, key, "fixture", now)
 
 
+def build_worker_case(exception, temp_root):
+    path = allocate_database(temp_root)
+    repo = ObservingRepository(path)
+    run = create_run(repo, f"pause-{type(exception).__name__}-{os.path.basename(path)}")
+
+    def handler(_context):
+        raise exception
+
+    worker = ResearchWorker(
+        repo,
+        config(),
+        {"collecting": handler},
+        f"pause-worker-{os.path.basename(path)}",
+        FrozenClock(NOW),
+    )
+    return worker, repo, run["id"], path
+
+
 def fetch_one(path, sql, parameters=()):
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
@@ -340,6 +363,65 @@ def run_tests():
             "checkpoint saved",
             basic_repo.get_step(basic_run["id"], "collecting")["checkpoint"],
             {"cursor": "c1"},
+        )
+
+        pause_checkpoint = {"schema_version": 4, "cursor": "safe"}
+        pause_at = later(NOW, 30)
+        retry_worker, retry_repo, retry_run, retry_path = build_worker_case(
+            StepRetry(
+                "source_temporarily_unavailable",
+                pause_checkpoint,
+                pause_at,
+            ),
+            temp_root,
+        )
+        db_paths.append(retry_path)
+        check("step retry result", retry_worker.run_once(), "retry_wait")
+        check(
+            "step retry available_at",
+            retry_repo.get_step(retry_run, "collecting")["available_at"],
+            pause_at.replace("Z", ".000000Z"),
+        )
+        check(
+            "step retry keeps run collecting",
+            retry_repo.get_run_for_user(1, retry_run)["status"],
+            "collecting",
+        )
+
+        action_worker, action_repo, action_run, action_path = build_worker_case(
+            StepActionRequired(
+                "provider_authorization_required",
+                pause_checkpoint,
+            ),
+            temp_root,
+        )
+        db_paths.append(action_path)
+        check(
+            "action-required result",
+            action_worker.run_once(),
+            "action_required",
+        )
+        action_state = action_repo.get_run_for_user(1, action_run)
+        check(
+            "action-required keeps run collecting",
+            action_state["status"],
+            "collecting",
+        )
+        check(
+            "action-required safe code",
+            action_state["action_required_code"],
+            "provider_authorization_required",
+        )
+
+        internal_worker, internal_repo, internal_run, internal_path = (
+            build_worker_case(RuntimeError("broken invariant"), temp_root)
+        )
+        db_paths.append(internal_path)
+        check("internal exception result", internal_worker.run_once(), "failed")
+        check(
+            "internal exception code",
+            internal_repo.get_run_for_user(1, internal_run)["error_code"],
+            "internal_failure",
         )
 
         race_path = allocate_database(temp_root)
@@ -552,16 +634,20 @@ def run_tests():
         temporary_run = create_run(temporary_repo, "temporary-error")
 
         def temporary_failure(_context):
-            raise ProviderError("timeout", True, "timeout")
+            raise StepRetry(
+                "source_temporarily_unavailable",
+                {"cursor": "retry-safe"},
+                later(NOW, 3),
+            )
 
         temporary_worker = ResearchWorker(
             temporary_repo, config(poll_seconds=3), {"collecting": temporary_failure},
             "temporary-worker", FrozenClock(NOW)
         )
-        check("temporary error waits for retry", temporary_worker.run_once(), "retry_wait")
+        check("explicit temporary pause waits for retry", temporary_worker.run_once(), "retry_wait")
         temporary_step = temporary_repo.get_step(temporary_run["id"], "collecting")
-        check("retry time uses configured interval", temporary_step["available_at"], later(NOW, 3).replace("Z", ".000000Z"))
-        check("retry stores safe code only", temporary_step["error_code"], "timeout")
+        check("retry time uses exact pause time", temporary_step["available_at"], later(NOW, 3).replace("Z", ".000000Z"))
+        check("retry stores safe code only", temporary_step["error_code"], "source_temporarily_unavailable")
 
         retry_cancel_path = allocate_database(temp_root)
         db_paths.append(retry_cancel_path)
@@ -589,11 +675,11 @@ def run_tests():
             permanent_repo, config(), {"collecting": permanent_failure},
             "permanent-worker", FrozenClock(NOW)
         )
-        check("permanent error fails run", permanent_worker.run_once(), "failed")
-        check("failed run stores structured code", fetch_one(
+        check("leaked provider error fails run", permanent_worker.run_once(), "failed")
+        check("leaked provider error is an internal failure", fetch_one(
             permanent_path, "SELECT status,error_code FROM study_runs WHERE id=?",
             (permanent_run["id"],)
-        ), {"status": "failed", "error_code": "authentication_failed"})
+        ), {"status": "failed", "error_code": "internal_failure"})
 
         domain_path = allocate_database(temp_root)
         db_paths.append(domain_path)
@@ -816,8 +902,16 @@ def run_tests():
         db_paths.append(advancing_path)
         advancing_repo = StudyRepository(advancing_path)
         advancing_run = create_run(advancing_repo, "single-clock-retry")
+
+        def advancing_retry(_context):
+            raise StepRetry(
+                "source_temporarily_unavailable",
+                {"cursor": "advancing-safe"},
+                later(NOW, 60),
+            )
+
         advancing_worker = ResearchWorker(
-            advancing_repo, config(poll_seconds=2), {"collecting": temporary_failure},
+            advancing_repo, config(poll_seconds=2), {"collecting": advancing_retry},
             "advancing-worker", AdvancingClock(NOW, advance_seconds=2)
         )
         check("advancing clock retry waits", advancing_worker.run_once(), "retry_wait")
@@ -1276,7 +1370,7 @@ def run_tests():
             "status": "failed",
             "current_step": "failed",
             "lease_owner": None,
-            "error_code": "unknown",
+            "error_code": "internal_failure",
         })
     finally:
         gc.collect()

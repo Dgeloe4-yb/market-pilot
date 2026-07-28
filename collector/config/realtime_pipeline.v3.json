@@ -1,0 +1,20 @@
+{
+  "schema_version": 3,
+  "config_version": "realtime-pipeline-v3-resilient-candidate-1",
+  "calibration_status": "candidate",
+  "allowed_statuses": ["queued", "collecting", "screening", "building_panel", "answering", "synthesizing", "report_ready", "cancel_requested", "cancelled", "failed"],
+  "panel": {"target_size": 200},
+  "worker": {"lease_seconds": 60, "heartbeat_seconds": 15, "poll_seconds": 2},
+  "query_planner": {"max_directions": 5, "max_persona_dimensions": 8, "max_tokens": 1800},
+  "candidate_profile": {"max_candidates_per_batch": 8, "max_input_tokens": 12000, "max_output_tokens": 2400},
+  "scheduler": {"initial_posts_per_direction": 2, "post_probe_target": 10, "max_initial_comment_pages_per_post": 3, "max_comment_pages_per_post": 5, "max_posts_per_run": 30},
+  "collection": {"time_limit_seconds": 1800, "valid_persona_limit": 200},
+  "rednote": {"max_concurrency": 4, "timeout_seconds": 30},
+  "model": {"max_concurrency": 8, "timeout_seconds": 120, "max_retries": 2, "response_max_tokens": 700, "response_temperature": 0.2, "report_max_tokens": 4000, "report_temperature": 0.2},
+  "resilience": {"initial_backoff_seconds": 30, "max_backoff_seconds": 600, "circuit_failure_threshold": 3, "circuit_window_seconds": 60, "max_retry_after_seconds": 600},
+  "budget": {"soft_provider_calls": 480, "hard_provider_calls": 600, "soft_model_calls": 220, "hard_model_calls": 260, "hard_input_tokens": 3000000, "hard_output_tokens": 1500000},
+  "retention": {"candidate_days": 7, "raw_response_days": 1, "temporary_file_days": 1, "ephemeral_byte_budget": 2147483648},
+  "quality": {"minimum_score": 0.55, "richness_weight": 0.15, "expression_weight": 0.45, "identity_weight": 0.20, "attribution_weight": 0.20},
+  "retrieval": {"fts_tokenizer": "trigram", "candidate_limit": 600, "ambiguous_llm_limit": 100},
+  "presentation": {"representative_response_count": 8, "response_page_size": 25}
+}

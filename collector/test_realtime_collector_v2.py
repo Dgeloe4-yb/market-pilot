@@ -31,6 +31,70 @@ from research.query_planner import (
 NOW = "2026-07-28T08:00:00Z"
 
 
+def valid_v4_checkpoint():
+    return {
+        "schema_version": 4,
+        "direction_state": {
+            "direction-1": {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": False,
+            }
+        },
+        "direction_history": [
+            {
+                "direction_id": "direction-1",
+                "keyword": "猫咪肠胃零食",
+                "priority": 1,
+                "status": "active",
+            }
+        ],
+        "post_state": {},
+        "work_unit_state": {
+            "search:direction-1:0": {
+                "kind": "search",
+                "status": "ready",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+        },
+        "provider_circuit_state": {
+            "tikhub": {
+                "state": "closed",
+                "open_round": 0,
+                "next_probe_at": None,
+                "probe_work_unit_hash": None,
+                "transient_events": [],
+            },
+            "deepseek": {
+                "state": "closed",
+                "open_round": 0,
+                "next_probe_at": None,
+                "probe_work_unit_hash": None,
+                "transient_events": [],
+            },
+        },
+        "observed_account_ids": [],
+        "candidate_profile_state": {},
+        "provisional_persona_ids": [],
+        "processed_post_count": 0,
+        "comment_page_count": 0,
+        "provider_calls_made": 0,
+        "model_calls_made": 0,
+        "recoverable_content_failure_count": 0,
+        "safe_source_observation_count": 0,
+        "expansion_round": 0,
+        "planner_exhausted": False,
+        "stop_reason": None,
+        "started_at": NOW,
+    }
+
+
 def config(*, target=10, soft_provider_calls=100):
     return SimpleNamespace(
         valid_persona_limit=target,
@@ -488,6 +552,13 @@ def build(
 
 
 class RealtimeCollectorV2ContractTests(unittest.TestCase):
+    def test_checkpoint_v4_round_trips_work_units_circuit_and_direction_history(self):
+        payload = valid_v4_checkpoint()
+        checkpoint = CollectionCheckpoint.from_dict(payload)
+
+        self.assertEqual(checkpoint.to_dict(), payload)
+        self.assertEqual(checkpoint.schema_version, 4)
+
     def test_checkpoint_v3_persists_content_failures_and_safe_observations(self):
         payload = {
             "schema_version": 3,
@@ -662,7 +733,6 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "payment_or_quota_exhausted",
             "rate_limited",
             "provider_unavailable",
-            "unknown",
         ):
             with self.subTest(code=code):
                 failure = ProviderError(code, False, code)

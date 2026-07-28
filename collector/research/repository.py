@@ -40,6 +40,30 @@ REPORT_LOCALIZATION_STAGE = "report_localization"
 RETRYABLE_PROVIDER_ERRORS = frozenset(
     {"timeout", "rate_limited", "provider_unavailable"}
 )
+SAFE_PROVIDER_FAILURE_SCOPES = frozenset(
+    {"content_failure", "transient_failure", "global_external_failure"}
+)
+SAFE_PROVIDER_FAILURE_SUBTYPES = frozenset(
+    {
+        "authentication_failed",
+        "cancelled",
+        "connect_failure",
+        "content_unavailable",
+        "hard_budget_exhausted",
+        "http_4xx_content",
+        "http_5xx",
+        "invalid_response",
+        "legacy_unknown",
+        "payment_or_quota_exhausted",
+        "provider_unavailable",
+        "rate_limited",
+        "remote_protocol",
+        "timeout",
+        "transport_other",
+        "transport_read",
+        "transport_write",
+    }
+)
 
 
 class LeaseOwnershipError(RuntimeError):
@@ -935,6 +959,8 @@ class StudyRepository:
                 f"SELECT * FROM study_runs WHERE status IN ({placeholders}) "
                 "AND (? IS NULL OR config_version=?) "
                 "AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?) "
+                "AND (study_runs.status='cancel_requested' "
+                "OR study_runs.action_required_code IS NULL) "
                 "AND (study_runs.status='cancel_requested' OR NOT EXISTS (SELECT 1 FROM study_steps "
                 "WHERE study_steps.study_run_id=study_runs.id "
                 "AND study_steps.step_name=study_runs.current_step "
@@ -966,6 +992,8 @@ class StudyRepository:
                 f"AND status IN ({placeholders}) AND "
                 "(? IS NULL OR config_version=?) AND "
                 "(lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?) "
+                "AND (study_runs.status='cancel_requested' "
+                "OR study_runs.action_required_code IS NULL) "
                 "AND (study_runs.status='cancel_requested' OR NOT EXISTS (SELECT 1 FROM study_steps "
                 "WHERE study_steps.study_run_id=study_runs.id "
                 "AND study_steps.step_name=study_runs.current_step "
@@ -2670,6 +2698,138 @@ class StudyRepository:
             con.close()
 
     @_claim_locked
+    def mark_step_action_required(
+        self,
+        run_id,
+        step_name,
+        checkpoint,
+        error_code,
+        now,
+    ) -> dict:
+        now = self._time(now)
+        checkpoint_json = self._checkpoint_json(checkpoint)
+        if error_code not in {
+            "provider_authorization_required",
+            "provider_payment_required",
+            "hard_budget_required",
+        }:
+            raise ValueError("unsupported action-required code")
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            worker_id = self._claim_tokens.get(run_id, (None,))[0]
+            run, claim_token = self._require_live_claim(
+                con, run_id, worker_id, now, LEASED_STATUSES, step_name
+            )
+            if run["status"] == "cancel_requested":
+                result = self._finalize_cancelled(
+                    con, run, worker_id, claim_token, now, checkpoint_json
+                )
+                self._refresh_progress_snapshot_in_transaction(
+                    con, run_id, now
+                )
+                con.commit()
+                self._claim_tokens.pop(run_id, None)
+                return self._run(result)
+            self._upsert_step_outcome(
+                con,
+                run_id,
+                step_name,
+                "retry_wait",
+                checkpoint_json,
+                now,
+                None,
+                error_code,
+            )
+            cursor = con.execute(
+                "UPDATE study_runs SET lease_owner=NULL,lease_expires_at=NULL,"
+                "heartbeat_at=NULL,error_code=NULL,action_required_code=?,"
+                "action_required_at=?,updated_at=? WHERE id=? "
+                "AND status=? AND current_step=? AND lease_owner=? "
+                "AND heartbeat_at=? AND lease_expires_at>?",
+                (
+                    error_code,
+                    now,
+                    now,
+                    run_id,
+                    run["status"],
+                    step_name,
+                    worker_id,
+                    claim_token,
+                    now,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise LeaseOwnershipError("worker lost the lease")
+            self._refresh_progress_snapshot_in_transaction(con, run_id, now)
+            result = con.execute(
+                "SELECT * FROM study_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            con.commit()
+            self._claim_tokens.pop(run_id, None)
+            return self._run(result)
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def resume_action_required(self, user_id, run_id, now) -> dict | None:
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            run = con.execute(
+                "SELECT * FROM study_runs WHERE id=? AND user_id=?",
+                (run_id, user_id),
+            ).fetchone()
+            if (
+                run is None
+                or run["status"] != "collecting"
+                or run["current_step"] != "collecting"
+                or run["action_required_code"] is None
+            ):
+                con.commit()
+                return None
+            step = con.execute(
+                "SELECT * FROM study_steps WHERE study_run_id=? "
+                "AND step_name=? AND status='retry_wait' "
+                "AND available_at IS NULL",
+                (run_id, run["current_step"]),
+            ).fetchone()
+            if step is None:
+                con.commit()
+                return None
+            step_cursor = con.execute(
+                "UPDATE study_steps SET available_at=?,error_code=NULL,"
+                "updated_at=? WHERE study_run_id=? AND step_name=? "
+                "AND status='retry_wait' AND available_at IS NULL",
+                (now, now, run_id, run["current_step"]),
+            )
+            run_cursor = con.execute(
+                "UPDATE study_runs SET action_required_code=NULL,"
+                "action_required_at=NULL,error_code=NULL,updated_at=? "
+                "WHERE id=? AND user_id=? AND status='collecting' "
+                "AND current_step='collecting' "
+                "AND action_required_code IS NOT NULL",
+                (now, run_id, user_id),
+            )
+            if step_cursor.rowcount != 1 or run_cursor.rowcount != 1:
+                con.rollback()
+                return None
+            self._refresh_progress_snapshot_in_transaction(con, run_id, now)
+            result = con.execute(
+                "SELECT * FROM study_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            con.commit()
+            return self._run(result)
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @_claim_locked
     def mark_step_failed(
         self, run_id, step_name, checkpoint, error_code, now
     ) -> dict:
@@ -3324,9 +3484,16 @@ class StudyRepository:
                         and last_error in RETRYABLE_PROVIDER_ERRORS
                     ):
                         max_attempts = (
-                            budget_config.rednote.max_retries + 1
-                            if provider == "tikhub"
-                            else budget_config.model.max_retries + 1
+                            1
+                            if (
+                                budget_config.schema_version >= 3
+                                and stage == "collecting"
+                            )
+                            else (
+                                budget_config.rednote.max_retries + 1
+                                if provider == "tikhub"
+                                else budget_config.model.max_retries + 1
+                            )
                         )
                         if latest_attempt["attempt_no"] >= max_attempts:
                             con.commit()
@@ -3429,6 +3596,11 @@ class StudyRepository:
         output_tokens=0,
         estimated_cost_microusd=0,
         error_code=None,
+        failure_scope=None,
+        safe_failure_subtype=None,
+        http_status_code=None,
+        retry_cycle=None,
+        work_unit_hash=None,
     ) -> str:
         started_at = self._time(started_at)
         authorization_now = self._time(now)
@@ -3437,6 +3609,43 @@ class StudyRepository:
         completed_at = self._time(completed_at)
         if error_code is not None:
             error_code = self._safe_error_code(error_code)
+        if (
+            failure_scope is not None
+            and failure_scope not in SAFE_PROVIDER_FAILURE_SCOPES
+        ):
+            raise ValueError("unsupported provider failure scope")
+        if (
+            safe_failure_subtype is not None
+            and safe_failure_subtype not in SAFE_PROVIDER_FAILURE_SUBTYPES
+        ):
+            raise ValueError("unsupported provider failure subtype")
+        if http_status_code is not None and (
+            type(http_status_code) is not int
+            or not 100 <= http_status_code <= 599
+        ):
+            raise ValueError("http_status_code must be an HTTP status")
+        if retry_cycle is not None and (
+            type(retry_cycle) is not int or retry_cycle < 0
+        ):
+            raise ValueError("retry_cycle must be a non-negative integer")
+        if work_unit_hash is not None and (
+            not isinstance(work_unit_hash, str)
+            or re.fullmatch(r"[0-9a-f]{64}", work_unit_hash) is None
+        ):
+            raise ValueError("work_unit_hash must be a lowercase SHA-256")
+        diagnostics = (
+            failure_scope,
+            safe_failure_subtype,
+            http_status_code,
+            retry_cycle,
+            work_unit_hash,
+        )
+        if final_status != "technical_failure" and any(
+            value is not None for value in diagnostics
+        ):
+            raise ValueError(
+                "failure diagnostics require technical_failure status"
+            )
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
@@ -3477,7 +3686,9 @@ class StudyRepository:
             cursor = con.execute(
                 "UPDATE usage_ledger SET final_status=?,request_units=?,input_tokens=?,"
                 "output_tokens=?,estimated_cost_microusd=?,started_at=?,completed_at=?,"
-                "error_code=? WHERE provider_call_id=? AND attempt_no=? "
+                "error_code=?,failure_scope=?,safe_failure_subtype=?,"
+                "http_status_code=?,retry_cycle=?,work_unit_hash=? "
+                "WHERE provider_call_id=? AND attempt_no=? "
                 "AND final_status='reserved'",
                 (
                     final_status,
@@ -3488,6 +3699,11 @@ class StudyRepository:
                     started_at,
                     completed_at,
                     error_code,
+                    failure_scope,
+                    safe_failure_subtype,
+                    http_status_code,
+                    retry_cycle,
+                    work_unit_hash,
                     provider_call_id,
                     attempt_no,
                 ),

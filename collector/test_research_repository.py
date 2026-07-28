@@ -1940,6 +1940,128 @@ def run_tests():
             {"lease_owner": None, "lease_expires_at": None, "heartbeat_at": None},
         )
 
+        action_path = allocate_database(temp_root)
+        db_paths.append(action_path)
+        action_repo = StudyRepository(action_path)
+        action_draft = create_ready_draft(
+            action_repo,
+            1,
+            "action required lifecycle",
+            NOW,
+        )
+        action_run = action_repo.confirm_draft(
+            1,
+            action_draft["id"],
+            PLAN,
+            "action-required-lifecycle",
+            "fixture",
+            NOW,
+        )
+        action_repo.claim_next("action-owner", NOW, 10)
+        has_action_contract = all(
+            hasattr(action_repo, name)
+            for name in ("mark_step_action_required", "resume_action_required")
+        )
+        check(
+            "repository exposes action-required contract",
+            has_action_contract,
+            True,
+        )
+        if has_action_contract:
+            action_state = action_repo.mark_step_action_required(
+                action_run["id"],
+                "collecting",
+                {"cursor": "safe"},
+                "provider_authorization_required",
+                later(NOW, 1),
+            )
+            check(
+                "action required keeps business state",
+                action_state["status"],
+                "collecting",
+            )
+            persisted_action = action_repo.get_run_for_user(
+                1,
+                action_run["id"],
+            )
+            check(
+                "action required stores safe code",
+                persisted_action["action_required_code"],
+                "provider_authorization_required",
+            )
+            check(
+                "action required releases lease",
+                {
+                    key: persisted_action[key]
+                    for key in (
+                        "lease_owner",
+                        "lease_expires_at",
+                        "heartbeat_at",
+                    )
+                },
+                {
+                    "lease_owner": None,
+                    "lease_expires_at": None,
+                    "heartbeat_at": None,
+                },
+            )
+            action_step = action_repo.get_step(
+                action_run["id"],
+                "collecting",
+            )
+            check("action step is retry_wait", action_step["status"], "retry_wait")
+            check(
+                "action step has no automatic retry time",
+                action_step["available_at"],
+                None,
+            )
+            check(
+                "action required is not claimable",
+                StudyRepository(action_path).claim_next(
+                    "blocked-worker",
+                    later(NOW, 2),
+                    10,
+                ),
+                None,
+            )
+            check(
+                "foreign owner cannot resume action required",
+                action_repo.resume_action_required(
+                    2,
+                    action_run["id"],
+                    later(NOW, 3),
+                ),
+                None,
+            )
+            resumed_action = action_repo.resume_action_required(
+                1,
+                action_run["id"],
+                later(NOW, 3),
+            )
+            check(
+                "owner resume clears safe action code",
+                resumed_action["action_required_code"],
+                None,
+            )
+            check(
+                "owner resume makes step due",
+                action_repo.get_step(
+                    action_run["id"],
+                    "collecting",
+                )["available_at"],
+                later(NOW, 3).replace("Z", ".000000Z"),
+            )
+            resumed_claim = StudyRepository(action_path).claim_next(
+                "resumed-worker",
+                later(NOW, 3),
+                10,
+            )
+            check(
+                "owner-resumed action is claimable",
+                resumed_claim["id"],
+                action_run["id"],
+            )
+
         # A cancellation is finalized by the live owner, or by a new owner only
         # after the old lease expires. No new business step may start meanwhile.
         cancel_path = allocate_database(temp_root)

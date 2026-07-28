@@ -262,7 +262,13 @@ class HandlerContractTests(unittest.TestCase):
         os.close(descriptor)
         create_database(self.path)
         self.repo = StudyRepository(self.path)
-        self.config = PipelineConfig.load()
+        self.config = PipelineConfig.load(
+            os.path.join(
+                os.path.dirname(__file__),
+                "config",
+                "realtime_pipeline.v2.json",
+            )
+        )
         self.clock = FixedClock()
         self.run = ready_production_run(self.repo, "handler-contract")
         self.run = self.repo.claim_next("worker-m2", NOW, 60)
@@ -706,7 +712,13 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
         os.close(descriptor)
         create_database(self.path)
         self.repo = StudyRepository(self.path)
-        self.current_config = PipelineConfig.load()
+        self.current_config = PipelineConfig.load(
+            os.path.join(
+                os.path.dirname(__file__),
+                "config",
+                "realtime_pipeline.v2.json",
+            )
+        )
         self.old_config = PipelineConfig.load(
             os.path.join(
                 os.path.dirname(__file__),
@@ -867,7 +879,13 @@ class IntegrationModeBoundaryTests(unittest.TestCase):
         os.close(descriptor)
         create_database(self.path)
         self.repo = StudyRepository(self.path)
-        self.config = PipelineConfig.load()
+        self.config = PipelineConfig.load(
+            os.path.join(
+                os.path.dirname(__file__),
+                "config",
+                "realtime_pipeline.v2.json",
+            )
+        )
         self.clock = FixedClock()
 
     def tearDown(self):

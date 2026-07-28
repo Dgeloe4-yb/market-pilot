@@ -120,7 +120,7 @@ class REDnoteClient(_ProviderClientBase):
             provider="tikhub",
             max_concurrency=config.rednote.max_concurrency,
             timeout_seconds=config.rednote.timeout_seconds,
-            max_retries=config.rednote.max_retries,
+            max_retries=getattr(config.rednote, "max_retries", 0),
             now=now or (lambda: datetime.now(timezone.utc)),
         )
 

@@ -21,7 +21,7 @@ class ConfigNotCalibrated(PipelineConfigError):
     """Raised when production is requested with a non-calibrated configuration."""
 
 
-_DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "realtime_pipeline.v2.json"
+_DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "realtime_pipeline.v3.json"
 _ALLOWED_STATUSES = (
     "queued",
     "collecting",
@@ -134,9 +134,24 @@ _V2_SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] =
         "response_page_size": int,
     },
 }
+_V3_SECTION_SCHEMAS = {
+    **_V2_SECTION_SCHEMAS,
+    "rednote": {
+        "max_concurrency": int,
+        "timeout_seconds": int,
+    },
+    "resilience": {
+        "initial_backoff_seconds": int,
+        "max_backoff_seconds": int,
+        "circuit_failure_threshold": int,
+        "circuit_window_seconds": int,
+        "max_retry_after_seconds": int,
+    },
+}
 _SECTION_SCHEMAS_BY_VERSION = {
     1: _V1_SECTION_SCHEMAS,
     2: _V2_SECTION_SCHEMAS,
+    3: _V3_SECTION_SCHEMAS,
 }
 _CALIBRATION_AUDIT_KEYS = frozenset(
     {"calibrated_from_run_id", "metrics_sha256", "labels_sha256", "generated_at"}
@@ -183,6 +198,7 @@ class PipelineConfig:
     presentation: ConfigSection
     candidate_profile: ConfigSection | None
     scheduler: ConfigSection | None
+    resilience: ConfigSection | None
 
     @classmethod
     def load(cls, path: str | None = None) -> PipelineConfig:
@@ -211,7 +227,7 @@ class PipelineConfig:
 
         schema_version = payload.get("schema_version")
         if type(schema_version) is not int or schema_version not in _SECTION_SCHEMAS_BY_VERSION:
-            raise PipelineConfigError("schema_version must be 1 or 2")
+            raise PipelineConfigError("schema_version must be 1, 2, or 3")
         section_schemas = _SECTION_SCHEMAS_BY_VERSION[schema_version]
         expected_keys = frozenset(
             {
@@ -275,6 +291,7 @@ class PipelineConfig:
             )
         sections.setdefault("candidate_profile", None)
         sections.setdefault("scheduler", None)
+        sections.setdefault("resilience", None)
         return cls(
             schema_version=payload["schema_version"],
             config_version=payload["config_version"],
