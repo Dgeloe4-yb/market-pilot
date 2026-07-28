@@ -320,6 +320,8 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
     if soft_paused:
         return ExecuteWork(min(soft_paused)[2])
 
+    if not state.get("planner_exhausted", False):
+        raise ValueError("evidence cannot be exhausted while planner is not exhausted")
     return EvidenceExhausted()
 
 

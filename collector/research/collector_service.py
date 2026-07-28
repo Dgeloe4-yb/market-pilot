@@ -887,6 +887,11 @@ class RealtimeCollector:
                     state["provider_circuit_state"][provider] = close_circuit(
                         state["provider_circuit_state"][provider]
                     )
+                direction_id = self._v4_work_direction_id(
+                    work_id, work["kind"]
+                )
+                if direction_id is not None:
+                    self._refresh_v4_direction_status(state, direction_id)
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "transient_failure":
@@ -980,7 +985,8 @@ class RealtimeCollector:
         elif state["direction_state"][direction_id]["source_exhausted"]:
             direction["status"] = "exhausted"
         else:
-            direction["status"] = "active"
+            direction["status"] = "exhausted"
+            state["direction_state"][direction_id]["source_exhausted"] = True
 
     def _execute_v4_search(self, ctx, state, work_id) -> None:
         _kind, direction_id, page_text = work_id.split(":", 2)

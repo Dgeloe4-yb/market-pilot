@@ -542,6 +542,37 @@ class RealtimeSchedulerTests(unittest.TestCase):
             EvidenceExhausted(),
         )
 
+    def test_evidence_exhausted_rejects_unclosed_planner_with_ghost_active_slots(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index)
+                for index in range(1, 6)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"ghost-{index}",
+                    "priority": index,
+                    "status": "active",
+                }
+                for index in range(1, 6)
+            ],
+            "post_state": {},
+            "work_unit_state": {
+                f"search:d{index}:0": work("search", "exhausted")
+                for index in range(1, 6)
+            },
+            "planner_exhausted": False,
+            "expansion_round": 2,
+        }
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "planner is not exhausted",
+        ):
+            select_next_action(state, config(), NOW)
+
     def test_roi_counts_new_usable_accounts_over_real_tikhub_calls(self):
         high = DirectionStats(
             "d1", usable_unique=12, provider_calls=6, posts=2,

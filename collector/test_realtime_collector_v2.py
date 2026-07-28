@@ -32,7 +32,7 @@ from research.query_planner import (
     SearchDirection,
     TargetConstraint,
 )
-from research.scheduler import ExpandDirections
+from research.scheduler import ExpandDirections, select_next_action
 
 
 NOW = "2026-07-28T08:00:00Z"
@@ -981,10 +981,72 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             state["work_unit_state"]["search:direction-1:0"]["status"],
             "exhausted",
         )
+        self.assertEqual(state["direction_history"][0]["status"], "exhausted")
+        self.assertTrue(
+            state["direction_state"]["direction-1"]["source_exhausted"]
+        )
         collector._execute_v4_work(
             ctx, state, "search:direction-2:0", target=10
         )
         self.assertIn(("search_posts", "keyword-2", None), rednote.calls)
+
+    def test_five_content_failures_release_slots_after_checkpoint_restart(self):
+        keywords = tuple(f"keyword-{index}" for index in range(1, 6))
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            search_results={(keyword, None): failure for keyword in keywords},
+            query_plan=plan(keywords=keywords),
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = keywords[0]
+        for index in range(2, 6):
+            direction_id = f"direction-{index}"
+            state["direction_state"][direction_id] = {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": False,
+            }
+            state["direction_history"].append(
+                {
+                    "direction_id": direction_id,
+                    "keyword": keywords[index - 1],
+                    "priority": index,
+                    "status": "active",
+                }
+            )
+            state["work_unit_state"][f"search:{direction_id}:0"] = {
+                "kind": "search",
+                "status": "ready",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+
+        for index in range(1, 6):
+            collector._execute_v4_work(
+                ctx,
+                state,
+                f"search:direction-{index}:0",
+                target=10,
+            )
+
+        restarted = CollectionCheckpoint.from_dict(state).to_dict()
+        self.assertEqual(
+            select_next_action(restarted, ctx.config, NOW),
+            ExpandDirections(slot_count=5, expansion_round=1),
+        )
+        self.assertTrue(
+            all(item["status"] == "exhausted" for item in restarted["direction_history"])
+        )
+        self.assertTrue(
+            all(item["source_exhausted"] for item in restarted["direction_state"].values())
+        )
 
     def test_half_open_global_failure_closes_before_action_required(self):
         failure = ProviderError(
