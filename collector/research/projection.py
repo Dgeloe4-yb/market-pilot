@@ -19,6 +19,7 @@ _SENSITIVE_KEYS = frozenset(
         "author_source_account_id",
         "attributed_source_account_id",
         "ip",
+        "ip_location",
         "ip_region",
         "nick",
         "nickname",
@@ -234,6 +235,17 @@ def _text(
     for nick in nicks:
         result = mask_text(result, nick=nick)
     return result
+
+
+def project_public_text(value: Any, projection_context: Any = None) -> str:
+    """Apply the canonical deterministic masking policy to one public text value."""
+
+    context = _mapping(projection_context)
+    return _text(
+        value,
+        _sensitive_values(context),
+        nicks=_nickname_values(context),
+    )
 
 
 def _texts(

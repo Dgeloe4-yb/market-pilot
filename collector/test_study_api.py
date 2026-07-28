@@ -11,11 +11,6 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
-
-_HANDLE = tempfile.NamedTemporaryFile(prefix="mp-study-api-", suffix=".db", delete=False)
-_HANDLE.close()
-os.environ["APP_DB"] = _HANDLE.name
-
 from fastapi.testclient import TestClient
 
 import gate
@@ -86,13 +81,21 @@ def _aware_now(offset_seconds=0):
 class StudyApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        handle = tempfile.NamedTemporaryFile(
+            prefix="mp-study-api-", suffix=".db", delete=False
+        )
+        handle.close()
+        cls._db_path = handle.name
+        cls._original_db_path = db.DB_PATH
+        db.DB_PATH = cls._db_path
         db.init_db()
         cls.repo = StudyRepository(db.DB_PATH)
 
     @classmethod
     def tearDownClass(cls):
+        db.DB_PATH = cls._original_db_path
         for suffix in ("", "-wal", "-shm"):
-            path = _HANDLE.name + suffix
+            path = cls._db_path + suffix
             if os.path.exists(path):
                 os.remove(path)
 

@@ -326,6 +326,32 @@ class FakeEvidence:
         self.evidence[evidence_id] = (account_id, source_ref)
         return evidence_id
 
+    def load_candidate_evidence_texts(
+        self, account_id, expression_context_refs
+    ):
+        result = {}
+        refs = {
+            *expression_context_refs,
+            *(
+                ref
+                for context_refs in expression_context_refs.values()
+                for ref in context_refs
+            ),
+        }
+        for ref in refs:
+            if ref in self.evidence and len(self.evidence[ref]) == 4:
+                if self.evidence[ref][0] != account_id:
+                    raise ValueError("evidence belongs to another account")
+                result[ref] = self.evidence[ref][2]
+                continue
+            dto = self.snapshots[ref]
+            result[ref] = (
+                dto.body_text or dto.title
+                if isinstance(dto, PostDTO)
+                else dto.text
+            )
+        return result
+
     def snapshot_for_post(self, _run_id, post_id):
         return self.post_context[post_id]
 
@@ -367,6 +393,11 @@ class FakeProfiler:
             )
             for packet in packets
         }
+
+    def profile_batches(self, packets, dimensions):
+        packets = tuple(packets)
+        for offset in range(0, len(packets), 8):
+            yield self.profile(packets[offset : offset + 8], dimensions)
 
 
 class Clock:
@@ -559,6 +590,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "same-thread reply context",
             reply_packet.evidence_text_by_ref.values(),
         )
+        reply_expression_ref = next(iter(reply_packet.expression_context_refs))
+        self.assertEqual(
+            reply_packet.expression_context_refs[reply_expression_ref],
+            ("src:comment:comment-1", "src:post:post-1"),
+        )
 
     def test_paid_batch_overflow_persists_all_and_caps_panel(self):
         detail = post("post-1", "author-1", "作者信号")
@@ -591,6 +627,106 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(len(repo.profiles), 4)
         self.assertEqual(len(checkpoint.provisional_persona_ids), 2)
         self.assertEqual(checkpoint.stop_reason, "target_reached")
+
+    def test_panel_target_cancels_unsent_candidate_profile_batches(self):
+        detail = post("post-1", "author-1", "作者信号")
+        comments = CommentPageDTO(
+            "rednote",
+            "post-1",
+            tuple(
+                comment(
+                    f"comment-{index}",
+                    "post-1",
+                    f"acct-{index}",
+                    "在哪里买",
+                )
+                for index in range(1, 10)
+            ),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, repo, _rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): comments},
+            target=2,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            profiler.calls,
+            [
+                ("author-1",),
+                tuple(f"acct-{index}" for index in range(1, 9)),
+            ],
+        )
+        self.assertEqual(len(repo.profiles), 9)
+        self.assertNotIn("acct-9", repo.profiles)
+        self.assertEqual(len(checkpoint.provisional_persona_ids), 2)
+
+    def test_same_account_merges_new_post_expression_without_double_credit(self):
+        first = post("post-1", "shared-author", "第一篇真实表达")
+        second = post("post-2", "shared-author", "第二篇补充表达")
+        collector, ctx, _repo, _rednote, _evidence, personas, profiler = build(
+            summaries=(first, second),
+            details={"post-1": first, "post-2": second},
+            target=10,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        packets = [
+            packet
+            for packet in profiler.packets
+            if packet.source_account_id == "shared-author"
+        ]
+        self.assertEqual(len(packets), 2)
+        self.assertEqual(
+            set(packets[-1].expression_context_refs),
+            {"ev:src:post:post-1", "ev:src:post:post-2"},
+        )
+        self.assertIn(
+            "第一篇真实表达",
+            packets[-1].evidence_text_by_ref.values(),
+        )
+        self.assertIn(
+            "第二篇补充表达",
+            packets[-1].evidence_text_by_ref.values(),
+        )
+        self.assertTrue(
+            {"ev:src:post:post-1", "ev:src:post:post-2"}
+            <= set(personas.calls[-1]["evidence_ids"]),
+        )
+        self.assertEqual(
+            checkpoint.direction_state["direction-1"][
+                "usable_unique_personas"
+            ],
+            1,
+        )
+        self.assertEqual(len(checkpoint.provisional_persona_ids), 1)
+
+    def test_post_detail_author_mismatch_creates_no_persona_evidence(self):
+        summary = post("post-1", "summary-author", "搜索摘要")
+        mismatched_detail = post(
+            "post-1", "different-author", "错误详情归因"
+        )
+        collector, ctx, repo, _rednote, evidence, personas, _profiler = build(
+            summaries=(summary,),
+            details={"post-1": mismatched_detail},
+            target=1,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(checkpoint.stop_reason, "technical_failure")
+        self.assertEqual(repo.candidates, {})
+        self.assertEqual(personas.calls, [])
+        self.assertNotIn(
+            "ev:src:post:post-1",
+            evidence.evidence,
+        )
 
     def test_completed_search_replay_has_zero_roi_cost(self):
         detail = post("post-1", "author-1", "作者信号")
@@ -678,6 +814,34 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(
             repo.profiles["author-1"]["cohort_eligibility"], "unknown"
         )
+        self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
+
+    def test_model_claim_cannot_bypass_exact_constraint_evidence(self):
+        detail = post("post-1", "author-1", "我想买这款猫零食")
+        age_plan = plan(
+            constraint=TargetConstraint("age", "range", "25-35")
+        )
+        collector, ctx, repo, rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+            query_plan=age_plan,
+            cohort_eligibility="evidenced",
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertNotIn(
+            "fetch_account", [call[0] for call in rednote.calls]
+        )
+        self.assertEqual(
+            repo.profiles["author-1"]["cohort_eligibility"], "unknown"
+        )
+        self.assertEqual(
+            repo.candidates["author-1"]["audit"]["verified_constraints"],
+            [],
+        )
+        self.assertEqual(checkpoint.provisional_persona_ids, ())
         self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
 
     def test_terminal_account_failure_keeps_usable_profile_and_is_checkpointed(self):

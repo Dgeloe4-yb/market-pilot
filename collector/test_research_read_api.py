@@ -14,13 +14,6 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-
-_HANDLE = tempfile.NamedTemporaryFile(
-    prefix="mp-research-read-api-", suffix=".db", delete=False
-)
-_HANDLE.close()
-os.environ["APP_DB"] = _HANDLE.name
-
 from fastapi.testclient import TestClient
 
 from api import app as app_mod
@@ -47,12 +40,20 @@ def _digest(value: str) -> str:
 class ResearchReadApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        handle = tempfile.NamedTemporaryFile(
+            prefix="mp-research-read-api-", suffix=".db", delete=False
+        )
+        handle.close()
+        cls._db_path = handle.name
+        cls._original_db_path = db.DB_PATH
+        db.DB_PATH = cls._db_path
         db.init_db()
 
     @classmethod
     def tearDownClass(cls):
+        db.DB_PATH = cls._original_db_path
         for suffix in ("", "-wal", "-shm"):
-            path = _HANDLE.name + suffix
+            path = cls._db_path + suffix
             if os.path.exists(path):
                 os.remove(path)
 
@@ -533,7 +534,11 @@ class ResearchReadApiTests(unittest.TestCase):
 
     def test_panel_exposes_frozen_dimension_schema_and_study_values(self):
         owner_id, owner = self._user_client()
-        seeded = self._seed_run(owner_id)
+        seeded = self._seed_run(
+            owner_id,
+            identity_snapshot_sensitive=True,
+            expression_matches_first_persona=True,
+        )
         dimensions = [
             {
                 "key": "decision_trigger",
@@ -569,7 +574,13 @@ class ResearchReadApiTests(unittest.TestCase):
                     {
                         "dimension_key": "decision_trigger",
                         "value": (
-                            "needs verifiable proof" if sequence == 1 else None
+                            (
+                                f"{IDENTITY_PROSE}; "
+                                "phone 13800138000; "
+                                "https://example.test/private"
+                            )
+                            if sequence == 1
+                            else None
                         ),
                         "status": "evidenced" if sequence == 1 else "NA",
                         "confidence": "medium" if sequence == 1 else "low",
@@ -609,10 +620,12 @@ class ResearchReadApiTests(unittest.TestCase):
         first = payload["members"][0]["study_profile"]
         self.assertEqual(first["evidence_depth"], "thin")
         self.assertEqual(first["cohort_eligibility"], "unknown")
-        self.assertEqual(
-            first["dimension_values"][0]["value"],
-            "needs verifiable proof",
-        )
+        dimension_value = first["dimension_values"][0]["value"]
+        self.assertNotIn(IDENTITY_NICKNAME, dimension_value)
+        self.assertNotIn(IDENTITY_IP_REGION, dimension_value)
+        self.assertNotIn("13800138000", dimension_value)
+        self.assertNotIn("https://example.test/private", dimension_value)
+        self.assertIn("2691", dimension_value)
         self.assertNotIn("allowed_evidence_refs", first)
 
     def test_real_panel_member_can_be_favorited_without_exposing_stable_persona_id(self):
@@ -710,7 +723,7 @@ class ResearchReadApiTests(unittest.TestCase):
             report,
             "en",
             sensitive_context=_report_sensitive_context(
-                _HANDLE.name, seeded["panel_id"]
+                self._db_path, seeded["panel_id"]
             ),
         )
 

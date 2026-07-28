@@ -465,6 +465,75 @@ class EvidenceService:
         finally:
             con.close()
 
+    def load_candidate_evidence_texts(
+        self,
+        account_id: str,
+        expression_context_refs: dict[str, tuple[str, ...]],
+    ) -> dict[str, str]:
+        """Restore attributable expressions and their exact saved contexts."""
+
+        account_id = _required_text(account_id, "account_id")
+        if (
+            not isinstance(expression_context_refs, dict)
+            or not expression_context_refs
+        ):
+            raise EvidenceValidationError(
+                "expression_context_refs must be a non-empty object"
+            )
+        expression_refs = tuple(expression_context_refs)
+        context_refs = tuple(
+            dict.fromkeys(
+                ref
+                for refs in expression_context_refs.values()
+                for ref in refs
+            )
+        )
+        if any(
+            not isinstance(ref, str) or not ref
+            for ref in (*expression_refs, *context_refs)
+        ):
+            raise EvidenceValidationError("candidate evidence refs are invalid")
+        con = self._connect()
+        try:
+            placeholders = ",".join("?" for _ in expression_refs)
+            rows = con.execute(
+                "SELECT evidence.id,evidence.text,"
+                "evidence.attributed_source_account_id,"
+                "snapshot.author_source_account_id "
+                "FROM evidence_items evidence "
+                "JOIN source_snapshots snapshot "
+                "ON snapshot.id=evidence.source_snapshot_id "
+                f"WHERE evidence.id IN ({placeholders}) "
+                "AND evidence.evidence_type='person_expression'",
+                expression_refs,
+            ).fetchall()
+            if len(rows) != len(expression_refs) or any(
+                row["attributed_source_account_id"] != account_id
+                or row["author_source_account_id"] != account_id
+                for row in rows
+            ):
+                raise EvidenceValidationError(
+                    "candidate expressions are unavailable or misattributed"
+                )
+            texts = {row["id"]: row["text"] for row in rows}
+            if context_refs:
+                placeholders = ",".join("?" for _ in context_refs)
+                contexts = con.execute(
+                    "SELECT id,content_text FROM source_snapshots "
+                    f"WHERE id IN ({placeholders})",
+                    context_refs,
+                ).fetchall()
+                if len(contexts) != len(context_refs):
+                    raise EvidenceValidationError(
+                        "candidate expression context is unavailable"
+                    )
+                texts.update(
+                    {row["id"]: row["content_text"] for row in contexts}
+                )
+            return texts
+        finally:
+            con.close()
+
     @staticmethod
     def _id(prefix: str) -> str:
         return f"{prefix}_{uuid.uuid4().hex}"

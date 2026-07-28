@@ -914,15 +914,26 @@ class StudyRepository:
             con.close()
 
     @_claim_locked
-    def claim_next(self, worker_id, now, lease_seconds) -> dict | None:
+    def claim_next(
+        self,
+        worker_id,
+        now,
+        lease_seconds,
+        config_version=None,
+    ) -> dict | None:
         now = self._time(now)
         lease_expires_at = self._lease_expiry(now, lease_seconds)
+        if config_version is not None and (
+            not isinstance(config_version, str) or not config_version.strip()
+        ):
+            raise ValueError("config_version must be non-empty text")
         placeholders = ",".join("?" for _ in LEASED_STATUSES)
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
             candidate = con.execute(
                 f"SELECT * FROM study_runs WHERE status IN ({placeholders}) "
+                "AND (? IS NULL OR config_version=?) "
                 "AND (lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?) "
                 "AND (study_runs.status='cancel_requested' OR NOT EXISTS (SELECT 1 FROM study_steps "
                 "WHERE study_steps.study_run_id=study_runs.id "
@@ -930,7 +941,13 @@ class StudyRepository:
                 "AND study_steps.status='retry_wait' "
                 "AND study_steps.available_at>?)) "
                 "ORDER BY created_at,id LIMIT 1",
-                (*LEASED_STATUSES, now, now),
+                (
+                    *LEASED_STATUSES,
+                    config_version,
+                    config_version,
+                    now,
+                    now,
+                ),
             ).fetchone()
             if candidate is None:
                 con.commit()
@@ -947,6 +964,7 @@ class StudyRepository:
                 f"UPDATE study_runs SET status=?,current_step=?,lease_owner=?,"
                 "lease_expires_at=?,heartbeat_at=?,updated_at=? WHERE id=? AND status=? "
                 f"AND status IN ({placeholders}) AND "
+                "(? IS NULL OR config_version=?) AND "
                 "(lease_owner IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?) "
                 "AND (study_runs.status='cancel_requested' OR NOT EXISTS (SELECT 1 FROM study_steps "
                 "WHERE study_steps.study_run_id=study_runs.id "
@@ -963,6 +981,8 @@ class StudyRepository:
                     candidate["id"],
                     old_status,
                     *LEASED_STATUSES,
+                    config_version,
+                    config_version,
                     now,
                     now,
                 ),

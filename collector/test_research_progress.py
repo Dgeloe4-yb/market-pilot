@@ -48,6 +48,8 @@ def _build_case_connection() -> sqlite3.Connection:
           source_object_id TEXT NOT NULL,
           author_source_account_id TEXT,
           content_text TEXT,
+          structured_json TEXT,
+          internal_url TEXT,
           fetched_at TEXT NOT NULL
         );
         CREATE TABLE study_source_observations(
@@ -183,7 +185,47 @@ def _build_case_connection() -> sqlite3.Connection:
             )
         )
     con.executemany(
-        "INSERT INTO source_snapshots VALUES(?,?,?,?,?,?,?)", snapshots
+        "INSERT INTO source_snapshots("
+        "id,source_platform,source_type,source_object_id,"
+        "author_source_account_id,content_text,fetched_at"
+        ") VALUES(?,?,?,?,?,?,?)",
+        snapshots,
+    )
+    con.execute(
+        "UPDATE source_snapshots SET content_text=? WHERE id='snapshot-0953'",
+        (
+            "\u6d0b\u5b50\u6765\u81ea\u5e7f\u4e1c\uff0c"
+            "\u5fae\u4fe1 test_signal\uff0c\u7535\u8bdd 13800138000\uff0c"
+            "\u90ae\u7bb1 person@example.test\uff0c"
+            "\u4e3b\u9875 https://example.test/private\uff0c"
+            "\u6708\u4f9b2691",
+        ),
+    )
+    con.execute(
+        "INSERT INTO source_snapshots("
+        "id,source_platform,source_type,source_object_id,"
+        "author_source_account_id,content_text,structured_json,internal_url,fetched_at"
+        ") VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            "identity-snapshot",
+            "rednote",
+            "account",
+            "raw-account-000",
+            "raw-account-000",
+            "\u6d0b\u5b50\u6765\u81ea\u5e7f\u4e1c",
+            json.dumps(
+                {
+                    "source_platform": "rednote",
+                    "source_type": "account",
+                    "source_account_id": "raw-account-000",
+                    "nickname": "\u6d0b\u5b50",
+                    "ip_location": "\u5e7f\u4e1c",
+                },
+                ensure_ascii=False,
+            ),
+            "https://example.test/private-profile",
+            NOW,
+        ),
     )
     con.executemany(
         "INSERT INTO study_source_observations VALUES(?,?,?,?,?)", observations
@@ -286,22 +328,14 @@ class PublicProgressContractTests(unittest.TestCase):
         )
 
         metrics = snapshot["metrics"]
-        self.assertEqual(metrics["direction_count"], 8)
-        self.assertEqual(metrics["probed_direction_count"], 5)
-        self.assertEqual(metrics["active_direction_index"], 5)
-        self.assertEqual(metrics["content_count"], 32)
-        self.assertEqual(metrics["comment_page_count"], 21)
-        self.assertEqual(metrics["evidence_count"], 954)
-        self.assertEqual(metrics["candidate_count"], 421)
-        self.assertEqual(metrics["usable_candidate_count"], 1)
-        self.assertEqual(metrics["accepted_count"], 1)
-        self.assertEqual(metrics["ambiguous_count"], 333)
-        self.assertEqual(metrics["response_success_count"], 1)
-        self.assertEqual(metrics["finding_count"], 2)
-        self.assertEqual(metrics["finding_link_count"], 4)
-        self.assertEqual(metrics["panel_actual"], 1)
-        self.assertEqual(metrics["source_call_count"], 0)
-        self.assertEqual(metrics["model_call_count"], 0)
+        self.assertEqual(
+            metrics,
+            {
+                "content_count": 32,
+                "comment_page_count": 21,
+                "panel_actual": 1,
+            },
+        )
         self.assertEqual(
             snapshot["coverage"],
             {
@@ -328,6 +362,16 @@ class PublicProgressContractTests(unittest.TestCase):
         self.assertNotIn("deepseek", serialized.lower())
         self.assertNotIn("/api/", serialized.lower())
         self.assertNotIn("prompt", serialized.lower())
+        for private_metric in (
+            "direction_count",
+            "candidate_count",
+            "accepted_count",
+            "ambiguous_count",
+            "rejected_count",
+            "source_call_count",
+            "model_call_count",
+        ):
+            self.assertNotIn(private_metric, serialized)
         self.assertLessEqual(len(snapshot["recent_items"]), 5)
         self.assertTrue(
             all(
@@ -344,6 +388,14 @@ class PublicProgressContractTests(unittest.TestCase):
             )
         )
         self.assertEqual(snapshot["recent_items"][0]["stable_label"], "#A01")
+        first_excerpt = snapshot["recent_items"][0]["excerpt"]
+        self.assertNotIn("\u6d0b\u5b50", first_excerpt)
+        self.assertNotIn("\u5e7f\u4e1c", first_excerpt)
+        self.assertNotIn("test_signal", first_excerpt)
+        self.assertNotIn("13800138000", first_excerpt)
+        self.assertNotIn("person@example.test", first_excerpt)
+        self.assertNotIn("https://example.test/private", first_excerpt)
+        self.assertIn("2691", first_excerpt)
 
     def test_validation_rejects_unknown_status_and_private_fields(self):
         con = _build_case_connection()
@@ -572,7 +624,9 @@ class ProgressPersistenceTests(unittest.TestCase):
         self.assertEqual(first["revision"], 1)
         self.assertEqual(unchanged["revision"], 1)
         self.assertEqual(unchanged["updated_at"], first["updated_at"])
-        self.assertEqual(second["revision"], 2)
+        self.assertEqual(second["revision"], 1)
+        self.assertEqual(second["updated_at"], first["updated_at"])
+        self.assertNotIn("candidate_count", second["metrics"])
         self.assertEqual(
             self.repo.get_progress_snapshot(self.run["id"]),
             second,
@@ -619,8 +673,8 @@ class ProgressPersistenceTests(unittest.TestCase):
             "2026-07-27T02:21:32.792567Z",
         )
         checkpointed = self.repo.get_progress_snapshot(self.run["id"])
-        self.assertEqual(checkpointed["revision"], 3)
-        self.assertEqual(checkpointed["metrics"]["candidate_count"], 1)
+        self.assertEqual(checkpointed["revision"], 2)
+        self.assertNotIn("candidate_count", checkpointed["metrics"])
 
     def test_old_run_uses_runtime_target_only_for_exact_config_version(self):
         con = sqlite3.connect(self.path)

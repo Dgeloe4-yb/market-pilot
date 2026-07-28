@@ -25,25 +25,9 @@ function progressFixture({
   recentItems = [],
 } = {}) {
   const metrics = {
-    direction_count: 8,
-    probed_direction_count: 5,
-    active_direction_index: 5,
     content_count: 32,
     comment_page_count: 21,
-    evidence_count: 954,
-    candidate_count: 421,
-    usable_candidate_count: accepted,
-    accepted_count: accepted,
-    ambiguous_count: 65,
-    rejected_count: 355,
     panel_actual: accepted,
-    response_count: accepted,
-    response_success_count: accepted,
-    response_failure_count: 0,
-    finding_count: 2,
-    finding_link_count: 4,
-    source_call_count: 41,
-    model_call_count: 7,
   }
   return {
     study_run_id: 'run-progress',
@@ -54,7 +38,11 @@ function progressFixture({
     steps: STEP_IDS.map((id) => ({
       id,
       status: id === 'verify_respondents' ? verifyStatus : 'completed',
-      metrics: id === 'verify_respondents' ? { accepted_count: accepted } : {},
+      metrics: id === 'discover_content'
+        ? { content_count: 32, comment_page_count: 21 }
+        : id === 'build_panel'
+          ? { panel_actual: accepted }
+          : {},
       reason_code: id === 'verify_respondents' && verifyStatus === 'limited'
         ? 'collection_limit_reached'
         : null,
@@ -85,7 +73,7 @@ assert.deepEqual(stale, first)
 
 const next = mergeProgress(first, progressFixture({ revision: 5, accepted: 2 }))
 assert.equal(next.revision, 5)
-assert.equal(metricDelta(first, next, 'accepted_count'), 1)
+assert.equal(metricDelta(first, next, 'panel_actual'), 1)
 
 const history = normalizeProgress(progressFixture({
   revision: 6,
@@ -109,7 +97,7 @@ unknown.steps[3].status = 'secret_internal_status'
 assert.throws(() => normalizeProgress(unknown), /status/)
 
 const negative = progressFixture()
-negative.metrics.candidate_count = -1
+negative.metrics.content_count = -1
 assert.throws(() => normalizeProgress(negative), /metric/)
 
 const missingCoverage = progressFixture()
@@ -117,8 +105,12 @@ delete missingCoverage.coverage.comment_sort
 assert.throws(() => normalizeProgress(missingCoverage), /coverage/)
 
 const missingMetric = progressFixture()
-delete missingMetric.metrics.usable_candidate_count
+delete missingMetric.metrics.panel_actual
 assert.throws(() => normalizeProgress(missingMetric), /metric/)
+
+const privateMetric = progressFixture()
+privateMetric.metrics.candidate_count = 421
+assert.throws(() => normalizeProgress(privateMetric), /metric/)
 
 const privateAudit = progressFixture()
 privateAudit.scheduler_audit = { selected_direction: 'secret' }

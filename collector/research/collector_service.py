@@ -353,46 +353,11 @@ def account_can_evidence_constraints(constraints) -> bool:
     )
 
 
-def evaluate_account_eligibility(constraints, account: AccountDTO) -> str:
-    """Evaluate only explicit public account fields, without inference."""
-
-    states = []
-    for constraint in constraints:
-        field = _constraint_value(constraint, "field")
-        value = _constraint_value(constraint, "value")
-        operator = _constraint_value(constraint, "operator")
-        if not all(isinstance(item, str) and item for item in (field, value, operator)):
-            states.append(None)
-            continue
-        if field == "region":
-            location = (account.ip_location or "").strip()
-            if not location:
-                states.append(None)
-                continue
-            left = " ".join(location.casefold().split())
-            right = " ".join(value.casefold().split())
-            matched = (
-                left == right
-                if operator == "equals"
-                else right in left
-                if operator == "contains"
-                else False
-            )
-            states.append(matched)
-            continue
-        state = constraint_evidence_state(
-            {
-                "field": field,
-                "operator": operator,
-                "value": value,
-            },
-            account.bio_text,
-        )
-        states.append(True if state is True else None)
-    if states and all(state is True for state in states):
+def verified_constraint_eligibility(constraints, verified_constraints) -> str:
+    if not constraints:
         return "evidenced"
-    if any(state is False for state in states):
-        return "contradicted"
+    if len(verified_constraints) == len(constraints):
+        return "evidenced"
     return "unknown"
 
 
@@ -698,6 +663,16 @@ class RealtimeCollector:
             lambda key: self.rednote_client.fetch_post(post_id, key),
             call_key=f"collect:{ctx.run['id']}:post:{post_id}:v2",
         )
+        if (
+            detail.source_post_id != post_id
+            or detail.author_account_id != summary.author_account_id
+            or author.source_account_id != detail.author_account_id
+        ):
+            raise ProviderError(
+                "invalid_response",
+                False,
+                "invalid_response",
+            )
         if "video" in detail.media_types:
             direction_state = state["direction_state"][direction_id]
             direction_state["processed_post_ids"].append(post_id)
@@ -967,10 +942,7 @@ class RealtimeCollector:
         self, ctx, state, direction_id, post_id, candidates, target
     ) -> None:
         pending: list[tuple[_Candidate, CandidateEvidencePacket]] = []
-        observed = set(state["observed_account_ids"])
         for candidate in candidates:
-            if candidate.source_account_id in observed:
-                continue
             texts = tuple(
                 (
                     expression.dto.body_text
@@ -1007,54 +979,106 @@ class RealtimeCollector:
                 self._mark_observed(
                     state, candidate.source_account_id, "invalid"
                 )
-                observed.add(candidate.source_account_id)
                 continue
             packet = self._packet(candidate)
+            packet = self._merge_prior_expressions(
+                state,
+                candidate,
+                packet,
+            )
+            if packet is None:
+                continue
             pending.append((candidate, packet))
 
         if not pending or len(state["provisional_persona_ids"]) >= target:
             return
-        if state["model_calls_made"] >= ctx.config.budget.soft_model_calls:
-            raise _StopCollection("model_budget")
-        self._guard_external(ctx, state, "deepseek", "candidate_profile_batch")
         service = self._profile_service(ctx)
-        try:
-            results = service.profile(
-                [packet for _candidate, packet in pending],
-                self.query_plan.persona_dimension_schema,
-            )
-        finally:
+        pending_by_id = {
+            packet.candidate_id: (candidate, packet)
+            for candidate, packet in pending
+        }
+
+        def guard_request():
             self._sync_usage(ctx, state)
-        for candidate, packet in pending:
-            result = results[packet.candidate_id]
-            if isinstance(result, CandidateProfileFailure):
-                self._record_candidate(
-                    ctx,
-                    candidate,
-                    "ambiguous",
-                    result.error_code,
-                    None,
-                    {
-                        "filter_stage": "candidate_profile",
-                        "allowed_evidence_refs": sorted(
-                            packet.allowed_evidence_refs
-                        ),
-                    },
-                )
-                self._mark_observed(
-                    state, candidate.source_account_id, "technical_failure"
-                )
-                continue
-            self._persist_profile(
+            if (
+                state["model_calls_made"]
+                >= ctx.config.budget.soft_model_calls
+            ):
+                raise _StopCollection("model_budget")
+            self._guard_external(
                 ctx,
                 state,
-                direction_id,
-                candidate,
-                packet,
-                result,
-                target,
+                "deepseek",
+                "candidate_profile_batch",
             )
-        self._save_checkpoint(ctx, state, None)
+
+        batcher = getattr(service, "profile_batches", None)
+        if callable(batcher):
+            kwargs = (
+                {"before_request": guard_request}
+                if isinstance(service, CandidateProfileBatchService)
+                else {}
+            )
+            batches = iter(
+                batcher(
+                    [packet for _candidate, packet in pending],
+                    self.query_plan.persona_dimension_schema,
+                    **kwargs,
+                )
+            )
+        else:
+            def one_batch():
+                yield service.profile(
+                    [packet for _candidate, packet in pending],
+                    self.query_plan.persona_dimension_schema,
+                )
+
+            batches = iter(one_batch())
+        try:
+            while len(state["provisional_persona_ids"]) < target:
+                guard_request()
+                try:
+                    results = next(batches)
+                except StopIteration:
+                    break
+                self._sync_usage(ctx, state)
+                for candidate_id in pending_by_id:
+                    if candidate_id not in results:
+                        continue
+                    candidate, packet = pending_by_id[candidate_id]
+                    result = results[candidate_id]
+                    if isinstance(result, CandidateProfileFailure):
+                        self._record_candidate(
+                            ctx,
+                            candidate,
+                            "ambiguous",
+                            result.error_code,
+                            None,
+                            {
+                                "filter_stage": "candidate_profile",
+                                "allowed_evidence_refs": sorted(
+                                    packet.allowed_evidence_refs
+                                ),
+                            },
+                        )
+                        self._mark_observed(
+                            state,
+                            candidate.source_account_id,
+                            "technical_failure",
+                        )
+                        continue
+                    self._persist_profile(
+                        ctx,
+                        state,
+                        direction_id,
+                        candidate,
+                        packet,
+                        result,
+                        target,
+                    )
+                self._save_checkpoint(ctx, state, None)
+        finally:
+            self._sync_usage(ctx, state)
 
     def _packet(self, candidate):
         evidence = {
@@ -1076,6 +1100,11 @@ class RealtimeCollector:
                     expression.context_text or candidate.post_text,
                 )
                 refs = (context_ref,)
+            if (
+                candidate.post_snapshot_id != expression.snapshot_id
+                and candidate.post_snapshot_id not in refs
+            ):
+                refs = (*refs, candidate.post_snapshot_id)
             contexts[expression.evidence_id] = refs
         allowed = frozenset(evidence)
         return CandidateEvidencePacket(
@@ -1089,6 +1118,52 @@ class RealtimeCollector:
             evidence_text_by_ref=evidence,
             expression_context_refs=contexts,
             allowed_evidence_refs=allowed,
+        )
+
+    def _merge_prior_expressions(self, state, candidate, packet):
+        profile_state = state["candidate_profile_state"].get(
+            candidate.source_account_id,
+            {},
+        )
+        raw_contexts = profile_state.get("expression_context_refs") or {}
+        prior_contexts = {
+            expression_ref: tuple(context_refs)
+            for expression_ref, context_refs in raw_contexts.items()
+        }
+        if not prior_contexts:
+            return packet
+        current_refs = set(packet.expression_context_refs)
+        if current_refs <= set(prior_contexts):
+            return None
+        loader = getattr(
+            self.evidence_service,
+            "load_candidate_evidence_texts",
+            None,
+        )
+        if not callable(loader):
+            raise ValueError(
+                "resuming candidate evidence requires evidence lookup"
+            )
+        prior_evidence = loader(
+            candidate.source_account_id,
+            prior_contexts,
+        )
+        contexts = {
+            **prior_contexts,
+            **dict(packet.expression_context_refs),
+        }
+        evidence = {
+            **prior_evidence,
+            **dict(packet.evidence_text_by_ref),
+        }
+        return CandidateEvidencePacket(
+            candidate_id=packet.candidate_id,
+            source_account_id=packet.source_account_id,
+            display_name=packet.display_name,
+            post_evidence_ref=packet.post_evidence_ref,
+            evidence_text_by_ref=evidence,
+            expression_context_refs=contexts,
+            allowed_evidence_refs=frozenset(evidence),
         )
 
     def _persist_profile(
@@ -1130,6 +1205,20 @@ class RealtimeCollector:
         profile_state = state["candidate_profile_state"].setdefault(
             candidate.source_account_id, {}
         )
+        verified_constraints = verified_constraint_audit(
+            self.query_plan.target_constraints,
+            packet,
+            account_evidence_id=account_evidence_id,
+            account=identity_account,
+        )
+        if self.query_plan.target_constraints:
+            profile = replace(
+                profile,
+                cohort_eligibility=verified_constraint_eligibility(
+                    self.query_plan.target_constraints,
+                    verified_constraints,
+                ),
+            )
         if should_fetch_account(
             has_explicit_hard_constraint=bool(
                 self.query_plan.target_constraints
@@ -1176,10 +1265,17 @@ class RealtimeCollector:
                     )
                 )
                 identity_account = account
+                verified_constraints = verified_constraint_audit(
+                    self.query_plan.target_constraints,
+                    packet,
+                    account_evidence_id=account_evidence_id,
+                    account=identity_account,
+                )
                 profile = replace(
                     profile,
-                    cohort_eligibility=evaluate_account_eligibility(
-                        self.query_plan.target_constraints, account
+                    cohort_eligibility=verified_constraint_eligibility(
+                        self.query_plan.target_constraints,
+                        verified_constraints,
                     ),
                 )
                 profile_state["account_lookup_status"] = "succeeded"
@@ -1190,10 +1286,7 @@ class RealtimeCollector:
                 deferred_stop = stopped
         evidence_ids = tuple(
             [
-                *(
-                    expression.evidence_id
-                    for expression in candidate.expressions
-                ),
+                *packet.expression_context_refs,
                 *(
                     [account_evidence_id]
                     if account_evidence_id is not None
@@ -1223,12 +1316,7 @@ class RealtimeCollector:
             ),
             "accepted_persona_version_id": version_id,
             "account_metadata_evidence_ref": account_evidence_id,
-            "verified_constraints": verified_constraint_audit(
-                self.query_plan.target_constraints,
-                packet,
-                account_evidence_id=account_evidence_id,
-                account=identity_account,
-            ),
+            "verified_constraints": verified_constraints,
         }
         self._record_candidate(
             ctx,
@@ -1273,6 +1361,11 @@ class RealtimeCollector:
                 "discovered_sequence": sequence,
                 "persona_id": persona_id,
                 "cohort_eligibility": profile.cohort_eligibility,
+                "expression_context_refs": {
+                    expression_ref: list(context_refs)
+                    for expression_ref, context_refs
+                    in packet.expression_context_refs.items()
+                },
             }
         )
         credit_usable_account(
@@ -1280,7 +1373,8 @@ class RealtimeCollector:
         )
         eligible = (
             not self.query_plan.target_constraints
-            or profile.cohort_eligibility == "evidenced"
+            or len(verified_constraints)
+            == len(self.query_plan.target_constraints)
         )
         if (
             eligible

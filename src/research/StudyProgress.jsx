@@ -26,25 +26,9 @@ const DOT_CLASS = {
 }
 
 const METRIC_KEYS = new Set([
-  'direction_count',
-  'probed_direction_count',
-  'active_direction_index',
   'content_count',
   'comment_page_count',
-  'evidence_count',
-  'candidate_count',
-  'usable_candidate_count',
-  'accepted_count',
-  'ambiguous_count',
-  'rejected_count',
   'panel_actual',
-  'response_count',
-  'response_success_count',
-  'response_failure_count',
-  'finding_count',
-  'finding_link_count',
-  'source_call_count',
-  'model_call_count',
 ])
 
 function LegacyProgress({ study, presentation, onCancel, onResearchAgain }) {

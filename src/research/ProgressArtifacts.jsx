@@ -30,18 +30,11 @@ export default function ProgressArtifacts({ progress, onOpenEvidence }) {
         <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
           <Stat label={studyCopy(locale, 'process.metrics.content_count')} value={metrics.content_count} />
           <Stat label={studyCopy(locale, 'process.metrics.comment_page_count')} value={metrics.comment_page_count} />
-          <Stat label={studyCopy(locale, 'process.metrics.candidate_count')} value={metrics.candidate_count} />
           <Stat
-            label={studyCopy(locale, 'process.metrics.usable_candidate_count')}
-            value={metrics.usable_candidate_count}
+            label={studyCopy(locale, 'process.metrics.panel_actual')}
+            value={metrics.panel_actual}
             tone={sample.target_met ? 'default' : 'warning'}
           />
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
-          <Stat label={studyCopy(locale, 'process.metrics.probed_direction_count')} value={metrics.probed_direction_count} />
-          <Stat label={studyCopy(locale, 'process.metrics.panel_actual')} value={metrics.panel_actual} />
-          <Stat label={studyCopy(locale, 'process.metrics.source_call_count')} value={metrics.source_call_count} />
-          <Stat label={studyCopy(locale, 'process.metrics.model_call_count')} value={metrics.model_call_count} />
         </div>
       </section>
 

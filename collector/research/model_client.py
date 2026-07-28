@@ -263,12 +263,14 @@ def _response_error(response: httpx.Response) -> ProviderError | None:
         return ProviderError("timeout", True, "timeout")
     if status == 429:
         return ProviderError("rate_limited", True, "rate_limited")
-    if status == 401:
+    if status in (401, 403):
         return ProviderError("authentication_failed", False, "authentication_failed")
     if status == 402:
         return ProviderError(
             "payment_or_quota_exhausted", False, "payment_or_quota_exhausted"
         )
+    if status in (400, 422):
+        return ProviderError("unknown", False, "unknown")
     if 500 <= status <= 599:
         return ProviderError("provider_unavailable", True, "provider_unavailable")
     if not 200 <= status <= 299:
@@ -479,7 +481,7 @@ class ModelClient(_ProviderClientBase):
         stage: str,
         http_client: httpx.Client | None = None,
         api_key: str | None = None,
-        model: str = "deepseek-chat",
+        model: str = "deepseek-v4-flash",
         now: Callable[[], Any] | None = None,
     ) -> None:
         resolved_key = api_key if api_key is not None else ds_key.load_ds_key()
@@ -579,12 +581,29 @@ class ModelClient(_ProviderClientBase):
             "messages": [dict(message) for message in request.messages],
             "model": self.model,
             "temperature": request.temperature,
+            "thinking": {"type": "disabled"},
         }
         if request.json_schema is not None:
             safe_request["json_schema"] = _thaw_json(request.json_schema)
 
         body = dict(safe_request)
-        body.pop("json_schema", None)
+        schema_guidance = body.pop("json_schema", None)
+        if schema_guidance is not None:
+            canonical_schema = json.dumps(
+                schema_guidance,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            messages = [dict(message) for message in body["messages"]]
+            messages[0]["content"] = (
+                f"{messages[0]['content']}\n\n"
+                "Return only JSON conforming exactly to this JSON Schema. "
+                "Do not add properties forbidden by the schema:\n"
+                f"{canonical_schema}"
+            )
+            body["messages"] = messages
         body["response_format"] = {"type": "json_object"}
 
         def send() -> httpx.Response:

@@ -8,6 +8,8 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
+from .projection import project_public_text
+
 
 PUBLIC_STEP_IDS = (
     "understand_query",
@@ -24,25 +26,9 @@ PUBLIC_STEP_STATUSES = frozenset(
 )
 PUBLIC_METRIC_KEYS = frozenset(
     {
-        "direction_count",
-        "probed_direction_count",
-        "active_direction_index",
         "content_count",
         "comment_page_count",
-        "evidence_count",
-        "candidate_count",
-        "usable_candidate_count",
-        "accepted_count",
-        "ambiguous_count",
-        "rejected_count",
         "panel_actual",
-        "response_count",
-        "response_success_count",
-        "response_failure_count",
-        "finding_count",
-        "finding_link_count",
-        "source_call_count",
-        "model_call_count",
     }
 )
 
@@ -61,20 +47,36 @@ _PRIVATE_KEYS = frozenset(
         "api",
         "api_path",
         "author_source_account_id",
+        "accepted_count",
+        "active_direction_index",
+        "ambiguous_count",
         "avatar",
+        "candidate_count",
         "checkpoint",
         "checkpoint_json",
+        "direction_count",
         "endpoint",
+        "evidence_count",
+        "finding_count",
+        "finding_link_count",
         "internal_url",
+        "model_call_count",
         "nickname",
         "operation",
         "prompt",
         "prompt_text",
+        "probed_direction_count",
         "provider",
         "provider_name",
+        "rejected_count",
+        "response_count",
+        "response_failure_count",
+        "response_success_count",
         "source_account_id",
+        "source_call_count",
         "table",
         "table_name",
+        "usable_candidate_count",
     }
 )
 _PROVIDER_NAMES = ("tikhub", "deepseek")
@@ -225,6 +227,7 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             observed.snapshot_id,
             observed.source_platform,
             observed.source_type,
+            observed.account_id,
             observed.content_text,
             observed.fetched_at,
             MAX(observed.observed_at) AS last_observed_at,
@@ -244,6 +247,7 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             observed.snapshot_id,
             observed.source_platform,
             observed.source_type,
+            observed.account_id,
             observed.content_text,
             observed.fetched_at,
             public_labels.public_sequence
@@ -259,7 +263,30 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
     items = []
     for raw in rows:
         row = dict(raw) if isinstance(raw, sqlite3.Row) else dict(raw)
-        excerpt = " ".join(str(row["content_text"]).split())[:160]
+        identity_rows = con.execute(
+            "SELECT structured_json,internal_url FROM source_snapshots "
+            "WHERE source_platform='rednote' AND source_type='account' "
+            "AND source_object_id=? ORDER BY fetched_at DESC,id DESC",
+            (row["account_id"],),
+        ).fetchall()
+        accounts = []
+        for identity_row in identity_rows:
+            try:
+                account = json.loads(identity_row["structured_json"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(account, dict):
+                continue
+            internal_url = identity_row["internal_url"]
+            if isinstance(internal_url, str) and internal_url.strip():
+                account["internal_url"] = internal_url.strip()
+            accounts.append(account)
+        projection_context = {"accounts": accounts} if accounts else {}
+        excerpt = " ".join(
+            project_public_text(
+                str(row["content_text"]), projection_context
+            ).split()
+        )[:160]
         items.append(
             {
                 "stable_label": f"#A{int(row['public_sequence']):02d}",
@@ -293,36 +320,8 @@ def project_public_progress(
     if not run:
         raise KeyError(f"unknown study run: {run_id}")
 
-    try:
-        plan = json.loads(run.get("plan_json") or "{}")
-    except (TypeError, ValueError):
-        plan = {}
     collecting_checkpoint = _load_checkpoint(con, run_id, "collecting")
-    query_plan = collecting_checkpoint.get("query_plan")
-    directions = plan.get("search_directions")
-    if not isinstance(directions, list) and isinstance(query_plan, Mapping):
-        directions = query_plan.get("search_directions")
-    direction_count = len(directions) if isinstance(directions, list) else 0
     collecting = _collection_payload(collecting_checkpoint)
-    direction_state = collecting.get("direction_state")
-    if isinstance(direction_state, Mapping):
-        probed_direction_count = sum(
-            isinstance(state, Mapping)
-            and (
-                int(state.get("search_pages") or 0) > 0
-                or bool(state.get("processed_post_ids"))
-            )
-            for state in direction_state.values()
-        )
-    else:
-        observed_direction_count = _counts(
-            con,
-            "SELECT COUNT(DISTINCT direction_id) AS value "
-            "FROM study_source_observations WHERE study_run_id=?",
-            (run_id,),
-        )
-        probed_direction_count = int(observed_direction_count.get("value") or 0)
-    active_direction_index = int(probed_direction_count)
 
     source_counts = _counts(
         con,
@@ -391,68 +390,16 @@ def project_public_progress(
         """,
         (run_id,),
     )
-    table_names = {
-        row[0]
-        for row in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
-    }
-    usable_candidate_count = int(candidate_counts.get("accepted_count") or 0)
-    if "study_persona_profiles" in table_names:
-        usable_candidate_count = int(
-            _counts(
-                con,
-                "SELECT COUNT(*) AS value FROM study_persona_profiles "
-                "WHERE study_run_id=?",
-                (run_id,),
-            ).get("value")
-            or 0
-        )
-    source_call_count = 0
-    model_call_count = 0
-    if "provider_calls" in table_names:
-        call_counts = _counts(
-            con,
-            """
-            SELECT
-              SUM(CASE WHEN operation IN (
-                'search_posts','fetch_post','fetch_comments','fetch_account'
-              ) THEN 1 ELSE 0 END) AS source_call_count,
-              SUM(CASE WHEN operation IN (
-                'query_plan','candidate_profile_batch',
-                'persona_response','report_compose'
-              ) THEN 1 ELSE 0 END) AS model_call_count
-            FROM provider_calls
-            WHERE study_run_id=?
-            """,
-            (run_id,),
-        )
-        source_call_count = int(call_counts.get("source_call_count") or 0)
-        model_call_count = int(call_counts.get("model_call_count") or 0)
-
+    accepted_count = int(candidate_counts.get("accepted_count") or 0)
+    evidence_count = int(source_counts.get("evidence_count") or 0)
+    response_count = int(response_counts.get("response_count") or 0)
+    response_success_count = int(
+        response_counts.get("response_success_count") or 0
+    )
+    finding_count = int(finding_counts.get("finding_count") or 0)
     metrics = {
-        "direction_count": int(direction_count),
-        "probed_direction_count": int(probed_direction_count),
-        "active_direction_index": active_direction_index,
         "content_count": int(source_counts.get("content_count") or 0),
         "comment_page_count": int(collecting.get("comment_page_count") or 0),
-        "evidence_count": int(source_counts.get("evidence_count") or 0),
-        "candidate_count": int(candidate_counts.get("candidate_count") or 0),
-        "usable_candidate_count": usable_candidate_count,
-        "accepted_count": int(candidate_counts.get("accepted_count") or 0),
-        "ambiguous_count": int(candidate_counts.get("ambiguous_count") or 0),
-        "rejected_count": int(candidate_counts.get("rejected_count") or 0),
-        "response_count": int(response_counts.get("response_count") or 0),
-        "response_success_count": int(
-            response_counts.get("response_success_count") or 0
-        ),
-        "response_failure_count": int(
-            response_counts.get("response_failure_count") or 0
-        ),
-        "finding_count": int(finding_counts.get("finding_count") or 0),
-        "finding_link_count": int(finding_counts.get("finding_link_count") or 0),
-        "source_call_count": source_call_count,
-        "model_call_count": model_call_count,
     }
 
     product_target = int(panel.get("target_size") or 200)
@@ -461,7 +408,7 @@ def project_public_progress(
         if runtime_target_size is not None
         else product_target
     )
-    actual_size = int(panel.get("actual_size") or metrics["accepted_count"])
+    actual_size = int(panel.get("actual_size") or accepted_count)
     metrics["panel_actual"] = actual_size
     target_met = actual_size >= run_target
     report_available = run.get("report_id") is not None
@@ -492,18 +439,18 @@ def project_public_progress(
         statuses = ["completed"] * 8
         if public_stop_reason not in {None, "target_reached"} and not target_met:
             statuses[2] = "limited"
-        if metrics["evidence_count"] == 0:
+        if evidence_count == 0:
             statuses[3] = "limited"
         if not target_met:
             statuses[4] = "limited"
             statuses[5] = "limited"
             statuses[7] = "limited"
         if (
-            metrics["response_count"] == 0
-            or metrics["response_success_count"] < metrics["response_count"]
+            response_count == 0
+            or response_success_count < response_count
         ):
             statuses[6] = "limited"
-        if metrics["finding_count"] == 0 or not report_available:
+        if finding_count == 0 or not report_available:
             statuses[7] = "limited"
 
     reason_codes: list[str | None] = [None] * 8
@@ -540,65 +487,52 @@ def project_public_progress(
         _step(
             "understand_query",
             statuses[0],
-            {"query_count": 1},
+            {},
             reason_codes[0],
         ),
         _step(
             "plan_research",
             statuses[1],
-            {"direction_count": metrics["direction_count"]},
+            {},
             reason_codes[1],
         ),
         _step(
             "discover_content",
             statuses[2],
-            {"content_count": metrics["content_count"]},
+            {
+                "content_count": metrics["content_count"],
+                "comment_page_count": metrics["comment_page_count"],
+            },
             reason_codes[2],
         ),
         _step(
             "organize_evidence",
             statuses[3],
-            {"evidence_count": metrics["evidence_count"]},
+            {},
             reason_codes[3],
         ),
         _step(
             "verify_respondents",
             statuses[4],
-            {
-                "candidate_count": metrics["candidate_count"],
-                "accepted_count": metrics["accepted_count"],
-                "ambiguous_count": metrics["ambiguous_count"],
-                "rejected_count": metrics["rejected_count"],
-            },
+            {},
             reason_codes[4],
         ),
         _step(
             "build_panel",
             statuses[5],
-            {
-                "product_target": product_target,
-                "run_target": run_target,
-                "actual": actual_size,
-            },
+            {"panel_actual": actual_size},
             reason_codes[5],
         ),
         _step(
             "collect_viewpoints",
             statuses[6],
-            {
-                "response_count": metrics["response_count"],
-                "response_success_count": metrics["response_success_count"],
-                "response_failure_count": metrics["response_failure_count"],
-            },
+            {},
             reason_codes[6],
         ),
         _step(
             "generate_report",
             statuses[7],
-            {
-                "finding_count": metrics["finding_count"],
-                "finding_link_count": metrics["finding_link_count"],
-            },
+            {},
             reason_codes[7],
         ),
     ]

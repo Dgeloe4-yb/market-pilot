@@ -150,7 +150,7 @@ def insert_valid_collection_assets(path, run_id):
             (
                 "asset-cache",
                 "tikhub",
-                "fetch_account",
+                "fetch_post",
                 "{}",
                 "{}",
                 NOW,
@@ -169,7 +169,7 @@ def insert_valid_collection_assets(path, run_id):
                 f"{run_id}:asset-call",
                 "collecting",
                 "tikhub",
-                "fetch_account",
+                "fetch_post",
                 "a" * 64,
                 "succeeded",
                 1,
@@ -187,10 +187,10 @@ def insert_valid_collection_assets(path, run_id):
             (
                 "asset-snapshot",
                 "rednote",
-                "account",
+                "post",
+                "asset-post",
                 "asset-account",
-                "asset-account",
-                "sanitized account profile",
+                "first-hand product experience",
                 "{}",
                 "b" * 64,
                 later(NOW, 2),
@@ -217,11 +217,11 @@ def insert_valid_collection_assets(path, run_id):
             "VALUES(?,?,?,?,?,?,?,?)",
             (
                 "asset-evidence",
-                "account_metadata",
+                "person_expression",
                 "asset-snapshot",
                 None,
                 "asset-account",
-                "sanitized account profile",
+                "first-hand product experience",
                 "c" * 64,
                 later(NOW, 3),
             ),
@@ -256,7 +256,7 @@ def insert_valid_collection_assets(path, run_id):
         con.execute(
             "INSERT INTO persona_version_evidence("
             "persona_version_id,evidence_id,evidence_role) VALUES(?,?,?)",
-            ("asset-version", "asset-evidence", "identity"),
+            ("asset-version", "asset-evidence", "expression"),
         )
         con.execute(
             "INSERT INTO study_candidates("
@@ -268,7 +268,7 @@ def insert_valid_collection_assets(path, run_id):
                 "asset-candidate",
                 run_id,
                 "asset-account",
-                "asset-snapshot",
+                None,
                 "relevant_literal",
                 "{}",
                 "asset-persona",

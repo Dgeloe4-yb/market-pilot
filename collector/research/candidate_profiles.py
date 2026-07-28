@@ -291,6 +291,7 @@ class CandidateProfileBatchService:
         self,
         packets: tuple[CandidateEvidencePacket, ...],
         dimensions: tuple[PersonaDimension, ...],
+        before_request: Callable[[], None] | None = None,
     ):
         payload = {
             "persona_dimension_schema": [
@@ -332,6 +333,8 @@ class CandidateProfileBatchService:
             temperature=0,
             json_schema=_PROFILE_SCHEMA,
         )
+        if before_request is not None:
+            before_request()
         return self.model_client.generate_json(request)
 
     @staticmethod
@@ -367,7 +370,11 @@ class CandidateProfileBatchService:
                 raise ValueError("NA values cannot carry a value or evidence")
             value = None
         else:
-            if not refs or not set(refs) <= packet.allowed_evidence_refs:
+            if (
+                not refs
+                or not set(refs) <= packet.allowed_evidence_refs
+                or not set(refs) & set(packet.expression_context_refs)
+            ):
                 raise ValueError("dimension cites foreign or missing evidence")
             if dimension.value_type == "multi_label":
                 value = raw["value"]
@@ -461,9 +468,14 @@ class CandidateProfileBatchService:
         packets: tuple[CandidateEvidencePacket, ...],
         dimensions: tuple[PersonaDimension, ...],
         results: dict[str, CandidateProfile | CandidateProfileFailure],
+        before_request: Callable[[], None] | None = None,
     ) -> None:
+        generated = self._request(
+            packets,
+            dimensions,
+            before_request=before_request,
+        )
         try:
-            generated = self._request(packets, dimensions)
             data = getattr(generated, "data", None)
             if not isinstance(data, dict) or set(data) != {"profiles"}:
                 raise ValueError("candidate batch root is invalid")
@@ -481,7 +493,7 @@ class CandidateProfileBatchService:
                 ):
                     continue
                 raw_by_id[candidate_id] = raw
-        except Exception:
+        except (KeyError, TypeError, ValueError):
             raw_by_id = {}
 
         failed = []
@@ -508,13 +520,20 @@ class CandidateProfileBatchService:
         midpoint = max(1, len(failed) // 2)
         for group in (failed[:midpoint], failed[midpoint:]):
             if group:
-                self._profile_group(tuple(group), dimensions, results)
+                self._profile_group(
+                    tuple(group),
+                    dimensions,
+                    results,
+                    before_request=before_request,
+                )
 
-    def profile(
+    def profile_batches(
         self,
         packets: Sequence[CandidateEvidencePacket],
         dimensions: Sequence[PersonaDimension],
-    ) -> dict[str, CandidateProfile | CandidateProfileFailure]:
+        *,
+        before_request: Callable[[], None] | None = None,
+    ):
         packets = tuple(packets)
         dimensions = tuple(dimensions)
         if any(not isinstance(item, CandidateEvidencePacket) for item in packets):
@@ -527,14 +546,39 @@ class CandidateProfileBatchService:
             or len({item.key for item in dimensions}) != len(dimensions)
         ):
             raise ValueError("persona dimensions are invalid")
-        results = {}
         for batch in pack_candidate_batches(
             packets,
             max_candidates=self.max_candidates_per_batch,
             max_input_tokens=self.max_input_tokens,
             estimate_tokens=self.estimate_tokens,
         ):
-            self._profile_group(batch, dimensions, results)
+            results = {}
+            self._profile_group(
+                batch,
+                dimensions,
+                results,
+                before_request=before_request,
+            )
+            yield {
+                packet.candidate_id: results[packet.candidate_id]
+                for packet in batch
+            }
+
+    def profile(
+        self,
+        packets: Sequence[CandidateEvidencePacket],
+        dimensions: Sequence[PersonaDimension],
+        *,
+        before_request: Callable[[], None] | None = None,
+    ) -> dict[str, CandidateProfile | CandidateProfileFailure]:
+        packets = tuple(packets)
+        results = {}
+        for batch_results in self.profile_batches(
+            packets,
+            dimensions,
+            before_request=before_request,
+        ):
+            results.update(batch_results)
         return {
             packet.candidate_id: results[packet.candidate_id]
             for packet in packets

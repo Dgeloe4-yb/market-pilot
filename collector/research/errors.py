@@ -68,7 +68,7 @@ class ProviderError(Exception):
             return cls("timeout", True, "timeout")
         if status_code == 429:
             return cls("rate_limited", True, "rate_limited")
-        if status_code == 401:
+        if status_code in (401, 403):
             return cls("authentication_failed", False, "authentication_failed")
         if status_code == 402:
             return cls("payment_or_quota_exhausted", False, "payment_or_quota_exhausted")

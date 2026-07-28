@@ -283,6 +283,43 @@ def run_tests():
         )
         check("empty queue is idle", idle_worker.run_once(), "idle")
 
+        version_path = allocate_database(temp_root)
+        db_paths.append(version_path)
+        version_repo = StudyRepository(version_path)
+        legacy_run = create_run(version_repo, "legacy-read-only")
+        version_calls = []
+        version_config = SimpleNamespace(
+            config_version="realtime-pipeline-v2-candidate-1",
+            worker=config().worker,
+        )
+
+        def forbidden_legacy_handler(_context):
+            version_calls.append("called")
+            return StepResult({}, "screening")
+
+        version_worker = ResearchWorker(
+            version_repo,
+            version_config,
+            {"collecting": forbidden_legacy_handler},
+            "v2-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "v2 worker ignores queued v1 run",
+            version_worker.run_once(),
+            "idle",
+        )
+        check("v1 handler is never called", version_calls, [])
+        check(
+            "v1 run remains queued",
+            fetch_one(
+                version_path,
+                "SELECT status FROM study_runs WHERE id=?",
+                (legacy_run["id"],),
+            )["status"],
+            "queued",
+        )
+
         basic_path = allocate_database(temp_root)
         db_paths.append(basic_path)
         basic_repo = StudyRepository(basic_path)

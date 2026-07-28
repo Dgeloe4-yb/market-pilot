@@ -827,6 +827,40 @@ class EvidencePersonaServiceTests(unittest.TestCase):
         )
         return self.evidence.store_snapshot(dto, call_id)
 
+    def test_candidate_evidence_loader_restores_exact_attributable_context(self):
+        post = self.post(
+            account_id="account-context",
+            post_id="post-packet-context",
+            body_text="对应帖子原文",
+        )
+        comment = self.comment(
+            account_id="account-a",
+            comment_id="comment-packet-expression",
+            post_id=post.source_post_id,
+            text="本人评论表达",
+        )
+        post_snapshot = self.store(post, "packet-context")
+        comment_snapshot = self.store(comment, "packet-expression")
+        expression_id = self.evidence.create_person_expression(
+            "account-a",
+            comment_snapshot,
+            comment.text,
+            post_snapshot,
+        )
+
+        restored = self.evidence.load_candidate_evidence_texts(
+            "account-a",
+            {expression_id: (post_snapshot,)},
+        )
+
+        self.assertEqual(
+            restored,
+            {
+                expression_id: "本人评论表达",
+                post_snapshot: "对应帖子原文",
+            },
+        )
+
     def test_fetch_post_request_binds_the_app_v2_note_kind(self):
         post = self.post(post_id="post-app-v2-kind")
         call_id = self.seed_dto_call("app-v2-kind", post)

@@ -132,7 +132,10 @@ class ResearchWorker:
     def run_once(self) -> WorkerResult:
         now = self.clock.now()
         run = self.repo.claim_next(
-            self.worker_id, now, self.config.worker.lease_seconds
+            self.worker_id,
+            now,
+            self.config.worker.lease_seconds,
+            getattr(self.config, "config_version", None),
         )
         if run is None:
             return self._run_localization_once()

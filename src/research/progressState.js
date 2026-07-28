@@ -18,17 +18,11 @@ const STEP_STATUSES = new Set([
   'cancelled',
 ])
 const REQUIRED_METRICS = Object.freeze([
-  'direction_count',
-  'probed_direction_count',
-  'active_direction_index',
   'content_count',
   'comment_page_count',
-  'candidate_count',
-  'usable_candidate_count',
   'panel_actual',
-  'source_call_count',
-  'model_call_count',
 ])
+const PUBLIC_METRICS = new Set(REQUIRED_METRICS)
 const PROGRESS_KEYS = new Set([
   'study_run_id',
   'revision',
@@ -61,7 +55,7 @@ function nonNegativeInteger(value, label) {
 function metrics(value, label) {
   object(value, label)
   for (const [key, metric] of Object.entries(value)) {
-    if (!key || !Number.isInteger(metric) || metric < 0) {
+    if (!PUBLIC_METRICS.has(key) || !Number.isInteger(metric) || metric < 0) {
       throw new TypeError(`${label} metric is invalid`)
     }
   }

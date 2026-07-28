@@ -17,7 +17,12 @@ from research.personas import (
     load_identity_projection_context,
 )
 from research.preflight import PreflightService
-from research.projection import project_evidence, project_persona, project_response
+from research.projection import (
+    project_evidence,
+    project_persona,
+    project_public_text,
+    project_response,
+)
 from research.repository import (
     DraftDecisionConflict,
     FrozenPlanError,
@@ -671,12 +676,18 @@ def study_panel(
             )
             study_profile = None
             if row["dimension_values_json"] is not None:
+                dimension_values = _json_array(
+                    row["dimension_values_json"], "panel_not_found"
+                )
+                for dimension in dimension_values:
+                    if isinstance(dimension, dict) and dimension.get("value") is not None:
+                        dimension["value"] = project_public_text(
+                            dimension.get("value"), projection_context
+                        )
                 study_profile = {
                     "evidence_depth": row["evidence_depth"],
                     "cohort_eligibility": row["cohort_eligibility"],
-                    "dimension_values": _json_array(
-                        row["dimension_values_json"], "panel_not_found"
-                    ),
+                    "dimension_values": dimension_values,
                 }
             elif persona_dimension_schema and row["persona_type"] == "custom":
                 study_profile = {

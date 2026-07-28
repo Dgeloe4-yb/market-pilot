@@ -13,6 +13,7 @@ from research.candidate_profiles import (
     CandidateProfileBatchService,
     pack_candidate_batches,
 )
+from research.errors import ProviderError
 from research.query_planner import PersonaDimension
 
 
@@ -216,6 +217,73 @@ class CandidateProfileTests(unittest.TestCase):
             results["candidate-b"], CandidateProfileFailure
         )
         self.assertEqual(model.batch_sizes, [2, 1])
+
+    def test_context_only_dimension_cannot_replace_candidate_expression(self):
+        class ContextOnlyModel(IsolationModel):
+            def generate_json(self, request):
+                generated = super().generate_json(request)
+                generated.data["profiles"][0]["dimension_values"][0][
+                    "evidence_refs"
+                ] = ["ev-post"]
+                return generated
+
+        result = self.service(ContextOnlyModel()).profile(
+            (packet("candidate-a", "acct-a", "ev-a", "我会谨慎选择"),),
+            DIMENSIONS,
+        )["candidate-a"]
+
+        self.assertIsInstance(result, CandidateProfileFailure)
+        self.assertEqual(result.error_code, "invalid_response")
+
+    def test_provider_failure_propagates_without_recursive_split(self):
+        class FailingModel:
+            study_run_id = "run-candidate-profile"
+            stage = "collecting"
+
+            def __init__(self):
+                self.calls = 0
+
+            def generate_json(self, _request):
+                self.calls += 1
+                raise ProviderError(
+                    "authentication_failed",
+                    False,
+                    "authentication_failed",
+                )
+
+        model = FailingModel()
+        packets = tuple(
+            packet(
+                f"candidate-{index}",
+                f"acct-{index}",
+                f"ev-{index}",
+                "本人真实表达",
+            )
+            for index in range(8)
+        )
+
+        with self.assertRaisesRegex(
+            ProviderError,
+            "authentication_failed",
+        ):
+            self.service(model).profile(packets, DIMENSIONS)
+
+        self.assertEqual(model.calls, 1)
+
+    def test_before_request_gate_runs_for_each_split_request(self):
+        model = IsolationModel()
+        gates = []
+
+        self.service(model).profile(
+            (
+                packet("candidate-a", "acct-a", "ev-a", "我会谨慎选择"),
+                packet("candidate-b", "acct-b", "ev-b", "我也在关注"),
+            ),
+            DIMENSIONS,
+            before_request=lambda: gates.append("checked"),
+        )
+
+        self.assertEqual(gates, ["checked", "checked"])
 
     def test_na_dimension_has_no_evidence_and_usable_thin_signal_survives(self):
         thin = packet("thin", "acct-thin", "ev-thin", "同问")
