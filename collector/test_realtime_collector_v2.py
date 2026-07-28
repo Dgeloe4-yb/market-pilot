@@ -530,6 +530,7 @@ class NoNewDirectionPlanner:
         expansion_round,
         slot_count,
         retry_cycle=0,
+        direction_history=(),
     ):
         self.calls.append(
             (
@@ -539,6 +540,7 @@ class NoNewDirectionPlanner:
                 expansion_round,
                 slot_count,
                 retry_cycle,
+                direction_history,
             )
         )
         return DirectionExpansion((), True)
@@ -853,6 +855,10 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
         self.assertTrue(result.checkpoint.planner_exhausted)
         self.assertEqual(len(feedback_planner.calls), 1)
+        self.assertEqual(
+            feedback_planner.calls[0][-1],
+            tuple(checkpoint["direction_history"]),
+        )
         self.assertEqual(rednote.calls, [])
 
     def test_checkpoint_v4_round_trips_work_units_circuit_and_direction_history(self):

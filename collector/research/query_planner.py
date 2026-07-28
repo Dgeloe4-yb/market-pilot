@@ -720,6 +720,7 @@ def _project_direction_expansion(
     existing_plan: QueryPlan,
     expansion_round: int,
     slot_count: int,
+    direction_history: tuple[dict[str, Any], ...] = (),
 ) -> DirectionExpansion:
     root = _exact_object(data, {"directions", "no_new_direction"})
     raw_directions = root["directions"]
@@ -739,9 +740,22 @@ def _project_direction_expansion(
         _normalized_literal(item.keyword)
         for item in existing_plan.search_directions
     }
+    normalized_keywords.update(
+        _normalized_literal(item["keyword"])
+        for item in direction_history
+    )
+    used_direction_ids = {
+        item.direction_id for item in existing_plan.search_directions
+    }
+    used_direction_ids.update(
+        item["direction_id"] for item in direction_history
+    )
     directions = []
-    start = len(existing_plan.search_directions) + 1
-    for offset, raw_direction in enumerate(raw_directions):
+    next_index = max(
+        len(existing_plan.search_directions),
+        len(direction_history),
+    ) + 1
+    for raw_direction in raw_directions:
         item = _exact_object(
             raw_direction,
             {
@@ -754,9 +768,14 @@ def _project_direction_expansion(
         priority = item["initial_priority"]
         if type(priority) is not int or not 1 <= priority <= 5:
             raise ValueError("direction priority is invalid")
+        while f"d{next_index:02d}" in used_direction_ids:
+            next_index += 1
+        direction_id = f"d{next_index:02d}"
+        used_direction_ids.add(direction_id)
+        next_index += 1
         directions.append(
             SearchDirection(
-                direction_id=f"d{start + offset:02d}",
+                direction_id=direction_id,
                 keyword=_validated_keyword(
                     item["keyword"],
                     existing_plan.research_question,
@@ -905,6 +924,7 @@ class QueryPlanner:
         expansion_round: int,
         slot_count: int | None = None,
         retry_cycle: int = 0,
+        direction_history: tuple[dict[str, Any], ...] = (),
     ) -> DirectionExpansion:
         """Request one atomic batch of new directions for open slots."""
 
@@ -918,6 +938,17 @@ class QueryPlanner:
             raise ValueError("expansion_round must be a positive integer")
         if type(retry_cycle) is not int or retry_cycle < 0:
             raise ValueError("retry_cycle must be a non-negative integer")
+        if not isinstance(direction_history, tuple):
+            raise TypeError("direction_history must be a tuple")
+        for item in direction_history:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("direction_id"), str)
+                or not item["direction_id"]
+                or not isinstance(item.get("keyword"), str)
+                or not item["keyword"].strip()
+            ):
+                raise ValueError("direction_history item is invalid")
         if not 1 <= len(existing_plan.search_directions) <= self.max_directions:
             raise ValueError("existing_plan direction count is outside the budget")
         remaining = self.max_directions - len(existing_plan.search_directions)
@@ -927,8 +958,8 @@ class QueryPlanner:
             if remaining == 0 and slot_count == 0:
                 return DirectionExpansion((), True)
             raise ValueError("slot_count must be a positive integer")
-        if slot_count > remaining:
-            raise ValueError("slot_count exceeds the direction budget")
+        if slot_count > self.max_directions:
+            raise ValueError("slot_count exceeds the active direction budget")
         try:
             yield_json = json.dumps(
                 yield_summary,
@@ -947,7 +978,11 @@ class QueryPlanner:
             separators=(",", ":"),
         )
         historical_keywords = json.dumps(
-            [item.keyword for item in existing_plan.search_directions],
+            (
+                [item["keyword"] for item in direction_history]
+                if direction_history
+                else [item.keyword for item in existing_plan.search_directions]
+            ),
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -997,6 +1032,7 @@ class QueryPlanner:
                 existing_plan,
                 expansion_round,
                 slot_count,
+                direction_history,
             )
         except (TypeError, ValueError, KeyError):
             raise _invalid_response() from None

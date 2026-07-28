@@ -358,6 +358,53 @@ class QueryPlannerV2Tests(unittest.TestCase):
 
         self.assertEqual(expanded, DirectionExpansion((), True))
 
+    def test_expand_accepts_unbounded_history_but_limits_batch_to_open_slots(self):
+        planner, client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+        client.payload = {
+            "directions": [
+                {
+                    "keyword": "猫咪 软便",
+                    "intent_internal": "寻找新的症状表达",
+                    "expected_signal_internal": "作者或评论者的直接经历",
+                    "initial_priority": 1,
+                },
+                {
+                    "keyword": "猫咪 零食适口",
+                    "intent_internal": "寻找新的选择信号",
+                    "expected_signal_internal": "作者或评论者的购买判断",
+                    "initial_priority": 2,
+                },
+            ],
+            "no_new_direction": False,
+        }
+        history = tuple(
+            {
+                "direction_id": f"history-{index}",
+                "keyword": f"历史词{index}",
+                "priority": index,
+                "status": "exhausted",
+            }
+            for index in range(1, 9)
+        )
+
+        expansion = planner.expand(
+            plan,
+            "zh-CN",
+            {"directions": [], "remaining_to_target": 189},
+            expansion_round=4,
+            slot_count=2,
+            direction_history=history,
+        )
+
+        self.assertEqual(len(expansion.directions), 2)
+        self.assertEqual(
+            [item.direction_id for item in expansion.directions],
+            ["d09", "d10"],
+        )
+        prompt = client.requests[-1].messages[1]["content"]
+        self.assertIn('"历史词8"', prompt)
+
     def test_expand_rejects_duplicate_historical_keyword_atomically(self):
         planner, client = self.planner()
         plan = planner.plan(QUESTION, "zh-CN")

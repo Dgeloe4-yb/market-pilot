@@ -31,7 +31,6 @@ from .resilience import (
     record_transient_failure,
     validate_circuit,
 )
-from .query_planner import SearchDirection
 from .scheduler import (
     EvidenceExhausted,
     ExecuteWork,
@@ -1297,27 +1296,9 @@ class RealtimeCollector:
             "direction_history": _copy_json(state["direction_history"]),
             "direction_yield": _copy_json(state["direction_state"]),
         }
-        original_directions = {
-            item.direction_id: item
-            for item in self.query_plan.search_directions
-        }
-        history_plan = replace(
-            self.query_plan,
-            search_directions=tuple(
-                original_directions.get(item["direction_id"])
-                or SearchDirection(
-                    item["direction_id"],
-                    item["keyword"],
-                    "adaptive evidence direction",
-                    "new author or commenter expressions",
-                    item["priority"],
-                )
-                for item in state["direction_history"]
-            ),
-        )
         try:
             expansion = planner.expand(
-                history_plan,
+                self.query_plan,
                 ctx.plan["output_locale"],
                 yield_summary,
                 action.expansion_round,
@@ -1325,6 +1306,7 @@ class RealtimeCollector:
                 retry_cycle=state["work_unit_state"][work_id][
                     "retry_cycle"
                 ],
+                direction_history=tuple(state["direction_history"]),
             )
         except ProviderError as error:
             work = state["work_unit_state"][work_id]

@@ -239,7 +239,7 @@ def expand(
 ) -> DirectionExpansion:
 ```
 
-- [ ] **Step 1: 写历史超过 5 仍补槽的失败测试**
+- [x] **Step 1: 写历史超过 5 仍补槽的失败测试**
 
 在 `collector/test_realtime_scheduler.py` 增加：
 
@@ -285,7 +285,7 @@ def test_expand_accepts_unbounded_history_but_limits_new_batch_to_open_slots(sel
     self.assertIn('"历史词8"', self.model.last_request.messages[1]["content"])
 ```
 
-- [ ] **Step 2: 运行测试并确认失败**
+- [x] **Step 2: 运行测试并确认失败**
 
 ```powershell
 python test_realtime_scheduler.py
@@ -294,7 +294,7 @@ python test_query_planner.py
 
 Expected: Scheduler 返回 `EvidenceExhausted` 或错误 slot；Planner 拒绝超过 5 个历史方向或没有新参数。
 
-- [ ] **Step 3: 实现 active-slot 计算和独立历史输入**
+- [x] **Step 3: 实现 active-slot 计算和独立历史输入**
 
 将 Scheduler 的 history slot 逻辑替换为：
 
@@ -325,7 +325,7 @@ expansion = planner.expand(
 )
 ```
 
-- [ ] **Step 4: 跑聚焦测试**
+- [x] **Step 4: 跑聚焦测试**
 
 ```powershell
 python test_realtime_scheduler.py
@@ -335,7 +335,7 @@ python test_realtime_collector_v2.py
 
 Expected: all exit 0；5 个 exhausted 历史方向不再产生假 `EvidenceExhausted`。
 
-- [ ] **Step 5: 提交 Task 2**
+- [x] **Step 5: 提交 Task 2**
 
 ```powershell
 git add -- collector/research/scheduler.py collector/research/query_planner.py collector/research/collector_service.py collector/test_realtime_scheduler.py collector/test_query_planner.py collector/test_realtime_collector_v2.py

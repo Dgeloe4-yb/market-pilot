@@ -286,30 +286,20 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
     if not isinstance(history, (list, tuple)):
         raise TypeError("direction_history must be a sequence")
     max_directions = int(config.query_planner.max_directions)
-    remaining_history_slots = max_directions - len(history)
     active_count = sum(
         1 for item in history
         if isinstance(item, dict) and item.get("status") == "active"
     )
-    active_slots = max_directions - active_count
-    expansion_slots = min(remaining_history_slots, active_slots)
-    if expansion_slots > 0 and not state.get("planner_exhausted", False):
+    active_slots = max(0, max_directions - active_count)
+    if active_slots and not state.get("planner_exhausted", False):
         return ExpandDirections(
-            slot_count=expansion_slots,
+            slot_count=active_slots,
             expansion_round=int(state.get("expansion_round", 0)) + 1,
         )
 
     if cooling:
         return RetryLater(min(cooling))
 
-    if (
-        not state.get("planner_exhausted", False)
-        and remaining_history_slots > 0
-    ):
-        return ExpandDirections(
-            slot_count=remaining_history_slots,
-            expansion_round=int(state.get("expansion_round", 0)) + 1,
-        )
     return EvidenceExhausted()
 
 

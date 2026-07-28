@@ -251,7 +251,105 @@ class RealtimeSchedulerTests(unittest.TestCase):
 
         self.assertEqual(
             select_next_action(state, config(), NOW),
-            ExpandDirections(slot_count=2, expansion_round=2),
+            ExpandDirections(slot_count=5, expansion_round=2),
+        )
+
+    def test_five_exhausted_history_directions_request_five_active_slots(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index, exhausted=True)
+                for index in range(1, 6)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"历史词{index}",
+                    "priority": index,
+                    "status": "exhausted",
+                }
+                for index in range(1, 6)
+            ],
+            "post_state": {},
+            "work_unit_state": {},
+            "planner_exhausted": False,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExpandDirections(slot_count=5, expansion_round=1),
+        )
+
+    def test_four_active_and_six_historical_directions_request_one_slot(self):
+        history = [
+            {
+                "direction_id": f"d{index}",
+                "keyword": f"历史词{index}",
+                "priority": index,
+                "status": "active" if index <= 4 else "exhausted",
+            }
+            for index in range(1, 7)
+        ]
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                item["direction_id"]: direction(
+                    item["priority"],
+                    exhausted=item["status"] == "exhausted",
+                )
+                for item in history
+            },
+            "direction_history": history,
+            "post_state": {},
+            "work_unit_state": {},
+            "planner_exhausted": False,
+            "expansion_round": 2,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExpandDirections(slot_count=1, expansion_round=3),
+        )
+
+    def test_cooling_direction_still_occupies_active_slot(self):
+        history = [
+            {
+                "direction_id": f"d{index}",
+                "keyword": f"历史词{index}",
+                "priority": index,
+                "status": "active" if index <= 5 else "exhausted",
+            }
+            for index in range(1, 10)
+        ]
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                item["direction_id"]: direction(
+                    item["priority"],
+                    exhausted=item["status"] == "exhausted",
+                )
+                for item in history
+            },
+            "direction_history": history,
+            "post_state": {},
+            "work_unit_state": {
+                "search:d1:1": {
+                    "kind": "search",
+                    "status": "cooling_down",
+                    "retry_cycle": 1,
+                    "transient_failure_count": 1,
+                    "next_retry_at": "2026-07-28T08:10:00Z",
+                    "last_safe_failure_class": "transient_failure",
+                }
+            },
+            "planner_exhausted": False,
+            "expansion_round": 3,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            RetryLater("2026-07-28T08:10:00Z"),
         )
 
     def test_five_directions_never_request_a_sixth_slot(self):
