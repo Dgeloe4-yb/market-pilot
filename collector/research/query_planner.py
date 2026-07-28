@@ -561,19 +561,13 @@ def _project_v2_plan(
     ):
         raise ValueError("search direction count is outside the configured range")
     directions = []
-    direction_ids = set()
+    provided_direction_ids = []
     normalized_keywords = set()
-    priorities = set()
+    provided_priorities = []
     for raw_direction in raw_directions:
         item = _exact_object(raw_direction, _DIRECTION_FIELDS)
         direction_id = _required_text(item["direction_id"])
-        if (
-            re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", direction_id)
-            is None
-            or direction_id in direction_ids
-        ):
-            raise ValueError("direction id is unsafe or duplicated")
-        direction_ids.add(direction_id)
+        provided_direction_ids.append(direction_id)
         keyword = _required_text(item["keyword"])
         normalized_keyword = _normalized_literal(keyword)
         if (
@@ -591,10 +585,9 @@ def _project_v2_plan(
         if (
             type(priority) is not int
             or not 1 <= priority <= 5
-            or priority in priorities
         ):
-            raise ValueError("direction priority is invalid or duplicated")
-        priorities.add(priority)
+            raise ValueError("direction priority is invalid")
+        provided_priorities.append(priority)
         directions.append(
             SearchDirection(
                 direction_id=direction_id,
@@ -606,9 +599,30 @@ def _project_v2_plan(
                 initial_priority=priority,
             )
         )
-    if priorities != set(range(1, len(directions) + 1)):
-        raise ValueError("direction priorities must form a stable rank")
-    directions.sort(key=lambda item: item.initial_priority)
+    canonical_ids = (
+        len(set(provided_direction_ids)) == len(provided_direction_ids)
+        and all(
+            re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", direction_id)
+            is not None
+            for direction_id in provided_direction_ids
+        )
+    )
+    canonical_priorities = set(provided_priorities) == set(
+        range(1, len(directions) + 1)
+    )
+    if canonical_ids and canonical_priorities:
+        directions.sort(key=lambda item: item.initial_priority)
+    else:
+        directions = [
+            SearchDirection(
+                direction_id=f"d{index:02d}",
+                keyword=direction.keyword,
+                intent_internal=direction.intent_internal,
+                expected_signal_internal=direction.expected_signal_internal,
+                initial_priority=index,
+            )
+            for index, direction in enumerate(directions, start=1)
+        ]
 
     return QueryPlan(
         research_question=research_question,
