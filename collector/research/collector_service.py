@@ -44,6 +44,9 @@ from .scheduler import (
 )
 
 
+COLLECTING_ENVELOPE_SCHEMA_VERSION = 3
+
+
 StopReason = Literal[
     "target_reached",
     "evidence_exhausted",

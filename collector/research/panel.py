@@ -10,7 +10,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from .collector_service import CollectionCheckpoint
+from .collector_service import (
+    COLLECTING_ENVELOPE_SCHEMA_VERSION,
+    CollectionCheckpoint,
+)
 from .filters import constraint_evidence_state
 from .model_client import ModelRequest, ModelResult
 from .query_planner import restore_query_plan
@@ -965,7 +968,8 @@ class PanelBuilder:
                     set(collecting)
                     != {"schema_version", "query_plan", "collection_checkpoint"}
                     or type(collecting["schema_version"]) is not int
-                    or collecting["schema_version"] != 2
+                    or collecting["schema_version"]
+                    != COLLECTING_ENVELOPE_SCHEMA_VERSION
                     or checkpoint["query_plan"] != collecting["query_plan"]
                 ):
                     raise ValueError("screening and collecting plans differ")
@@ -976,14 +980,23 @@ class PanelBuilder:
                     int(self.config.query_planner.max_directions),
                     int(self.config.query_planner.max_persona_dimensions),
                 )
-                base_direction_ids = {
-                    direction.direction_id
-                    for direction in restored.search_directions
-                }
                 collection_checkpoint = CollectionCheckpoint.from_dict(
                     collecting["collection_checkpoint"],
-                    expected_direction_ids=tuple(base_direction_ids),
                 )
+                history_by_id = {
+                    item["direction_id"]: item
+                    for item in collection_checkpoint.direction_history
+                }
+                for direction in restored.search_directions:
+                    history_item = history_by_id.get(direction.direction_id)
+                    if (
+                        history_item is None
+                        or history_item["keyword"] != direction.keyword
+                        or history_item["priority"] != direction.initial_priority
+                    ):
+                        raise ValueError(
+                            "initial direction metadata differs from collecting"
+                        )
                 if (
                     collection_checkpoint.stop_reason is None
                     or checkpoint["collection_stop_reason"]

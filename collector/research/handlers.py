@@ -9,6 +9,7 @@ import sqlite3
 from typing import Any, Callable
 
 from .collector_service import (
+    COLLECTING_ENVELOPE_SCHEMA_VERSION,
     CollectionCheckpoint,
     CollectionResult,
     RealtimeCollector,
@@ -219,7 +220,7 @@ def _deserialize_plan(
 
 def _envelope(plan: QueryPlan, checkpoint: CollectionCheckpoint) -> dict:
     return {
-        "schema_version": 3,
+        "schema_version": COLLECTING_ENVELOPE_SCHEMA_VERSION,
         "query_plan": _serialize_plan(plan),
         "collection_checkpoint": checkpoint.to_dict(),
     }
@@ -233,7 +234,10 @@ def _restore_envelope(
 ):
     if not isinstance(payload, dict) or set(payload) != _ENVELOPE_FIELDS:
         raise ValueError("collecting checkpoint envelope fields do not match v3")
-    if type(payload["schema_version"]) is not int or payload["schema_version"] != 3:
+    if (
+        type(payload["schema_version"]) is not int
+        or payload["schema_version"] != COLLECTING_ENVELOPE_SCHEMA_VERSION
+    ):
         raise ValueError("unsupported collecting checkpoint schema version")
     plan = _deserialize_plan(
         payload["query_plan"],

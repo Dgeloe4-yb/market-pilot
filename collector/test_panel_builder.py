@@ -191,24 +191,66 @@ class PanelBuilderTests(unittest.TestCase):
             "config_version": self.config.config_version,
         }
 
-    def _complete_v2_screening(self, run_id, plan, persona_ids=()):
+    def _complete_screening(
+        self,
+        run_id,
+        plan,
+        persona_ids=(),
+        *,
+        dynamic_directions=(),
+        initial_history_keyword=None,
+    ):
         persona_ids = list(persona_ids)
         query_plan = self._query_plan_payload(
             plan["research_question"],
             plan.get("target_constraints", []),
         )
-        checkpoint = CollectionCheckpoint(
-            schema_version=3,
-            direction_state={
-                "direction-1": {
-                    "search_cursor": None,
-                    "search_pages": 1,
-                    "processed_post_ids": [],
-                    "provider_calls": 0,
-                    "usable_unique_personas": len(persona_ids),
-                    "source_exhausted": True,
-                }
+        initial_keyword = query_plan["search_directions"][0]["keyword"]
+        history = [
+            {
+                "direction_id": "direction-1",
+                "keyword": initial_history_keyword or initial_keyword,
+                "priority": 1,
+                "status": "exhausted",
             },
+            *[dict(item) for item in dynamic_directions],
+        ]
+        direction_state = {
+            item["direction_id"]: {
+                "search_cursor": None,
+                "search_pages": 1,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": (
+                    len(persona_ids)
+                    if item["direction_id"] == "direction-1"
+                    else 0
+                ),
+                "source_exhausted": True,
+            }
+            for item in history
+        }
+        work_unit_state = {
+            f"search:{item['direction_id']}:0": {
+                "kind": "search",
+                "status": "exhausted",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+            for item in history
+        }
+        closed_circuit = {
+            "state": "closed",
+            "open_round": 0,
+            "next_probe_at": None,
+            "probe_work_unit_hash": None,
+            "transient_events": [],
+        }
+        checkpoint = CollectionCheckpoint(
+            schema_version=4,
+            direction_state=direction_state,
             post_state={},
             observed_account_ids=tuple(
                 f"acct_{persona_id}" for persona_id in persona_ids
@@ -221,18 +263,26 @@ class PanelBuilderTests(unittest.TestCase):
             model_calls_made=0,
             recoverable_content_failure_count=0,
             safe_source_observation_count=len(persona_ids),
-            stop_reason="low_yield",
+            stop_reason="evidence_exhausted",
             started_at=NOW,
+            direction_history=tuple(history),
+            work_unit_state=work_unit_state,
+            provider_circuit_state={
+                "tikhub": dict(closed_circuit),
+                "deepseek": dict(closed_circuit),
+            },
+            expansion_round=len(dynamic_directions),
+            planner_exhausted=True,
         ).to_dict()
         collecting = {
-            "schema_version": 2,
+            "schema_version": 3,
             "query_plan": query_plan,
             "collection_checkpoint": checkpoint,
         }
         screening = {
             "schema_version": 1,
             "source_step": "collecting",
-            "collection_stop_reason": "low_yield",
+            "collection_stop_reason": "evidence_exhausted",
             "query_plan": query_plan,
             "observation_ids": [],
             "persona_ids": persona_ids,
@@ -261,11 +311,7 @@ class PanelBuilderTests(unittest.TestCase):
                         run_id,
                         step_name,
                         f"{run_id}:{step_name}",
-                        json.dumps(
-                            payload,
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        ),
+                        json.dumps(payload, ensure_ascii=False, sort_keys=True),
                         NOW,
                         NOW,
                     ),
@@ -690,8 +736,15 @@ class PanelBuilderTests(unittest.TestCase):
         query_plan = self._query_plan_payload(
             plan["research_question"], [constraint]
         )
+        closed_circuit = {
+            "state": "closed",
+            "open_round": 0,
+            "next_probe_at": None,
+            "probe_work_unit_hash": None,
+            "transient_events": [],
+        }
         collection_checkpoint = CollectionCheckpoint(
-            schema_version=3,
+            schema_version=4,
             direction_state={
                 "direction-1": {
                     "search_cursor": None,
@@ -722,6 +775,29 @@ class PanelBuilderTests(unittest.TestCase):
             safe_source_observation_count=0,
             stop_reason="target_reached",
             started_at=NOW,
+            direction_history=(
+                {
+                    "direction_id": "direction-1",
+                    "keyword": query_plan["search_directions"][0]["keyword"],
+                    "priority": 1,
+                    "status": "exhausted",
+                },
+            ),
+            work_unit_state={
+                "search:direction-1:0": {
+                    "kind": "search",
+                    "status": "exhausted",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                }
+            },
+            provider_circuit_state={
+                "tikhub": dict(closed_circuit),
+                "deepseek": dict(closed_circuit),
+            },
+            planner_exhausted=True,
         ).to_dict()
         screening_checkpoint = {
             "schema_version": 1,
@@ -834,7 +910,7 @@ class PanelBuilderTests(unittest.TestCase):
                     f"{run_id}:collecting",
                     json.dumps(
                         {
-                            "schema_version": 2,
+                            "schema_version": 3,
                             "query_plan": query_plan,
                             "collection_checkpoint": collection_checkpoint,
                         },
@@ -921,6 +997,85 @@ class PanelBuilderTests(unittest.TestCase):
 
         with self.assertRaises(PanelConfigurationMismatch):
             self.builder.build(run_id, plan, [])
+
+    def test_panel_accepts_canonical_checkpoint_with_dynamic_direction(self):
+        persona_id = "per_dynamic_contract"
+        plan = self._plan()
+        run_id = self._create_run(plan=plan)
+        self._seed_persona(
+            persona_id,
+            evidence_texts=("direct dynamic-direction expression",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_screening(
+            run_id,
+            plan,
+            (persona_id,),
+            dynamic_directions=(
+                {
+                    "direction_id": "direction-2",
+                    "keyword": "猫咪软便",
+                    "priority": 2,
+                    "status": "exhausted",
+                },
+            ),
+        )
+        self._insert_study_profile(run_id, persona_id, sequence=1)
+
+        panel = self.builder.build(run_id, plan, (persona_id,))
+
+        self.assertEqual(panel.actual_size, 1)
+        self.assertEqual(panel.members[0].persona_id, persona_id)
+
+    def test_panel_rejects_mutated_initial_direction_history(self):
+        persona_id = "per_mutated_initial_direction"
+        plan = self._plan()
+        run_id = self._create_run(plan=plan)
+        self._seed_persona(
+            persona_id,
+            evidence_texts=("direct initial-direction expression",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_screening(
+            run_id,
+            plan,
+            (persona_id,),
+            initial_history_keyword="tampered keyword",
+        )
+        self._insert_study_profile(run_id, persona_id, sequence=1)
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, (persona_id,))
+
+    def test_panel_rejects_noncanonical_collecting_envelope_version(self):
+        plan = self._plan()
+        run_id = self._create_run(plan=plan)
+        self._complete_screening(run_id, plan)
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT checkpoint_json FROM study_steps "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (run_id,),
+            ).fetchone()
+            checkpoint = json.loads(row["checkpoint_json"])
+            checkpoint["schema_version"] = 2
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (
+                    json.dumps(checkpoint, ensure_ascii=False, sort_keys=True),
+                    run_id,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, ())
 
     def test_zero_candidates_freezes_empty_snapshot_then_signals_no_valid_persona(self):
         run_id = self._create_run()
@@ -1014,7 +1169,7 @@ class PanelBuilderTests(unittest.TestCase):
             run_id=run_id,
         )
         self._accept_discovered(run_id, persona_id)
-        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._complete_screening(run_id, plan, (persona_id,))
 
         with self.assertRaises(NoValidPersona) as caught:
             self.builder.build(run_id, plan, (persona_id,))
@@ -1044,7 +1199,7 @@ class PanelBuilderTests(unittest.TestCase):
             run_id=run_id,
         )
         self._accept_discovered(run_id, persona_id)
-        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._complete_screening(run_id, plan, (persona_id,))
         self._insert_study_profile(
             run_id,
             persona_id,
@@ -1075,7 +1230,7 @@ class PanelBuilderTests(unittest.TestCase):
                     )
                     evidence_id = f"ev_{other_id}_1"
                 self._accept_discovered(run_id, persona_id)
-                self._complete_v2_screening(run_id, plan, (persona_id,))
+                self._complete_screening(run_id, plan, (persona_id,))
                 self._insert_study_profile(
                     run_id,
                     persona_id,
@@ -1119,7 +1274,7 @@ class PanelBuilderTests(unittest.TestCase):
                     "dimension_not_array": [evidence_id],
                 }[case]
                 self._accept_discovered(run_id, persona_id)
-                self._complete_v2_screening(run_id, plan, (persona_id,))
+                self._complete_screening(run_id, plan, (persona_id,))
                 self._insert_study_profile(
                     run_id,
                     persona_id,
@@ -1151,7 +1306,7 @@ class PanelBuilderTests(unittest.TestCase):
             run_id=run_id,
         )
         self._accept_discovered(run_id, persona_id)
-        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._complete_screening(run_id, plan, (persona_id,))
         self._insert_study_profile(
             run_id,
             persona_id,
@@ -1173,7 +1328,7 @@ class PanelBuilderTests(unittest.TestCase):
             run_id=run_id,
         )
         self._favorite(required)
-        self._complete_v2_screening(run_id, plan, ())
+        self._complete_screening(run_id, plan, ())
 
         with self.assertRaises(RequiredPersonaUnavailable):
             self.builder.build(run_id, plan, ())
@@ -1187,7 +1342,7 @@ class PanelBuilderTests(unittest.TestCase):
             run_id=run_id,
         )
         self._accept_discovered(run_id, persona_id)
-        self._complete_v2_screening(run_id, plan, (persona_id,))
+        self._complete_screening(run_id, plan, (persona_id,))
         self._insert_study_profile(run_id, persona_id)
         original_connect = self.builder._connect
         call_count = 0
@@ -1255,7 +1410,7 @@ class PanelBuilderTests(unittest.TestCase):
             )
         self._seed_persona(unrelated, quality=0.99)
         self._accept_discovered(run_id, *discovered)
-        self._complete_v2_screening(run_id, plan, discovered)
+        self._complete_screening(run_id, plan, discovered)
         for sequence, persona_id in (
             (2, "per_v2_a"),
             (1, "per_v2_b"),
@@ -1297,7 +1452,7 @@ class PanelBuilderTests(unittest.TestCase):
     def test_v2_empty_discovery_never_reuses_relevant_global_library(self):
         plan = self._plan(question="cat sensitive stomach snack")
         run_id = self._create_run(plan=plan)
-        self._complete_v2_screening(run_id, plan, ())
+        self._complete_screening(run_id, plan, ())
         self._seed_persona(
             "per_global_related",
             profile={
