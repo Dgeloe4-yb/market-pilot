@@ -547,7 +547,15 @@ class ResearchReadApiTests(unittest.TestCase):
                 "value_type": "short_text",
                 "evidence_rule": "Direct expression only",
                 "allow_na": True,
-            }
+            },
+            {
+                "key": "experience_labels",
+                "label": "Experience labels",
+                "description": "Directly evidenced experience labels",
+                "value_type": "multi_label",
+                "evidence_rule": "Direct expression only",
+                "allow_na": True,
+            },
         ]
         con = db.connect()
         try:
@@ -587,7 +595,20 @@ class ResearchReadApiTests(unittest.TestCase):
                         "evidence_refs": (
                             [seeded["evidence_id"]] if sequence == 1 else []
                         ),
-                    }
+                    },
+                    {
+                        "dimension_key": "experience_labels",
+                        "value": (
+                            [IDENTITY_PROSE, "monthly payment 2691"]
+                            if sequence == 1
+                            else None
+                        ),
+                        "status": "evidenced" if sequence == 1 else "NA",
+                        "confidence": "medium" if sequence == 1 else "low",
+                        "evidence_refs": (
+                            [seeded["evidence_id"]] if sequence == 1 else []
+                        ),
+                    },
                 ]
                 con.execute(
                     "INSERT INTO study_persona_profiles("
@@ -626,6 +647,15 @@ class ResearchReadApiTests(unittest.TestCase):
         self.assertNotIn("13800138000", dimension_value)
         self.assertNotIn("https://example.test/private", dimension_value)
         self.assertIn("2691", dimension_value)
+        multi_label_value = first["dimension_values"][1]["value"]
+        self.assertIsInstance(multi_label_value, list)
+        self.assertEqual(len(multi_label_value), 2)
+        serialized_multi_label = json.dumps(
+            multi_label_value, ensure_ascii=False
+        )
+        self.assertNotIn(IDENTITY_NICKNAME, serialized_multi_label)
+        self.assertNotIn(IDENTITY_IP_REGION, serialized_multi_label)
+        self.assertIn("2691", serialized_multi_label)
         self.assertNotIn("allowed_evidence_refs", first)
 
     def test_real_panel_member_can_be_favorited_without_exposing_stable_persona_id(self):
@@ -680,6 +710,35 @@ class ResearchReadApiTests(unittest.TestCase):
     def test_panel_masks_frozen_identity_snapshot_without_profile_identity_fields(self):
         user_id, client = self._user_client()
         seeded = self._seed_run(user_id, identity_snapshot_sensitive=True)
+
+        response = client.get(f"/api/studies/{seeded['run_id']}/panel")
+
+        self.assertEqual(response.status_code, 200)
+        first_member = json.dumps(
+            response.json()["members"][0], ensure_ascii=False
+        )
+        self.assertNotIn(IDENTITY_NICKNAME, first_member)
+        self.assertNotIn(IDENTITY_IP_REGION, first_member)
+        self.assertIn("2691", first_member)
+
+    def test_panel_masks_expression_identity_without_account_snapshot(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(
+            user_id,
+            expression_matches_first_persona=True,
+            structured_value={
+                "nickname": IDENTITY_NICKNAME,
+                "ip": IDENTITY_IP_REGION,
+            },
+            first_profile_value={
+                "summary": IDENTITY_PROSE,
+                "experience_signals": [IDENTITY_PROSE],
+                "expression_style": [],
+                "interest_signals": [],
+                "evidence_refs": [],
+                "stable_fields": {},
+            },
+        )
 
         response = client.get(f"/api/studies/{seeded['run_id']}/panel")
 

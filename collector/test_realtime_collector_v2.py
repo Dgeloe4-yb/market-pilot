@@ -844,6 +844,66 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(checkpoint.provisional_persona_ids, ())
         self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
 
+    def test_commenter_constraint_does_not_borrow_post_author_context(self):
+        detail = post(
+            "post-1",
+            "author-1",
+            "\u6211\u6765\u81ea\u5e7f\u4e1c\uff0c\u5206\u4eab\u81ea\u5df1\u7684\u4f7f\u7528\u7ecf\u5386",
+        )
+        comments = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (
+                comment(
+                    "comment-1",
+                    "post-1",
+                    "commenter-1",
+                    "\u540c\u95ee\uff0c\u60f3\u4e86\u89e3",
+                ),
+            ),
+            None,
+            False,
+            NOW,
+        )
+        region_plan = plan(
+            constraint=TargetConstraint("region", "equals", "\u5e7f\u4e1c")
+        )
+        commenter_account = AccountDTO(
+            "rednote",
+            "commenter-1",
+            "\u8bc4\u8bba\u8005",
+            "",
+            "\u4e0a\u6d77",
+            None,
+            None,
+            None,
+            NOW,
+        )
+        collector, ctx, repo, _rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): comments},
+            target=2,
+            query_plan=region_plan,
+            cohort_eligibility="unknown",
+            accounts={"commenter-1": commenter_account},
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            repo.profiles["commenter-1"]["cohort_eligibility"], "unknown"
+        )
+        self.assertEqual(
+            repo.candidates["commenter-1"]["audit"]["verified_constraints"],
+            [],
+        )
+        self.assertEqual(
+            checkpoint.provisional_persona_ids,
+            ("persona:author-1",),
+        )
+        self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
+
     def test_terminal_account_failure_keeps_usable_profile_and_is_checkpointed(self):
         detail = post("post-1", "author-1", "direct expression")
         region_plan = plan(

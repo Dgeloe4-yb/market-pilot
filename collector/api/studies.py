@@ -20,6 +20,7 @@ from research.preflight import PreflightService
 from research.projection import (
     project_evidence,
     project_persona,
+    project_public_dimension_value,
     project_public_text,
     project_response,
 )
@@ -681,7 +682,7 @@ def study_panel(
                 )
                 for dimension in dimension_values:
                     if isinstance(dimension, dict) and dimension.get("value") is not None:
-                        dimension["value"] = project_public_text(
+                        dimension["value"] = project_public_dimension_value(
                             dimension.get("value"), projection_context
                         )
                 study_profile = {

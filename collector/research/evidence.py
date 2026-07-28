@@ -260,6 +260,7 @@ def snapshot_record(dto: Any) -> SnapshotRecord:
         internal_url = dto.internal_url
     elif isinstance(dto, CommentDTO):
         structured = {
+            "author_ip_location": dto.author_ip_location,
             "author_nickname": dto.author_nickname,
             "author_source_account_id": dto.source_account_id,
             "published_at": dto.published_at,
@@ -277,6 +278,7 @@ def snapshot_record(dto: Any) -> SnapshotRecord:
         internal_url = None
     elif isinstance(dto, ReplyDTO):
         structured = {
+            "author_ip_location": dto.author_ip_location,
             "author_nickname": dto.author_nickname,
             "author_source_account_id": dto.source_account_id,
             "published_at": dto.published_at,

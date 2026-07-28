@@ -368,7 +368,10 @@ def verified_constraint_audit(
     account_evidence_id: str | None,
     account: AccountDTO | None,
 ) -> list[dict[str, Any]]:
-    evidence_by_ref = dict(packet.evidence_text_by_ref)
+    evidence_by_ref = {
+        ref: packet.evidence_text_by_ref[ref]
+        for ref in packet.expression_context_refs
+    }
     if account_evidence_id is not None and account is not None:
         evidence_by_ref[account_evidence_id] = account_metadata_text(account)
     verified = []

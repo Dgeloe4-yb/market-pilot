@@ -61,6 +61,78 @@ _FORBIDDEN_PROFILE_TERMS = frozenset(
 _CUSTOM_PROFILE_FIELDS = frozenset({"name", "description", "facts", "traits"})
 
 
+def projection_context_from_snapshot(
+    *,
+    structured_json: Any,
+    source_platform: str,
+    source_type: str,
+    source_account_id: str,
+    internal_url: str | None = None,
+) -> dict[str, Any]:
+    """Build masking context from one snapshot attributed to the same account."""
+
+    if (
+        type(source_platform) is not str
+        or not source_platform
+        or source_type not in {"account", "post", "comment", "reply"}
+        or type(source_account_id) is not str
+        or not source_account_id
+    ):
+        return {}
+    if isinstance(structured_json, str):
+        try:
+            structured = json.loads(structured_json)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+    else:
+        structured = structured_json
+    if type(structured) is not dict:
+        return {}
+
+    attributed_account_id = (
+        structured.get("source_account_id")
+        if source_type == "account"
+        else structured.get("author_source_account_id")
+        or structured.get("source_account_id")
+    )
+    if (
+        type(attributed_account_id) is str
+        and attributed_account_id
+        and attributed_account_id != source_account_id
+    ):
+        return {}
+
+    account = {
+        "id": source_account_id,
+        "source_platform": source_platform,
+    }
+    for target, sources in (
+        ("nickname", ("author_nickname", "nickname")),
+        (
+            "ip",
+            (
+                "author_ip_location",
+                "ip_location",
+                "ip_region",
+                "ip",
+                "location",
+            ),
+        ),
+    ):
+        for source in sources:
+            value = structured.get(source)
+            if type(value) is str and value.strip():
+                account[target] = value.strip()
+                break
+    if (
+        source_type == "account"
+        and type(internal_url) is str
+        and internal_url.strip()
+    ):
+        account["internal_url"] = internal_url.strip()
+    return {"accounts": [account]}
+
+
 def load_identity_projection_context(
     con: sqlite3.Connection,
     *,
@@ -83,45 +155,42 @@ def load_identity_projection_context(
     ):
         return {}
     identity_rows = con.execute(
-        "SELECT snapshot.structured_json,snapshot.internal_url "
+        "SELECT snapshot.source_type,snapshot.structured_json,"
+        "snapshot.internal_url "
         "FROM persona_version_evidence link "
         "JOIN evidence_items evidence ON evidence.id=link.evidence_id "
         "JOIN source_snapshots snapshot ON snapshot.id=evidence.source_snapshot_id "
-        "WHERE link.persona_version_id=? AND link.evidence_role='identity' "
+        "WHERE link.persona_version_id=? AND snapshot.source_platform=? "
+        "AND evidence.attributed_source_account_id=? "
+        "AND snapshot.author_source_account_id=? AND ("
+        "(link.evidence_role='identity' "
         "AND evidence.evidence_type='account_metadata' "
-        "AND snapshot.source_type='account' AND snapshot.source_platform=? "
-        "AND snapshot.source_object_id=? ORDER BY evidence.id",
-        (persona_version_id, source_platform, source_account_id),
+        "AND snapshot.source_type='account' "
+        "AND snapshot.source_object_id=?) OR "
+        "(link.evidence_role='expression' "
+        "AND evidence.evidence_type='person_expression' "
+        "AND snapshot.source_type IN ('post','comment','reply'))"
+        ") ORDER BY evidence.id",
+        (
+            persona_version_id,
+            source_platform,
+            source_account_id,
+            source_account_id,
+            source_account_id,
+        ),
     ).fetchall()
     accounts = []
     for identity_row in identity_rows:
-        try:
-            structured = json.loads(identity_row["structured_json"])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-        if type(structured) is not dict:
-            continue
-        if (
-            structured.get("source_account_id") != source_account_id
-            or structured.get("source_platform") != source_platform
-            or structured.get("source_type") != "account"
-        ):
-            continue
-        account = {}
-        for target, source in (
-            ("id", "source_account_id"),
-            ("nickname", "nickname"),
-            ("ip", "ip_location"),
-            ("source_platform", "source_platform"),
-        ):
-            value = structured.get(source)
-            if type(value) is str and value.strip():
-                account[target] = value.strip()
-        internal_url = identity_row["internal_url"]
-        if type(internal_url) is str and internal_url.strip():
-            account["internal_url"] = internal_url.strip()
-        if account and account not in accounts:
-            accounts.append(account)
+        context = projection_context_from_snapshot(
+            structured_json=identity_row["structured_json"],
+            source_platform=source_platform,
+            source_type=identity_row["source_type"],
+            source_account_id=source_account_id,
+            internal_url=identity_row["internal_url"],
+        )
+        for account in context.get("accounts", []):
+            if account not in accounts:
+                accounts.append(account)
     return {"accounts": accounts} if accounts else {}
 
 

@@ -213,6 +213,7 @@ class ReplyDTO:
     text: str
     published_at: str | None
     fetched_at: str
+    author_ip_location: str | None = None
 
     def __post_init__(self) -> None:
         _require_rednote(self.source_platform)
@@ -226,6 +227,11 @@ class ReplyDTO:
         _require_text(self.text, "text")
         object.__setattr__(self, "published_at", _normalize_timestamp(self.published_at, optional=True))
         object.__setattr__(self, "fetched_at", _normalize_timestamp(self.fetched_at, optional=False))
+        object.__setattr__(
+            self,
+            "author_ip_location",
+            _optional_text(self.author_ip_location, "author_ip_location"),
+        )
 
 
 @dataclass(frozen=True)
@@ -239,6 +245,7 @@ class CommentDTO:
     published_at: str | None
     fetched_at: str
     replies: tuple[ReplyDTO, ...]
+    author_ip_location: str | None = None
 
     def __post_init__(self) -> None:
         _require_rednote(self.source_platform)
@@ -254,6 +261,11 @@ class CommentDTO:
         object.__setattr__(self, "fetched_at", _normalize_timestamp(self.fetched_at, optional=False))
         if not isinstance(self.replies, tuple) or any(not isinstance(item, ReplyDTO) for item in self.replies):
             raise TypeError("replies must be a tuple of ReplyDTO")
+        object.__setattr__(
+            self,
+            "author_ip_location",
+            _optional_text(self.author_ip_location, "author_ip_location"),
+        )
 
 
 @dataclass(frozen=True, init=False)
@@ -573,6 +585,11 @@ def _parse_post(note: Any, fetched_at: Any, author: Any = None) -> PostDTO:
 def _parse_reply(reply: Any, source_post_id: str, source_comment_id: str, fetched_at: Any) -> ReplyDTO:
     value = _mapping(reply)
     account = _mapping(_first(value, "user", "author"))
+    author_ip_location = _first(value, "ip_location", "ip_region", "location")
+    if author_ip_location is None:
+        author_ip_location = _first(
+            account, "ip_location", "ip_region", "location"
+        )
     return ReplyDTO(
         source_platform="rednote",
         source_reply_id=_require_id(_first(value, "id", "reply_id", "comment_id"), "source_reply_id"),
@@ -585,6 +602,9 @@ def _parse_reply(reply: Any, source_post_id: str, source_comment_id: str, fetche
         text=_text(value, "content", "text"),
         published_at=_normalize_timestamp(_first(value, "published_at", "create_time", "time"), optional=True),
         fetched_at=fetched_at,
+        author_ip_location=_optional_text(
+            author_ip_location, "author_ip_location"
+        ),
     )
 
 
@@ -592,6 +612,11 @@ def _parse_comment(comment: Any, source_post_id: str, fetched_at: Any) -> Commen
     value = _mapping(comment)
     source_comment_id = _require_id(_first(value, "id", "comment_id"), "source_comment_id")
     account = _mapping(_first(value, "user", "author"))
+    author_ip_location = _first(value, "ip_location", "ip_region", "location")
+    if author_ip_location is None:
+        author_ip_location = _first(
+            account, "ip_location", "ip_region", "location"
+        )
     raw_replies = _first(value, "sub_comments", "replies")
     if raw_replies is None:
         raw_replies = []
@@ -611,6 +636,9 @@ def _parse_comment(comment: Any, source_post_id: str, fetched_at: Any) -> Commen
         published_at=_normalize_timestamp(_first(value, "published_at", "create_time", "time"), optional=True),
         fetched_at=fetched_at,
         replies=replies,
+        author_ip_location=_optional_text(
+            author_ip_location, "author_ip_location"
+        ),
     )
 
 

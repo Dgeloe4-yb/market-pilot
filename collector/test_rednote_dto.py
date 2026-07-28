@@ -168,6 +168,31 @@ def run_tests():
         comments,
     )
 
+    comments_with_identity = deepcopy(comments_payload)
+    raw_comment = comments_with_identity["data"]["data"]["comments"][0]
+    raw_comment["ip_location"] = "fixture-comment-region"
+    raw_reply = raw_comment["sub_comments"][0]
+    raw_reply["user"]["ip_region"] = "fixture-reply-region"
+    comments_with_identity = normalize_comment_page(
+        comments_with_identity,
+        "note-fixture-001",
+        FIXED_NOW,
+    )
+    check(
+        "comment author location retained for masking",
+        getattr(comments_with_identity.comments[0], "author_ip_location", None),
+        "fixture-comment-region",
+    )
+    check(
+        "reply author location retained for masking",
+        getattr(
+            comments_with_identity.comments[0].replies[0],
+            "author_ip_location",
+            None,
+        ),
+        "fixture-reply-region",
+    )
+
     numeric_comment_cursor = "1234567890123456789012345678"
     exhausted_comments_payload = deepcopy(comments_payload)
     exhausted_comments_payload["data"]["data"]["comments"] = []

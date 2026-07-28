@@ -397,6 +397,43 @@ class PublicProgressContractTests(unittest.TestCase):
         self.assertNotIn("https://example.test/private", first_excerpt)
         self.assertIn("2691", first_excerpt)
 
+    def test_recent_item_uses_expression_identity_without_account_snapshot(self):
+        con = _build_case_connection()
+        try:
+            con.execute(
+                "DELETE FROM source_snapshots WHERE id='identity-snapshot'"
+            )
+            con.execute(
+                "UPDATE source_snapshots SET structured_json=? "
+                "WHERE id='snapshot-0953'",
+                (
+                    json.dumps(
+                        {
+                            "source_platform": "rednote",
+                            "source_type": "comment",
+                            "author_source_account_id": "raw-account-000",
+                            "author_nickname": "\u6d0b\u5b50",
+                            "ip_location": "\u5e7f\u4e1c",
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+
+            snapshot = project_public_progress(
+                con,
+                RUN_ID,
+                NOW,
+                runtime_target_size=10,
+            )
+
+            first_excerpt = snapshot["recent_items"][0]["excerpt"]
+            self.assertNotIn("\u6d0b\u5b50", first_excerpt)
+            self.assertNotIn("\u5e7f\u4e1c", first_excerpt)
+            self.assertIn("2691", first_excerpt)
+        finally:
+            con.close()
+
     def test_validation_rejects_unknown_status_and_private_fields(self):
         con = _build_case_connection()
         snapshot = project_public_progress(

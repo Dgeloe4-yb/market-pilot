@@ -248,6 +248,22 @@ def project_public_text(value: Any, projection_context: Any = None) -> str:
     )
 
 
+def project_public_dimension_value(
+    value: Any, projection_context: Any = None
+) -> str | list[str] | None:
+    """Mask one persisted dimension value without changing its value type."""
+
+    if type(value) is str:
+        return project_public_text(value, projection_context)
+    if isinstance(value, (list, tuple)) and all(
+        type(item) is str for item in value
+    ):
+        return [
+            project_public_text(item, projection_context) for item in value
+        ]
+    return None
+
+
 def _texts(
     value: Any, sensitive: tuple[str, ...], *, nicks: tuple[str, ...] = ()
 ) -> list[str]:

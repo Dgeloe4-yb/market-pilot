@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
+from .personas import projection_context_from_snapshot
 from .projection import project_public_text
 
 
@@ -195,6 +196,7 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             snapshot.source_type,
             snapshot.author_source_account_id AS account_id,
             snapshot.content_text,
+            snapshot.structured_json,
             snapshot.fetched_at
           FROM study_source_observations AS observation
           JOIN source_snapshots AS snapshot
@@ -229,6 +231,7 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             observed.source_type,
             observed.account_id,
             observed.content_text,
+            observed.structured_json,
             observed.fetched_at,
             MAX(observed.observed_at) AS last_observed_at,
             public_labels.public_sequence,
@@ -236,6 +239,7 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
               SELECT evidence.id
               FROM evidence_items AS evidence
               WHERE evidence.source_snapshot_id=observed.snapshot_id
+                AND evidence.attributed_source_account_id=observed.account_id
               ORDER BY evidence.created_at,evidence.id
               LIMIT 1
             ) AS evidence_id
@@ -249,6 +253,7 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             observed.source_type,
             observed.account_id,
             observed.content_text,
+            observed.structured_json,
             observed.fetched_at,
             public_labels.public_sequence
         )
@@ -281,7 +286,19 @@ def _recent_items(con: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
             if isinstance(internal_url, str) and internal_url.strip():
                 account["internal_url"] = internal_url.strip()
             accounts.append(account)
-        projection_context = {"accounts": accounts} if accounts else {}
+        expression_context = projection_context_from_snapshot(
+            structured_json=row["structured_json"],
+            source_platform=row["source_platform"],
+            source_type=row["source_type"],
+            source_account_id=row["account_id"],
+        )
+        projection_accounts = [
+            *expression_context.get("accounts", []),
+            *accounts,
+        ]
+        projection_context = (
+            {"accounts": projection_accounts} if projection_accounts else {}
+        )
         excerpt = " ".join(
             project_public_text(
                 str(row["content_text"]), projection_context
