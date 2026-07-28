@@ -72,6 +72,11 @@ checks = [
     check("v1 remains readable", cfg.schema_version, 1),
     check("v2 config loads", v2_cfg is not None, True),
     check(
+        "v2 failure-boundary config has a new claim version",
+        getattr(v2_cfg, "config_version", None),
+        "realtime-pipeline-v2-candidate-2",
+    ),
+    check(
         "v2 direction limit",
         getattr(getattr(v2_cfg, "query_planner", None), "max_directions", None),
         5,

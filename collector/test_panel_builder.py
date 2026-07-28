@@ -508,7 +508,7 @@ class PanelBuilderTests(unittest.TestCase):
             plan["research_question"], [constraint]
         )
         collection_checkpoint = CollectionCheckpoint(
-            schema_version=2,
+            schema_version=3,
             direction_state={
                 "direction-1": {
                     "search_cursor": None,
@@ -535,6 +535,8 @@ class PanelBuilderTests(unittest.TestCase):
             comment_page_count=0,
             provider_calls_made=1,
             model_calls_made=0,
+            recoverable_content_failure_count=0,
+            safe_source_observation_count=0,
             stop_reason="target_reached",
             started_at=NOW,
         ).to_dict()

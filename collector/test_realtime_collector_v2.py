@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 
 from research.candidate_profiles import CandidateProfile, DimensionValue
-from research.collector_service import RealtimeCollector
+from research.collector_service import CollectionCheckpoint, RealtimeCollector
 from research.dto import (
     AccountDTO,
     CommentDTO,
@@ -462,6 +462,62 @@ def build(
 
 
 class RealtimeCollectorV2ContractTests(unittest.TestCase):
+    def test_checkpoint_v3_persists_content_failures_and_safe_observations(self):
+        payload = {
+            "schema_version": 3,
+            "direction_state": {
+                "direction-1": {
+                    "search_cursor": None,
+                    "search_pages": 0,
+                    "processed_post_ids": [],
+                    "provider_calls": 1,
+                    "usable_unique_personas": 0,
+                    "source_exhausted": True,
+                }
+            },
+            "post_state": {},
+            "observed_account_ids": [],
+            "candidate_profile_state": {},
+            "provisional_persona_ids": [],
+            "processed_post_count": 0,
+            "comment_page_count": 0,
+            "provider_calls_made": 1,
+            "model_calls_made": 0,
+            "recoverable_content_failure_count": 1,
+            "safe_source_observation_count": 0,
+            "stop_reason": "technical_failure",
+            "started_at": NOW,
+        }
+
+        checkpoint = CollectionCheckpoint.from_dict(
+            payload,
+            expected_direction_ids=("direction-1",),
+        )
+
+        self.assertEqual(checkpoint.to_dict(), payload)
+        for field, value in (
+            ("recoverable_content_failure_count", True),
+            ("safe_source_observation_count", -1),
+        ):
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(ValueError):
+                    CollectionCheckpoint.from_dict(
+                        {**payload, field: value},
+                        expected_direction_ids=("direction-1",),
+                    )
+        for field in (
+            "recoverable_content_failure_count",
+            "safe_source_observation_count",
+        ):
+            with self.subTest(missing=field):
+                missing = dict(payload)
+                del missing[field]
+                with self.assertRaises(ValueError):
+                    CollectionCheckpoint.from_dict(
+                        missing,
+                        expected_direction_ids=("direction-1",),
+                    )
+
     def test_account_enrichment_predicate_requires_all_five_conditions(self):
         base = {
             "has_explicit_hard_constraint": True,

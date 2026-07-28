@@ -115,12 +115,14 @@ class CollectionCheckpoint:
     comment_page_count: int
     provider_calls_made: int
     model_calls_made: int
+    recoverable_content_failure_count: int
+    safe_source_observation_count: int
     stop_reason: StopReason | None
     started_at: str
 
     def __post_init__(self) -> None:
-        if self.schema_version != 2:
-            raise ValueError("collection checkpoint must use schema version 2")
+        if self.schema_version != 3:
+            raise ValueError("collection checkpoint must use schema version 3")
         if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:
             raise ValueError("unsupported collection stop reason")
         for value in (
@@ -128,6 +130,8 @@ class CollectionCheckpoint:
             self.comment_page_count,
             self.provider_calls_made,
             self.model_calls_made,
+            self.recoverable_content_failure_count,
+            self.safe_source_observation_count,
         ):
             if type(value) is not int or value < 0:
                 raise ValueError(
@@ -234,7 +238,7 @@ class CollectionCheckpoint:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "direction_state": _copy_json(self.direction_state),
             "post_state": _copy_json(self.post_state),
             "observed_account_ids": list(self.observed_account_ids),
@@ -246,6 +250,12 @@ class CollectionCheckpoint:
             "comment_page_count": self.comment_page_count,
             "provider_calls_made": self.provider_calls_made,
             "model_calls_made": self.model_calls_made,
+            "recoverable_content_failure_count": (
+                self.recoverable_content_failure_count
+            ),
+            "safe_source_observation_count": (
+                self.safe_source_observation_count
+            ),
             "stop_reason": self.stop_reason,
             "started_at": self.started_at,
         }
@@ -268,11 +278,13 @@ class CollectionCheckpoint:
             "comment_page_count",
             "provider_calls_made",
             "model_calls_made",
+            "recoverable_content_failure_count",
+            "safe_source_observation_count",
             "stop_reason",
             "started_at",
         }
         if not isinstance(payload, dict) or set(payload) != expected:
-            raise ValueError("checkpoint fields do not match the v2 contract")
+            raise ValueError("checkpoint fields do not match the v3 contract")
         if not isinstance(payload["direction_state"], dict) or not isinstance(
             payload["post_state"], dict
         ):
@@ -305,6 +317,12 @@ class CollectionCheckpoint:
             comment_page_count=payload["comment_page_count"],
             provider_calls_made=payload["provider_calls_made"],
             model_calls_made=payload["model_calls_made"],
+            recoverable_content_failure_count=payload[
+                "recoverable_content_failure_count"
+            ],
+            safe_source_observation_count=payload[
+                "safe_source_observation_count"
+            ],
             stop_reason=payload["stop_reason"],
             started_at=_canonical_time(payload["started_at"]),
         )
@@ -505,7 +523,7 @@ class RealtimeCollector:
         ids = tuple(item["direction_id"] for item in directions)
         if raw is None:
             state = {
-                "schema_version": 2,
+                "schema_version": 3,
                 "direction_state": {
                     direction_id: {
                         "search_cursor": None,
@@ -525,6 +543,8 @@ class RealtimeCollector:
                 "comment_page_count": 0,
                 "provider_calls_made": 0,
                 "model_calls_made": 0,
+                "recoverable_content_failure_count": 0,
+                "safe_source_observation_count": 0,
                 "stop_reason": None,
                 "started_at": _canonical_time(
                     ctx.run.get("created_at") or self._now()
@@ -542,7 +562,7 @@ class RealtimeCollector:
     def _checkpoint(self, state, stop_reason):
         return CollectionCheckpoint.from_dict(
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "direction_state": state["direction_state"],
                 "post_state": state["post_state"],
                 "observed_account_ids": state["observed_account_ids"],
@@ -556,6 +576,12 @@ class RealtimeCollector:
                 "comment_page_count": state["comment_page_count"],
                 "provider_calls_made": state["provider_calls_made"],
                 "model_calls_made": state["model_calls_made"],
+                "recoverable_content_failure_count": state[
+                    "recoverable_content_failure_count"
+                ],
+                "safe_source_observation_count": state[
+                    "safe_source_observation_count"
+                ],
                 "stop_reason": stop_reason,
                 "started_at": state["started_at"],
             },

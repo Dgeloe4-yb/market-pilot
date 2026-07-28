@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "config_version": "realtime-pipeline-v2-candidate-1",
+  "config_version": "realtime-pipeline-v2-candidate-2",
   "calibration_status": "candidate",
   "allowed_statuses": ["queued", "collecting", "screening", "building_panel", "answering", "synthesizing", "report_ready", "cancel_requested", "cancelled", "failed"],
   "panel": {"target_size": 200},

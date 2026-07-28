@@ -148,7 +148,7 @@ def create_metrics_db(
     run_id="run-real-001",
     status="report_ready",
     mode="integration",
-    config_version="realtime-pipeline-v2-candidate-1",
+    config_version="realtime-pipeline-v2-candidate-2",
 ):
     con = sqlite3.connect(path)
     con.executescript(

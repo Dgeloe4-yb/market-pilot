@@ -45,7 +45,7 @@ QUESTION = "研究咖啡订阅用户体验"
 PLAN = {
     "research_question": QUESTION,
     "output_locale": "zh-CN",
-    "config_version": "realtime-pipeline-v2-candidate-1",
+    "config_version": "realtime-pipeline-v2-candidate-2",
 }
 
 
@@ -210,7 +210,7 @@ def ready_production_run(
 
 def initial_checkpoint(*, stop_reason=None):
     return CollectionCheckpoint(
-        schema_version=2,
+        schema_version=3,
         direction_state={
             "direction-1": {
                 "search_cursor": None,
@@ -229,6 +229,8 @@ def initial_checkpoint(*, stop_reason=None):
         comment_page_count=0,
         provider_calls_made=0,
         model_calls_made=0,
+        recoverable_content_failure_count=0,
+        safe_source_observation_count=0,
         stop_reason=stop_reason,
         started_at=NOW,
     )

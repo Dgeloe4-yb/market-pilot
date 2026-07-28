@@ -239,7 +239,7 @@ class M3WorkerE2ETests(unittest.TestCase):
                 ],
             }
             collection_checkpoint = CollectionCheckpoint(
-                schema_version=2,
+                schema_version=3,
                 direction_state={
                     "direction-1": {
                         "search_cursor": None,
@@ -259,6 +259,8 @@ class M3WorkerE2ETests(unittest.TestCase):
                 stop_reason="low_yield",
                 provider_calls_made=0,
                 model_calls_made=0,
+                recoverable_content_failure_count=0,
+                safe_source_observation_count=0,
                 started_at=NOW,
             ).to_dict()
             for step_name in ("collecting", "screening"):

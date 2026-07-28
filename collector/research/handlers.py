@@ -235,7 +235,7 @@ def _restore_envelope(
 def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
     direction_ids = [direction.direction_id for direction in plan.search_directions]
     return CollectionCheckpoint(
-        schema_version=2,
+        schema_version=3,
         direction_state={
             direction_id: {
                 "search_cursor": None,
@@ -255,6 +255,8 @@ def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
         comment_page_count=0,
         provider_calls_made=0,
         model_calls_made=0,
+        recoverable_content_failure_count=0,
+        safe_source_observation_count=0,
         stop_reason=None,
         started_at=_canonical_time(now),
     )

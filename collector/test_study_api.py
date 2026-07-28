@@ -70,7 +70,7 @@ FORBIDDEN_KEYS = {
 PLAN = {
     "question": "How do buyers evaluate this service?",
     "sources": ["rednote"],
-    "config_version": "realtime-pipeline-v2-candidate-1",
+    "config_version": "realtime-pipeline-v2-candidate-2",
 }
 
 

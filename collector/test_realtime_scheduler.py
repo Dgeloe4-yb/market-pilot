@@ -60,7 +60,7 @@ def state_with_three_directions():
 
 def checkpoint_payload(**changes):
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "direction_state": {
             "d1": {
                 "search_cursor": None,
@@ -79,6 +79,8 @@ def checkpoint_payload(**changes):
         "comment_page_count": 0,
         "provider_calls_made": 0,
         "model_calls_made": 0,
+        "recoverable_content_failure_count": 0,
+        "safe_source_observation_count": 0,
         "stop_reason": None,
         "started_at": "2026-07-28T08:00:00Z",
     }
