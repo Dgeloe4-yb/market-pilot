@@ -1,4 +1,4 @@
-"""Budget-driven, checkpointed realtime REDnote persona collection."""
+"""Checkpointed v2 REDnote collection and streaming Persona admission."""
 
 from __future__ import annotations
 
@@ -8,231 +8,65 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from .candidate_profiles import (
+    CandidateEvidencePacket,
+    CandidateProfile,
+    CandidateProfileBatchService,
+    CandidateProfileFailure,
+)
 from .dto import AccountDTO, CommentDTO, PostDTO, ReplyDTO
 from .errors import ProviderError
-from .filters import FilterCandidate, deterministic_filter, relevance_filter
-from .query_planner import QueryPlan, SearchDirection
+from .evidence import account_metadata_text
+from .filters import should_fetch_account
+from .filters import (
+    FilterCandidate,
+    constraint_evidence_state,
+    deterministic_filter,
+)
 from .repository import ProviderBudgetExceeded
+from .scheduler import credit_usable_account, select_next_work
 
 
 StopReason = Literal[
     "target_reached",
-    "soft_budget",
-    "hard_budget",
+    "post_cap",
+    "provider_budget",
+    "model_budget",
     "time_limit",
+    "sources_exhausted",
     "low_yield",
-    "provider_unavailable",
     "cancelled",
+    "technical_failure",
 ]
 _STOP_REASONS = frozenset(
     {
         "target_reached",
-        "soft_budget",
-        "hard_budget",
+        "post_cap",
+        "provider_budget",
+        "model_budget",
         "time_limit",
+        "sources_exhausted",
         "low_yield",
-        "provider_unavailable",
         "cancelled",
+        "technical_failure",
     }
 )
-
-
-@dataclass(frozen=True)
-class CollectionCheckpoint:
-    direction_cursors: dict[str, str | None]
-    direction_pages: dict[str, int]
-    exhausted_direction_ids: tuple[str, ...]
-    expanded_directions: tuple[tuple[str, str, str], ...]
-    observations: tuple[str, ...]
-    valid_persona_ids: tuple[str, ...]
-    accepted_account_ids: tuple[str, ...]
-    rounds: int
-    expansion_rounds: int
-    stop_reason: StopReason | None
-    used_mock: bool
-    provider_calls_made: int
-    model_calls_made: int
-    ambiguous_model_calls: int
-    consecutive_low_yield_rounds: int
-    started_at: str
-
-    def __post_init__(self) -> None:
-        if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:
-            raise ValueError("unsupported collection stop reason")
-        if self.used_mock:
-            raise ValueError("realtime collection cannot use mock personas")
-        for value in (
-            self.rounds,
-            self.expansion_rounds,
-            self.provider_calls_made,
-            self.model_calls_made,
-            self.ambiguous_model_calls,
-            self.consecutive_low_yield_rounds,
-        ):
-            if type(value) is not int or value < 0:
-                raise ValueError("checkpoint counters must be non-negative integers")
-        if set(self.direction_cursors) != set(self.direction_pages):
-            raise ValueError("checkpoint direction maps must have identical keys")
-        if any(
-            not isinstance(key, str)
-            or not key
-            or (value is not None and not isinstance(value, str))
-            for key, value in self.direction_cursors.items()
-        ):
-            raise ValueError("checkpoint cursors must be nullable strings")
-        if any(type(value) is not int or value < 0 for value in self.direction_pages.values()):
-            raise ValueError("checkpoint page counters must be non-negative integers")
-        if not set(self.exhausted_direction_ids).issubset(self.direction_cursors):
-            raise ValueError("exhausted directions must exist in direction maps")
-        if any(
-            not isinstance(item, tuple)
-            or len(item) != 3
-            or not all(isinstance(value, str) and value for value in item)
-            for item in self.expanded_directions
-        ):
-            raise ValueError("expanded directions must contain id/query pairs")
-        string_tuples = (
-            self.exhausted_direction_ids,
-            self.observations,
-            self.valid_persona_ids,
-            self.accepted_account_ids,
-        )
-        if any(
-            not isinstance(value, str) or not value
-            for values in string_tuples
-            for value in values
-        ):
-            raise ValueError("checkpoint identifiers must be non-empty strings")
-        if type(self.used_mock) is not bool:
-            raise TypeError("used_mock must be a boolean")
-        _canonical_time(self.started_at)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "direction_cursors": dict(self.direction_cursors),
-            "direction_pages": dict(self.direction_pages),
-            "exhausted_direction_ids": list(self.exhausted_direction_ids),
-            "expanded_directions": [
-                {
-                    "direction_id": direction_id,
-                    "query_zh": query_zh,
-                    "rationale_internal": rationale_internal,
-                }
-                for direction_id, query_zh, rationale_internal
-                in self.expanded_directions
-            ],
-            "observations": list(self.observations),
-            "valid_persona_ids": list(self.valid_persona_ids),
-            "accepted_account_ids": list(self.accepted_account_ids),
-            "rounds": self.rounds,
-            "expansion_rounds": self.expansion_rounds,
-            "stop_reason": self.stop_reason,
-            "used_mock": False,
-            "provider_calls_made": self.provider_calls_made,
-            "model_calls_made": self.model_calls_made,
-            "ambiguous_model_calls": self.ambiguous_model_calls,
-            "consecutive_low_yield_rounds": self.consecutive_low_yield_rounds,
-            "started_at": self.started_at,
-        }
-
-    @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> CollectionCheckpoint:
-        expected = {
-            "direction_cursors",
-            "direction_pages",
-            "exhausted_direction_ids",
-            "expanded_directions",
-            "observations",
-            "valid_persona_ids",
-            "accepted_account_ids",
-            "rounds",
-            "expansion_rounds",
-            "stop_reason",
-            "used_mock",
-            "provider_calls_made",
-            "model_calls_made",
-            "ambiguous_model_calls",
-            "consecutive_low_yield_rounds",
-            "started_at",
-        }
-        if not isinstance(payload, dict) or set(payload) != expected:
-            raise ValueError("checkpoint fields do not match the v1 contract")
-        if not isinstance(payload["direction_cursors"], dict) or not isinstance(
-            payload["direction_pages"], dict
-        ):
-            raise TypeError("checkpoint direction maps must be objects")
-        expanded = payload["expanded_directions"]
-        if not isinstance(expanded, list):
-            raise TypeError("expanded_directions must be an array")
-        expanded_pairs = []
-        for item in expanded:
-            if not isinstance(item, dict) or set(item) != {
-                "direction_id",
-                "query_zh",
-                "rationale_internal",
-            }:
-                raise ValueError("expanded direction fields do not match")
-            expanded_pairs.append(
-                (
-                    item["direction_id"],
-                    item["query_zh"],
-                    item["rationale_internal"],
-                )
-            )
-        list_fields = (
-            "exhausted_direction_ids",
-            "observations",
-            "valid_persona_ids",
-            "accepted_account_ids",
-        )
-        if any(not isinstance(payload[field], list) for field in list_fields):
-            raise TypeError("checkpoint identifier collections must be arrays")
-        return cls(
-            direction_cursors=dict(payload["direction_cursors"]),
-            direction_pages=dict(payload["direction_pages"]),
-            exhausted_direction_ids=tuple(payload["exhausted_direction_ids"]),
-            expanded_directions=tuple(expanded_pairs),
-            observations=tuple(payload["observations"]),
-            valid_persona_ids=tuple(payload["valid_persona_ids"]),
-            accepted_account_ids=tuple(payload["accepted_account_ids"]),
-            rounds=payload["rounds"],
-            expansion_rounds=payload["expansion_rounds"],
-            stop_reason=payload["stop_reason"],
-            used_mock=payload["used_mock"],
-            provider_calls_made=payload["provider_calls_made"],
-            model_calls_made=payload["model_calls_made"],
-            ambiguous_model_calls=payload["ambiguous_model_calls"],
-            consecutive_low_yield_rounds=payload[
-                "consecutive_low_yield_rounds"
-            ],
-            started_at=_canonical_time(payload["started_at"]),
-        )
-
-
-@dataclass
-class _Expression:
-    dto: PostDTO | CommentDTO | ReplyDTO
-    snapshot_id: str
-    context_snapshot_id: str | None
-
-
-@dataclass
-class _CandidateBundle:
-    account: AccountDTO
-    account_snapshot_id: str
-    expressions: list[_Expression]
-
-
-class _StopCollection(Exception):
-    def __init__(self, reason: StopReason):
-        super().__init__(reason)
-        self.reason = reason
-
-
-def _value(value: Any, name: str, default: Any = None) -> Any:
-    if isinstance(value, dict):
-        return value.get(name, default)
-    return getattr(value, name, default)
+_DIRECTION_FIELDS = {
+    "search_cursor",
+    "search_pages",
+    "processed_post_ids",
+    "provider_calls",
+    "usable_unique_personas",
+    "source_exhausted",
+}
+_POST_FIELDS = {
+    "direction_id",
+    "comment_cursor",
+    "comment_pages",
+    "usable_unique_personas",
+    "last_page_gain",
+    "has_more",
+}
 
 
 def _canonical_time(value: Any) -> str:
@@ -258,8 +92,339 @@ def _safe_fragment(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:20]
 
 
+def _copy_json(value: Any) -> Any:
+    return json.loads(json.dumps(value, ensure_ascii=False))
+
+
+def _nonempty_unique(values: tuple[str, ...], field: str) -> None:
+    if any(not isinstance(item, str) or not item for item in values):
+        raise ValueError(f"{field} must contain non-empty strings")
+    if len(values) != len(set(values)):
+        raise ValueError(f"{field} must contain unique strings")
+
+
+@dataclass(frozen=True)
+class CollectionCheckpoint:
+    schema_version: int
+    direction_state: dict[str, dict[str, Any]]
+    post_state: dict[str, dict[str, Any]]
+    observed_account_ids: tuple[str, ...]
+    candidate_profile_state: dict[str, dict[str, Any]]
+    provisional_persona_ids: tuple[str, ...]
+    processed_post_count: int
+    comment_page_count: int
+    provider_calls_made: int
+    model_calls_made: int
+    stop_reason: StopReason | None
+    started_at: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version != 2:
+            raise ValueError("collection checkpoint must use schema version 2")
+        if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:
+            raise ValueError("unsupported collection stop reason")
+        for value in (
+            self.processed_post_count,
+            self.comment_page_count,
+            self.provider_calls_made,
+            self.model_calls_made,
+        ):
+            if type(value) is not int or value < 0:
+                raise ValueError(
+                    "checkpoint counters must be non-negative integers"
+                )
+        if not isinstance(self.direction_state, dict) or not self.direction_state:
+            raise ValueError("checkpoint requires direction state")
+        processed_post_ids: list[str] = []
+        for direction_id, state in self.direction_state.items():
+            if (
+                not isinstance(direction_id, str)
+                or not direction_id
+                or not isinstance(state, dict)
+                or set(state) != _DIRECTION_FIELDS
+            ):
+                raise ValueError("checkpoint direction state is invalid")
+            cursor = state["search_cursor"]
+            if cursor is not None and not isinstance(cursor, str):
+                raise TypeError("search cursor must be a nullable string")
+            for field in (
+                "search_pages",
+                "provider_calls",
+                "usable_unique_personas",
+            ):
+                if type(state[field]) is not int or state[field] < 0:
+                    raise ValueError("direction counters must be non-negative")
+            if type(state["source_exhausted"]) is not bool:
+                raise TypeError("source_exhausted must be a boolean")
+            ids = state["processed_post_ids"]
+            if not isinstance(ids, list):
+                raise TypeError("processed_post_ids must be an array")
+            if any(not isinstance(item, str) or not item for item in ids):
+                raise ValueError("processed post identifiers are invalid")
+            if len(ids) != len(set(ids)):
+                raise ValueError("processed post identifiers are duplicated")
+            processed_post_ids.extend(ids)
+        if len(processed_post_ids) != len(set(processed_post_ids)):
+            raise ValueError("a post cannot belong to multiple directions")
+        if self.processed_post_count != len(processed_post_ids):
+            raise ValueError(
+                "processed post count does not match direction state"
+            )
+        if not isinstance(self.post_state, dict):
+            raise TypeError("post_state must be an object")
+        for post_id, state in self.post_state.items():
+            if (
+                not isinstance(post_id, str)
+                or not post_id
+                or post_id not in processed_post_ids
+                or not isinstance(state, dict)
+                or set(state) != _POST_FIELDS
+            ):
+                raise ValueError("checkpoint post state is invalid")
+            direction_id = state["direction_id"]
+            if (
+                direction_id not in self.direction_state
+                or post_id
+                not in self.direction_state[direction_id][
+                    "processed_post_ids"
+                ]
+            ):
+                raise ValueError("post state direction does not match")
+            cursor = state["comment_cursor"]
+            if cursor is not None and not isinstance(cursor, str):
+                raise TypeError("comment cursor must be a nullable string")
+            for field in (
+                "comment_pages",
+                "usable_unique_personas",
+                "last_page_gain",
+            ):
+                if type(state[field]) is not int or state[field] < 0:
+                    raise ValueError("post counters must be non-negative")
+            if type(state["has_more"]) is not bool:
+                raise TypeError("has_more must be a boolean")
+        if self.comment_page_count != sum(
+            state["comment_pages"] for state in self.post_state.values()
+        ):
+            raise ValueError("comment page count does not match post state")
+        _nonempty_unique(self.observed_account_ids, "observed_account_ids")
+        _nonempty_unique(
+            self.provisional_persona_ids, "provisional_persona_ids"
+        )
+        if not isinstance(self.candidate_profile_state, dict):
+            raise TypeError("candidate_profile_state must be an object")
+        sequences = []
+        for account_id, state in self.candidate_profile_state.items():
+            if (
+                not isinstance(account_id, str)
+                or not account_id
+                or not isinstance(state, dict)
+            ):
+                raise ValueError("candidate profile state is invalid")
+            sequence = state.get("discovered_sequence")
+            if sequence is not None:
+                if type(sequence) is not int or sequence <= 0:
+                    raise ValueError("discovery sequence must be positive")
+                sequences.append(sequence)
+            credited = state.get("credited_direction_id")
+            if credited is not None and credited not in self.direction_state:
+                raise ValueError("credited direction is invalid")
+        if len(sequences) != len(set(sequences)):
+            raise ValueError("discovery sequence must be unique")
+        _canonical_time(self.started_at)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": 2,
+            "direction_state": _copy_json(self.direction_state),
+            "post_state": _copy_json(self.post_state),
+            "observed_account_ids": list(self.observed_account_ids),
+            "candidate_profile_state": _copy_json(
+                self.candidate_profile_state
+            ),
+            "provisional_persona_ids": list(self.provisional_persona_ids),
+            "processed_post_count": self.processed_post_count,
+            "comment_page_count": self.comment_page_count,
+            "provider_calls_made": self.provider_calls_made,
+            "model_calls_made": self.model_calls_made,
+            "stop_reason": self.stop_reason,
+            "started_at": self.started_at,
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        payload: dict[str, Any],
+        *,
+        expected_direction_ids: tuple[str, ...] | list[str] | None = None,
+    ) -> CollectionCheckpoint:
+        expected = {
+            "schema_version",
+            "direction_state",
+            "post_state",
+            "observed_account_ids",
+            "candidate_profile_state",
+            "provisional_persona_ids",
+            "processed_post_count",
+            "comment_page_count",
+            "provider_calls_made",
+            "model_calls_made",
+            "stop_reason",
+            "started_at",
+        }
+        if not isinstance(payload, dict) or set(payload) != expected:
+            raise ValueError("checkpoint fields do not match the v2 contract")
+        if not isinstance(payload["direction_state"], dict) or not isinstance(
+            payload["post_state"], dict
+        ):
+            raise TypeError("checkpoint state maps must be objects")
+        if not isinstance(payload["candidate_profile_state"], dict):
+            raise TypeError("candidate_profile_state must be an object")
+        for field in ("observed_account_ids", "provisional_persona_ids"):
+            if not isinstance(payload[field], list):
+                raise TypeError(
+                    "checkpoint identifier collections must be arrays"
+                )
+        if expected_direction_ids is not None and set(
+            payload["direction_state"]
+        ) != set(expected_direction_ids):
+            raise ValueError(
+                "checkpoint directions do not match the query plan"
+            )
+        return cls(
+            schema_version=payload["schema_version"],
+            direction_state=_copy_json(payload["direction_state"]),
+            post_state=_copy_json(payload["post_state"]),
+            observed_account_ids=tuple(payload["observed_account_ids"]),
+            candidate_profile_state=_copy_json(
+                payload["candidate_profile_state"]
+            ),
+            provisional_persona_ids=tuple(
+                payload["provisional_persona_ids"]
+            ),
+            processed_post_count=payload["processed_post_count"],
+            comment_page_count=payload["comment_page_count"],
+            provider_calls_made=payload["provider_calls_made"],
+            model_calls_made=payload["model_calls_made"],
+            stop_reason=payload["stop_reason"],
+            started_at=_canonical_time(payload["started_at"]),
+        )
+
+
+@dataclass
+class _Expression:
+    dto: PostDTO | CommentDTO | ReplyDTO
+    snapshot_id: str
+    context_snapshot_id: str | None
+    context_text: str | None
+    evidence_id: str
+
+
+@dataclass
+class _Candidate:
+    source_account_id: str
+    display_name: str
+    bio_text: str
+    post_snapshot_id: str
+    post_text: str
+    expressions: list[_Expression]
+    account: AccountDTO | None = None
+    account_snapshot_id: str | None = None
+    account_evidence_id: str | None = None
+
+
+class _StopCollection(Exception):
+    def __init__(self, reason: StopReason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _constraint_value(constraint, field):
+    if isinstance(constraint, dict):
+        return constraint.get(field)
+    return getattr(constraint, field, None)
+
+
+def account_can_evidence_constraints(constraints) -> bool:
+    constraints = tuple(constraints)
+    supported = {"region", "occupation", "identity", "experience"}
+    return bool(constraints) and all(
+        _constraint_value(item, "field") in supported
+        for item in constraints
+    )
+
+
+def evaluate_account_eligibility(constraints, account: AccountDTO) -> str:
+    """Evaluate only explicit public account fields, without inference."""
+
+    states = []
+    for constraint in constraints:
+        field = _constraint_value(constraint, "field")
+        value = _constraint_value(constraint, "value")
+        operator = _constraint_value(constraint, "operator")
+        if not all(isinstance(item, str) and item for item in (field, value, operator)):
+            states.append(None)
+            continue
+        if field == "region":
+            location = (account.ip_location or "").strip()
+            if not location:
+                states.append(None)
+                continue
+            left = " ".join(location.casefold().split())
+            right = " ".join(value.casefold().split())
+            matched = (
+                left == right
+                if operator == "equals"
+                else right in left
+                if operator == "contains"
+                else False
+            )
+            states.append(matched)
+            continue
+        state = constraint_evidence_state(
+            {
+                "field": field,
+                "operator": operator,
+                "value": value,
+            },
+            account.bio_text,
+        )
+        states.append(True if state is True else None)
+    if states and all(state is True for state in states):
+        return "evidenced"
+    if any(state is False for state in states):
+        return "contradicted"
+    return "unknown"
+
+
+def verified_constraint_audit(
+    constraints,
+    packet: CandidateEvidencePacket,
+    *,
+    account_evidence_id: str | None,
+    account: AccountDTO | None,
+) -> list[dict[str, Any]]:
+    evidence_by_ref = dict(packet.evidence_text_by_ref)
+    if account_evidence_id is not None and account is not None:
+        evidence_by_ref[account_evidence_id] = account_metadata_text(account)
+    verified = []
+    for constraint in constraints:
+        projected = {
+            "field": _constraint_value(constraint, "field"),
+            "operator": _constraint_value(constraint, "operator"),
+            "value": _constraint_value(constraint, "value"),
+        }
+        refs = sorted(
+            ref
+            for ref, text in evidence_by_ref.items()
+            if constraint_evidence_state(projected, text) is True
+        )
+        if refs:
+            verified.append({**projected, "evidence_refs": refs})
+    return verified
+
+
 class RealtimeCollector:
-    """Collect unique, evidence-backed personas under one live worker claim."""
+    """Collect image-post expressions and admit usable Personas immediately."""
 
     def __init__(
         self,
@@ -271,6 +436,7 @@ class RealtimeCollector:
         query_plan,
         clock,
         feedback_planner=None,
+        candidate_profile_service=None,
     ) -> None:
         self.rednote_client = rednote_client
         self.model_client = model_client
@@ -279,395 +445,909 @@ class RealtimeCollector:
         self.query_plan = query_plan
         self.clock = clock
         self.feedback_planner = feedback_planner
+        self.candidate_profile_service = candidate_profile_service
 
     def collect(self, ctx) -> CollectionCheckpoint:
         run = ctx.run
-        if run.get("status") != "collecting" or run.get("current_step") != "collecting":
-            raise ValueError("realtime collector requires the collecting step")
-        if run.get("execution_mode") != "production":
-            raise ValueError("formal realtime personas require production mode")
-        state = self._restore_state(ctx, self._directions())
-        directions = state["directions"]
-        accepted_accounts = set(state["accepted_account_ids"])
+        if (
+            run.get("status") != "collecting"
+            or run.get("current_step") != "collecting"
+        ):
+            raise ValueError(
+                "realtime collector requires the collecting step"
+            )
+        if run.get("execution_mode") not in {"production", "integration"}:
+            raise ValueError(
+                "formal realtime personas require a real collection mode"
+            )
+        directions = self._directions()
+        state = self._restore_state(ctx, directions)
+        priorities = {
+            item["direction_id"]: item["initial_priority"]
+            for item in directions
+        }
+        target = min(
+            int(ctx.config.valid_persona_limit),
+            int(ctx.config.panel.target_size),
+        )
         stop_reason: StopReason | None = None
-
         try:
             self._guard_non_call(ctx, state)
             while True:
-                if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
+                if len(state["provisional_persona_ids"]) >= target:
                     stop_reason = "target_reached"
                     break
-                if state["model_calls_made"] >= ctx.config.budget.soft_model_calls:
-                    stop_reason = "soft_budget"
+                if (
+                    state["model_calls_made"]
+                    >= ctx.config.budget.soft_model_calls
+                ):
+                    stop_reason = "model_budget"
                     break
-                active = [
-                    direction
-                    for direction in directions
-                    if state["direction_pages"][direction["direction_id"]]
-                    < ctx.config.rednote.max_pages_per_direction
-                    and direction["direction_id"] not in state["exhausted_direction_ids"]
-                ]
-                if not active:
-                    stop_reason = "low_yield"
+                work = select_next_work(
+                    state, ctx.config, initial_priorities=priorities
+                )
+                if work is None:
+                    stop_reason = self._terminal_reason(ctx, state, target)
                     break
-
-                before = len(state["valid_persona_ids"])
-                provider_usage_before_round = state["provider_calls_made"]
-                for direction in active:
-                    search_page, search_call_id, search_call_key = self._provider_call(
-                        ctx,
-                        state,
-                        "search_posts",
-                        {
-                            "query": direction["query_zh"],
-                            "cursor": self._cursor_value(
-                                state["direction_cursors"][direction["direction_id"]]
-                            ),
-                        },
-                        lambda call_key: self.rednote_client.search_posts(
-                            direction["query_zh"],
-                            self._cursor_value(
-                                state["direction_cursors"][direction["direction_id"]]
-                            ),
-                            call_key,
-                        ),
-                        call_key=(
-                            f"collect:{run['id']}:search:{direction['direction_id']}:"
-                            f"{state['direction_pages'][direction['direction_id']]}:v1"
-                        ),
+                if work.kind == "open_post":
+                    self._open_next_post(
+                        ctx, state, directions, work.direction_id, target
                     )
-                    for summary_post in search_page.posts:
-                        self._persist_source(
-                            ctx,
-                            state,
-                            summary_post,
-                            search_call_id,
-                            direction["direction_id"],
-                            "search_posts",
-                            search_call_key,
-                        )
-                        self._maybe_save_progress(ctx, state)
-                        bundles = self._collect_post_candidates(
-                            ctx, state, direction, summary_post
-                        )
-                        for bundle in bundles:
-                            account_id = bundle.account.source_account_id
-                            if account_id in accepted_accounts:
-                                continue
-                            decision = deterministic_filter(
-                                FilterCandidate(
-                                    source_account_id=account_id,
-                                    nickname=bundle.account.nickname,
-                                    bio_text=bundle.account.bio_text,
-                                    expressions=tuple(
-                                        expression.dto.body_text
-                                        if isinstance(expression.dto, PostDTO)
-                                        else expression.dto.text
-                                        for expression in bundle.expressions
-                                    ),
-                                    direction_query=direction["query_zh"],
-                                    duplicate=False,
-                                )
-                            )
-                            candidate = FilterCandidate(
-                                source_account_id=account_id,
-                                nickname=bundle.account.nickname,
-                                bio_text=bundle.account.bio_text,
-                                expressions=tuple(
-                                    expression.dto.body_text
-                                    if isinstance(expression.dto, PostDTO)
-                                    else expression.dto.text
-                                    for expression in bundle.expressions
-                                ),
-                                direction_query=direction["query_zh"],
-                            )
-                            if decision.status != "rejected":
-                                if not self._literal_candidate(candidate, ctx):
-                                    if (
-                                        state["ambiguous_model_calls"]
-                                        >= ctx.config.retrieval.ambiguous_llm_limit
-                                        or state["model_calls_made"]
-                                        >= ctx.config.budget.soft_model_calls
-                                    ):
-                                        decision = type(decision)(
-                                            "ambiguous",
-                                            "relevance_model_limit",
-                                            decision.account_category,
-                                        )
-                                    else:
-                                        self._guard_external(
-                                            ctx, state, "deepseek", "relevance_filter"
-                                        )
-                                        decision = relevance_filter(
-                                            candidate,
-                                            self._relevance_plan(ctx),
-                                            self.model_client,
-                                        )
-                                        self._sync_usage(ctx, state)
-                                        state["ambiguous_model_calls"] += 1
-                                else:
-                                    decision = relevance_filter(
-                                        candidate,
-                                        self._relevance_plan(ctx),
-                                        None,
-                                    )
-                            if decision.status != "accepted":
-                                self._record_candidate(
-                                    ctx, bundle, decision, None
-                                )
-                                self._maybe_save_progress(ctx, state)
-                                continue
-                            evidence_ids = [
-                                self.evidence_service.create_account_metadata(
-                                    account_id,
-                                    bundle.account_snapshot_id,
-                                    self._now(),
-                                )
-                            ]
-                            for expression in bundle.expressions:
-                                text = (
-                                    expression.dto.body_text
-                                    if isinstance(expression.dto, PostDTO)
-                                    else expression.dto.text
-                                )
-                                if text.strip():
-                                    evidence_ids.append(
-                                        self.evidence_service.create_person_expression(
-                                            account_id,
-                                            expression.snapshot_id,
-                                            text,
-                                            expression.context_snapshot_id,
-                                        )
-                                    )
-                            persona_id, _version_id = self.persona_service.upsert_real(
-                                bundle.account,
-                                evidence_ids,
-                                {
-                                    "score": 1.0,
-                                    "account_category": decision.account_category,
-                                },
-                                self._now(),
-                            )
-                            self._record_candidate(
-                                ctx, bundle, decision, persona_id
-                            )
-                            accepted_accounts.add(account_id)
-                            if persona_id not in state["valid_persona_ids"]:
-                                state["valid_persona_ids"].append(persona_id)
-                            state["accepted_account_ids"] = sorted(accepted_accounts)
-                            self._maybe_save_progress(ctx, state, force=True)
-                            if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
-                                break
-                        if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
-                            break
-                    state["direction_pages"][direction["direction_id"]] += 1
-                    state["direction_cursors"][direction["direction_id"]] = (
-                        search_page.cursor if search_page.has_more else None
-                    )
-                    if search_page.has_more:
-                        state["exhausted_direction_ids"].discard(
-                            direction["direction_id"]
-                        )
-                    else:
-                        state["exhausted_direction_ids"].add(
-                            direction["direction_id"]
-                        )
-                    if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
-                        break
-
-                state["rounds"] += 1
-                gained = len(state["valid_persona_ids"]) - before
-                if gained < ctx.config.collection.minimum_new_personas_per_round:
-                    state["consecutive_low_yield_rounds"] += 1
                 else:
-                    state["consecutive_low_yield_rounds"] = 0
-                state["accepted_account_ids"] = sorted(accepted_accounts)
+                    self._continue_post(
+                        ctx, state, work.direction_id, work.post_id, target
+                    )
                 self._save_checkpoint(ctx, state, None)
-                if len(state["valid_persona_ids"]) >= ctx.config.panel.target_size:
-                    stop_reason = "target_reached"
-                    break
-                if (
-                    state["provider_calls_made"]
-                    > provider_usage_before_round
-                    and state["provider_calls_made"]
-                    >= ctx.config.budget.soft_provider_calls
-                ):
-                    stop_reason = "soft_budget"
-                    break
-                if state["model_calls_made"] >= ctx.config.budget.soft_model_calls:
-                    stop_reason = "soft_budget"
-                    break
-                if (
-                    state["consecutive_low_yield_rounds"]
-                    >= ctx.config.query_planner.low_yield_rounds
-                ):
-                    if self._expand_after_low_yield(ctx, state, gained):
-                        directions = state["directions"]
-                        accepted_accounts = set(state["accepted_account_ids"])
-                        continue
-                    stop_reason = "low_yield"
-                    break
-        except _StopCollection as stop:
-            stop_reason = stop.reason
-        except ProviderBudgetExceeded:
-            stop_reason = "hard_budget"
-        except ProviderError as error:
-            stop_reason = "cancelled" if error.code == "cancelled" else "provider_unavailable"
+        except _StopCollection as stopped:
+            stop_reason = stopped.reason
+        except ProviderError:
+            stop_reason = "technical_failure"
+        return self._save_checkpoint(ctx, state, stop_reason)
 
-        if stop_reason is None:
-            stop_reason = "low_yield"
-        state["accepted_account_ids"] = sorted(accepted_accounts)
-        return self._maybe_save_progress(
-            ctx, state, force=True, stop_reason=stop_reason
-        )
-
-    def _directions(self) -> list[dict[str, str]]:
-        raw = _value(self.query_plan, "search_directions")
+    def _directions(self) -> list[dict[str, Any]]:
+        raw = getattr(self.query_plan, "search_directions", None)
         if not isinstance(raw, (list, tuple)) or not raw:
             raise ValueError("query plan requires search directions")
-        directions = []
+        result = []
         for item in raw:
-            direction_id = _value(item, "direction_id")
-            query_zh = _value(item, "query_zh")
-            if not isinstance(direction_id, str) or not direction_id:
-                raise ValueError("direction_id must be non-empty")
-            if not isinstance(query_zh, str) or not query_zh:
-                raise ValueError("query_zh must be non-empty")
-            directions.append({"direction_id": direction_id, "query_zh": query_zh})
-        if len({item["direction_id"] for item in directions}) != len(directions):
-            raise ValueError("direction ids must be unique")
-        return directions
-
-    def _restore_state(self, ctx, directions):
-        raw = ((ctx.run.get("step") or {}).get("checkpoint")) or {}
-        now = self._now()
-        checkpoint = CollectionCheckpoint.from_dict(raw) if raw else None
-        expanded = (
-            [
+            direction_id = getattr(item, "direction_id", None)
+            keyword = getattr(item, "keyword", None)
+            priority = getattr(item, "initial_priority", None)
+            if (
+                not isinstance(direction_id, str)
+                or not direction_id
+                or not isinstance(keyword, str)
+                or not keyword
+                or type(priority) is not int
+            ):
+                raise ValueError("query plan direction is invalid")
+            result.append(
                 {
                     "direction_id": direction_id,
-                    "query_zh": query_zh,
-                    "rationale_internal": rationale_internal,
+                    "keyword": keyword,
+                    "initial_priority": priority,
                 }
-                for direction_id, query_zh, rationale_internal
-                in checkpoint.expanded_directions
-            ]
-            if checkpoint is not None
-            else []
-        )
-        known = {item["direction_id"] for item in directions}
-        directions = list(directions)
-        for item in expanded:
-            if item["direction_id"] not in known:
-                directions.append(item)
-                known.add(item["direction_id"])
-        started_at = (
-            checkpoint.started_at
-            if checkpoint is not None
-            else ctx.run.get("created_at") or now
-        )
-        state = {
-            "direction_cursors": {
-                item["direction_id"]: (
-                    checkpoint.direction_cursors.get(item["direction_id"])
-                    if checkpoint is not None
-                    else None
-                )
-                for item in directions
-            },
-            "direction_pages": {
-                item["direction_id"]: (
-                    checkpoint.direction_pages.get(item["direction_id"], 0)
-                    if checkpoint is not None
-                    else 0
-                )
-                for item in directions
-            },
-            "exhausted_direction_ids": set(
-                checkpoint.exhausted_direction_ids if checkpoint else ()
-            ),
-            "expanded_directions": list(expanded),
-            "observations": list(checkpoint.observations if checkpoint else ()),
-            "valid_persona_ids": list(
-                dict.fromkeys(checkpoint.valid_persona_ids if checkpoint else ())
-            ),
-            "rounds": checkpoint.rounds if checkpoint else 0,
-            "expansion_rounds": checkpoint.expansion_rounds if checkpoint else 0,
-            "provider_calls_made": checkpoint.provider_calls_made if checkpoint else 0,
-            "model_calls_made": checkpoint.model_calls_made if checkpoint else 0,
-            "ambiguous_model_calls": checkpoint.ambiguous_model_calls if checkpoint else 0,
-            "consecutive_low_yield_rounds": (
-                checkpoint.consecutive_low_yield_rounds if checkpoint else 0
-            ),
-            "started_at": _canonical_time(started_at),
-            "accepted_account_ids": list(
-                checkpoint.accepted_account_ids if checkpoint else ()
-            ),
-            "directions": directions,
-        }
+            )
+        if len({item["direction_id"] for item in result}) != len(result):
+            raise ValueError("direction ids must be unique")
+        return result
+
+    def _restore_state(self, ctx, directions):
+        raw = ((ctx.run.get("step") or {}).get("checkpoint")) or None
+        ids = tuple(item["direction_id"] for item in directions)
+        if raw is None:
+            state = {
+                "schema_version": 2,
+                "direction_state": {
+                    direction_id: {
+                        "search_cursor": None,
+                        "search_pages": 0,
+                        "processed_post_ids": [],
+                        "provider_calls": 0,
+                        "usable_unique_personas": 0,
+                        "source_exhausted": False,
+                    }
+                    for direction_id in ids
+                },
+                "post_state": {},
+                "observed_account_ids": [],
+                "candidate_profile_state": {},
+                "provisional_persona_ids": [],
+                "processed_post_count": 0,
+                "comment_page_count": 0,
+                "provider_calls_made": 0,
+                "model_calls_made": 0,
+                "stop_reason": None,
+                "started_at": _canonical_time(
+                    ctx.run.get("created_at") or self._now()
+                ),
+            }
+        else:
+            checkpoint = CollectionCheckpoint.from_dict(
+                raw, expected_direction_ids=ids
+            )
+            state = checkpoint.to_dict()
+            state["stop_reason"] = None
         self._sync_usage(ctx, state)
         return state
 
     def _checkpoint(self, state, stop_reason):
-        return CollectionCheckpoint(
-            direction_cursors={
-                key: self._cursor_value(value)
-                for key, value in state["direction_cursors"].items()
+        return CollectionCheckpoint.from_dict(
+            {
+                "schema_version": 2,
+                "direction_state": state["direction_state"],
+                "post_state": state["post_state"],
+                "observed_account_ids": state["observed_account_ids"],
+                "candidate_profile_state": state[
+                    "candidate_profile_state"
+                ],
+                "provisional_persona_ids": state[
+                    "provisional_persona_ids"
+                ],
+                "processed_post_count": state["processed_post_count"],
+                "comment_page_count": state["comment_page_count"],
+                "provider_calls_made": state["provider_calls_made"],
+                "model_calls_made": state["model_calls_made"],
+                "stop_reason": stop_reason,
+                "started_at": state["started_at"],
             },
-            direction_pages=dict(state["direction_pages"]),
-            exhausted_direction_ids=tuple(sorted(state["exhausted_direction_ids"])),
-            expanded_directions=tuple(
-                (
-                    item["direction_id"],
-                    item["query_zh"],
-                    item["rationale_internal"],
-                )
-                for item in state["expanded_directions"]
-            ),
-            observations=tuple(state["observations"]),
-            valid_persona_ids=tuple(state["valid_persona_ids"]),
-            accepted_account_ids=tuple(state["accepted_account_ids"]),
-            rounds=state["rounds"],
-            expansion_rounds=state["expansion_rounds"],
-            stop_reason=stop_reason,
-            used_mock=False,
-            provider_calls_made=state["provider_calls_made"],
-            model_calls_made=state["model_calls_made"],
-            ambiguous_model_calls=state["ambiguous_model_calls"],
-            consecutive_low_yield_rounds=state["consecutive_low_yield_rounds"],
-            started_at=state["started_at"],
+            expected_direction_ids=tuple(state["direction_state"]),
         )
 
     def _save_checkpoint(self, ctx, state, stop_reason):
         checkpoint = self._checkpoint(state, stop_reason)
-        payload = checkpoint.to_dict()
         ctx.repo.save_step_checkpoint(
-            ctx.run["id"], "collecting", payload, self._now()
+            ctx.run["id"],
+            "collecting",
+            checkpoint.to_dict(),
+            self._now(),
         )
         return checkpoint
 
-    def _maybe_save_progress(
+    def _terminal_reason(self, ctx, state, target):
+        if len(state["provisional_persona_ids"]) >= target:
+            return "target_reached"
+        if (
+            state["processed_post_count"]
+            >= ctx.config.scheduler.max_posts_per_run
+        ):
+            return "post_cap"
+        if all(
+            item["source_exhausted"]
+            for item in state["direction_state"].values()
+        ):
+            return "sources_exhausted"
+        return "low_yield"
+
+    @staticmethod
+    def _image_summary(summary: PostDTO) -> bool:
+        return "video" not in summary.media_types
+
+    def _open_next_post(
+        self, ctx, state, directions, direction_id, target
+    ) -> None:
+        direction = next(
+            item for item in directions if item["direction_id"] == direction_id
+        )
+        direction_state = state["direction_state"][direction_id]
+        if direction_state["source_exhausted"]:
+            return
+        cursor = direction_state["search_cursor"]
+        page_no = direction_state["search_pages"]
+        page, call_id, call_key = self._provider_direction_call(
+            ctx,
+            state,
+            direction_id,
+            "search_posts",
+            {"query": direction["keyword"], "cursor": cursor},
+            lambda key: self.rednote_client.search_posts(
+                direction["keyword"], cursor, key
+            ),
+            call_key=(
+                f"collect:{ctx.run['id']}:search:{direction_id}:"
+                f"{page_no}:v2"
+            ),
+        )
+        selected = None
+        processed = {
+            post_id
+            for item in state["direction_state"].values()
+            for post_id in item["processed_post_ids"]
+        }
+        for summary in page.posts:
+            self._persist_source(
+                ctx, summary, call_id, direction_id, "search_posts", call_key
+            )
+            if (
+                selected is None
+                and summary.source_post_id not in processed
+                and self._image_summary(summary)
+            ):
+                selected = summary
+        if selected is None:
+            direction_state["search_pages"] += 1
+            direction_state["search_cursor"] = (
+                page.cursor if page.has_more else None
+            )
+            direction_state["source_exhausted"] = not page.has_more
+            return
+        if (
+            state["processed_post_count"]
+            >= ctx.config.scheduler.max_posts_per_run
+        ):
+            raise _StopCollection("post_cap")
+        self._process_new_post(
+            ctx, state, direction_id, selected, target
+        )
+
+    def _process_new_post(
+        self, ctx, state, direction_id, summary, target
+    ) -> None:
+        post_id = summary.source_post_id
+        if any(
+            post_id in item["processed_post_ids"]
+            for item in state["direction_state"].values()
+        ):
+            return
+        (detail, author), call_id, call_key = self._provider_direction_call(
+            ctx,
+            state,
+            direction_id,
+            "fetch_post",
+            {"post_id": post_id, "note_kind": "image"},
+            lambda key: self.rednote_client.fetch_post(post_id, key),
+            call_key=f"collect:{ctx.run['id']}:post:{post_id}:v2",
+        )
+        if "video" in detail.media_types:
+            direction_state = state["direction_state"][direction_id]
+            direction_state["processed_post_ids"].append(post_id)
+            state["processed_post_count"] += 1
+            return
+        post_snapshot = self._persist_source(
+            ctx, detail, call_id, direction_id, "fetch_post", call_key
+        )
+        author_snapshot = self._persist_source(
+            ctx, author, call_id, direction_id, "fetch_post", call_key
+        )
+        author_evidence = self.evidence_service.create_account_metadata(
+            author.source_account_id,
+            author_snapshot,
+            self._now(),
+        )
+        direction_state = state["direction_state"][direction_id]
+        direction_state["processed_post_ids"].append(post_id)
+        state["processed_post_count"] += 1
+        state["post_state"][post_id] = {
+            "direction_id": direction_id,
+            "comment_cursor": None,
+            "comment_pages": 0,
+            "usable_unique_personas": 0,
+            "last_page_gain": 0,
+            "has_more": True,
+        }
+        post_text = detail.body_text or detail.title
+        author_candidates = self._candidate_from_author(
+            author,
+            detail,
+            post_snapshot,
+            post_text,
+            author_snapshot,
+            author_evidence,
+        )
+        self._profile_candidates(
+            ctx,
+            state,
+            direction_id,
+            post_id,
+            author_candidates,
+            target,
+        )
+        if len(state["provisional_persona_ids"]) >= target:
+            return
+        for _ in range(
+            ctx.config.scheduler.max_initial_comment_pages_per_post
+        ):
+            if not state["post_state"][post_id]["has_more"]:
+                break
+            if (
+                state["post_state"][post_id]["usable_unique_personas"]
+                >= ctx.config.scheduler.post_probe_target
+            ):
+                break
+            self._collect_comment_page(
+                ctx, state, direction_id, post_id, post_snapshot, post_text, target
+            )
+            if state["post_state"][post_id]["last_page_gain"] == 0:
+                break
+            if len(state["provisional_persona_ids"]) >= target:
+                break
+
+    def _continue_post(
+        self, ctx, state, direction_id, post_id, target
+    ) -> None:
+        post_state = state["post_state"][post_id]
+        post_snapshot = post_state.get("post_snapshot_id")
+        post_text = post_state.get("post_text")
+        if post_snapshot is None or post_text is None:
+            detail_snapshot = getattr(
+                self.evidence_service, "snapshot_for_post", None
+            )
+            if not callable(detail_snapshot):
+                raise ValueError(
+                    "resuming comment pagination requires post context lookup"
+                )
+            post_snapshot, post_text = detail_snapshot(
+                ctx.run["id"], post_id
+            )
+        self._collect_comment_page(
+            ctx, state, direction_id, post_id, post_snapshot, post_text, target
+        )
+
+    def _collect_comment_page(
         self,
         ctx,
         state,
-        *,
-        force=False,
-        stop_reason=None,
-    ):
-        now = self._now()
-        previous = state.get("_public_progress_saved_at")
-        if (
-            not force
-            and previous is not None
-            and _seconds_between(previous, now) < 1
-        ):
-            return None
-        state["_public_progress_saved_at"] = now
-        return self._save_checkpoint(ctx, state, stop_reason)
+        direction_id,
+        post_id,
+        post_snapshot,
+        post_text,
+        target,
+    ) -> None:
+        post_state = state["post_state"][post_id]
+        cursor = post_state["comment_cursor"]
+        page_no = post_state["comment_pages"]
+        page, call_id, call_key = self._provider_direction_call(
+            ctx,
+            state,
+            direction_id,
+            "fetch_comments",
+            {"post_id": post_id, "cursor": cursor},
+            lambda key: self.rednote_client.fetch_comments(
+                post_id, cursor, key
+            ),
+            call_key=(
+                f"collect:{ctx.run['id']}:comments:{post_id}:{page_no}:v2"
+            ),
+        )
+        before = state["direction_state"][direction_id][
+            "usable_unique_personas"
+        ]
+        candidates = self._candidates_from_comments(
+            ctx,
+            page.comments,
+            call_id,
+            direction_id,
+            call_key,
+            post_snapshot,
+            post_text,
+        )
+        self._profile_candidates(
+            ctx, state, direction_id, post_id, candidates, target
+        )
+        gained = (
+            state["direction_state"][direction_id][
+                "usable_unique_personas"
+            ]
+            - before
+        )
+        post_state["comment_pages"] += 1
+        state["comment_page_count"] += 1
+        post_state["comment_cursor"] = (
+            page.cursor if page.has_more else None
+        )
+        post_state["has_more"] = bool(page.has_more)
+        post_state["last_page_gain"] = gained
+        post_state["usable_unique_personas"] += gained
 
-    @staticmethod
-    def _cursor_value(value):
-        return value
+    def _candidate_from_author(
+        self,
+        author,
+        detail,
+        post_snapshot,
+        post_text,
+        account_snapshot,
+        account_evidence,
+    ):
+        if not post_text.strip():
+            return []
+        evidence_id = self.evidence_service.create_person_expression(
+            author.source_account_id,
+            post_snapshot,
+            post_text,
+            None,
+        )
+        return [
+            _Candidate(
+                author.source_account_id,
+                author.nickname or "REDnote user",
+                author.bio_text,
+                post_snapshot,
+                post_text,
+                [_Expression(detail, post_snapshot, None, None, evidence_id)],
+                author,
+                account_snapshot,
+                account_evidence,
+            )
+        ]
+
+    def _candidates_from_comments(
+        self,
+        ctx,
+        comments,
+        call_id,
+        direction_id,
+        call_key,
+        post_snapshot,
+        post_text,
+    ):
+        grouped: dict[str, _Candidate] = {}
+        for comment in comments:
+            comment_snapshot = self._persist_source(
+                ctx,
+                comment,
+                call_id,
+                direction_id,
+                "fetch_comments",
+                call_key,
+            )
+            self._append_expression(
+                grouped,
+                comment,
+                comment.author_nickname,
+                comment_snapshot,
+                post_snapshot,
+                post_snapshot,
+                post_text,
+                post_text,
+            )
+            for reply in comment.replies:
+                reply_snapshot = self._persist_source(
+                    ctx,
+                    reply,
+                    call_id,
+                    direction_id,
+                    "fetch_comments",
+                    call_key,
+                )
+                self._append_expression(
+                    grouped,
+                    reply,
+                    reply.author_nickname,
+                    reply_snapshot,
+                    comment_snapshot,
+                    post_snapshot,
+                    post_text,
+                    comment.text,
+                )
+        return list(grouped.values())
+
+    def _append_expression(
+        self,
+        grouped,
+        dto,
+        display_name,
+        snapshot_id,
+        context_snapshot_id,
+        post_snapshot,
+        post_text,
+        context_text,
+    ):
+        if not dto.text.strip():
+            evidence_id = ""
+        else:
+            evidence_id = self.evidence_service.create_person_expression(
+                dto.source_account_id,
+                snapshot_id,
+                dto.text,
+                context_snapshot_id,
+            )
+        candidate = grouped.setdefault(
+            dto.source_account_id,
+            _Candidate(
+                dto.source_account_id,
+                display_name or "REDnote user",
+                "",
+                post_snapshot,
+                post_text,
+                [],
+            ),
+        )
+        if evidence_id:
+            candidate.expressions.append(
+                _Expression(
+                    dto,
+                    snapshot_id,
+                    context_snapshot_id,
+                    context_text,
+                    evidence_id,
+                )
+            )
+
+    def _profile_candidates(
+        self, ctx, state, direction_id, post_id, candidates, target
+    ) -> None:
+        pending: list[tuple[_Candidate, CandidateEvidencePacket]] = []
+        observed = set(state["observed_account_ids"])
+        for candidate in candidates:
+            if candidate.source_account_id in observed:
+                continue
+            texts = tuple(
+                (
+                    expression.dto.body_text
+                    if isinstance(expression.dto, PostDTO)
+                    else expression.dto.text
+                )
+                for expression in candidate.expressions
+            )
+            decision = deterministic_filter(
+                FilterCandidate(
+                    source_account_id=candidate.source_account_id,
+                    nickname=candidate.display_name,
+                    bio_text=candidate.bio_text,
+                    expressions=texts,
+                    direction_query=direction_id,
+                )
+            )
+            if decision.status != "accepted":
+                self._record_candidate(
+                    ctx,
+                    candidate,
+                    "rejected",
+                    decision.reason_code,
+                    None,
+                    {
+                        "filter_stage": "quality",
+                        "allowed_evidence_refs": [
+                            item.evidence_id
+                            for item in candidate.expressions
+                            if item.evidence_id
+                        ],
+                    },
+                )
+                self._mark_observed(
+                    state, candidate.source_account_id, "invalid"
+                )
+                observed.add(candidate.source_account_id)
+                continue
+            packet = self._packet(candidate)
+            pending.append((candidate, packet))
+
+        if not pending or len(state["provisional_persona_ids"]) >= target:
+            return
+        if state["model_calls_made"] >= ctx.config.budget.soft_model_calls:
+            raise _StopCollection("model_budget")
+        self._guard_external(ctx, state, "deepseek", "candidate_profile_batch")
+        service = self._profile_service(ctx)
+        try:
+            results = service.profile(
+                [packet for _candidate, packet in pending],
+                self.query_plan.persona_dimension_schema,
+            )
+        finally:
+            self._sync_usage(ctx, state)
+        for candidate, packet in pending:
+            result = results[packet.candidate_id]
+            if isinstance(result, CandidateProfileFailure):
+                self._record_candidate(
+                    ctx,
+                    candidate,
+                    "ambiguous",
+                    result.error_code,
+                    None,
+                    {
+                        "filter_stage": "candidate_profile",
+                        "allowed_evidence_refs": sorted(
+                            packet.allowed_evidence_refs
+                        ),
+                    },
+                )
+                self._mark_observed(
+                    state, candidate.source_account_id, "technical_failure"
+                )
+                continue
+            self._persist_profile(
+                ctx,
+                state,
+                direction_id,
+                candidate,
+                packet,
+                result,
+                target,
+            )
+        self._save_checkpoint(ctx, state, None)
+
+    def _packet(self, candidate):
+        evidence = {
+            candidate.post_snapshot_id: candidate.post_text,
+        }
+        contexts = {}
+        for expression in candidate.expressions:
+            text = (
+                expression.dto.body_text
+                if isinstance(expression.dto, PostDTO)
+                else expression.dto.text
+            )
+            evidence[expression.evidence_id] = text
+            refs = ()
+            if expression.context_snapshot_id is not None:
+                context_ref = expression.context_snapshot_id
+                evidence.setdefault(
+                    context_ref,
+                    expression.context_text or candidate.post_text,
+                )
+                refs = (context_ref,)
+            contexts[expression.evidence_id] = refs
+        allowed = frozenset(evidence)
+        return CandidateEvidencePacket(
+            candidate_id=(
+                f"candidate:{candidate.source_account_id}:"
+                f"{_safe_fragment(candidate.post_snapshot_id)}"
+            ),
+            source_account_id=candidate.source_account_id,
+            display_name=candidate.display_name,
+            post_evidence_ref=candidate.post_snapshot_id,
+            evidence_text_by_ref=evidence,
+            expression_context_refs=contexts,
+            allowed_evidence_refs=allowed,
+        )
+
+    def _persist_profile(
+        self,
+        ctx,
+        state,
+        direction_id,
+        candidate,
+        packet,
+        profile,
+        target,
+    ):
+        if not isinstance(profile, CandidateProfile):
+            raise TypeError("candidate profiler returned an invalid result")
+        if profile.validity != "usable":
+            self._record_candidate(
+                ctx,
+                candidate,
+                "rejected",
+                profile.reason_code,
+                None,
+                {
+                    "filter_stage": "candidate_profile",
+                    "allowed_evidence_refs": sorted(
+                        packet.allowed_evidence_refs
+                    ),
+                },
+            )
+            self._mark_observed(
+                state, candidate.source_account_id, "invalid"
+            )
+            return
+        account_snapshot_id = candidate.account_snapshot_id
+        account_evidence_id = candidate.account_evidence_id
+        identity_account = (
+            candidate.account if account_evidence_id is not None else None
+        )
+        deferred_stop = None
+        profile_state = state["candidate_profile_state"].setdefault(
+            candidate.source_account_id, {}
+        )
+        if should_fetch_account(
+            has_explicit_hard_constraint=bool(
+                self.query_plan.target_constraints
+            ),
+            validity=profile.validity,
+            cohort_eligibility=profile.cohort_eligibility,
+            account_can_evidence_constraint=(
+                account_can_evidence_constraints(
+                    self.query_plan.target_constraints
+                )
+            ),
+            target_reached=(
+                len(state["provisional_persona_ids"]) >= target
+            ),
+        ):
+            try:
+                account, call_id, call_key = self._provider_direction_call(
+                    ctx,
+                    state,
+                    direction_id,
+                    "fetch_account",
+                    {"account_id": candidate.source_account_id},
+                    lambda key: self.rednote_client.fetch_account(
+                        candidate.source_account_id, key
+                    ),
+                    call_key=(
+                        f"collect:{ctx.run['id']}:account:"
+                        f"{candidate.source_account_id}:v2"
+                    ),
+                )
+                account_snapshot_id = self._persist_source(
+                    ctx,
+                    account,
+                    call_id,
+                    direction_id,
+                    "fetch_account",
+                    call_key,
+                )
+                account_evidence_id = (
+                    self.evidence_service.create_account_metadata(
+                        candidate.source_account_id,
+                        account_snapshot_id,
+                        self._now(),
+                    )
+                )
+                identity_account = account
+                profile = replace(
+                    profile,
+                    cohort_eligibility=evaluate_account_eligibility(
+                        self.query_plan.target_constraints, account
+                    ),
+                )
+                profile_state["account_lookup_status"] = "succeeded"
+            except ProviderError:
+                profile_state["account_lookup_status"] = "technical_failure"
+            except _StopCollection as stopped:
+                profile_state["account_lookup_status"] = "budget_blocked"
+                deferred_stop = stopped
+        evidence_ids = tuple(
+            [
+                *(
+                    expression.evidence_id
+                    for expression in candidate.expressions
+                ),
+                *(
+                    [account_evidence_id]
+                    if account_evidence_id is not None
+                    else []
+                ),
+            ]
+        )
+        persona_id, version_id = self.persona_service.upsert_real_from_evidence(
+            source_account_id=candidate.source_account_id,
+            display_name=candidate.display_name,
+            evidence_ids=evidence_ids,
+            quality={"evidence_depth": profile.evidence_depth},
+            now=self._now(),
+            account=identity_account,
+        )
+        audit = {
+            "filter_stage": "candidate_profile",
+            "allowed_evidence_refs": sorted(
+                {
+                    *packet.allowed_evidence_refs,
+                    *(
+                        [account_evidence_id]
+                        if account_evidence_id is not None
+                        else []
+                    ),
+                }
+            ),
+            "accepted_persona_version_id": version_id,
+            "account_metadata_evidence_ref": account_evidence_id,
+            "verified_constraints": verified_constraint_audit(
+                self.query_plan.target_constraints,
+                packet,
+                account_evidence_id=account_evidence_id,
+                account=identity_account,
+            ),
+        }
+        self._record_candidate(
+            ctx,
+            candidate,
+            "accepted",
+            profile.reason_code,
+            persona_id,
+            audit,
+            account_snapshot_id=account_snapshot_id,
+        )
+        sequence = profile_state.get("discovered_sequence")
+        values = [
+            {
+                "dimension_key": item.dimension_key,
+                "value": (
+                    list(item.value)
+                    if isinstance(item.value, tuple)
+                    else item.value
+                ),
+                "status": item.status,
+                "confidence": item.confidence,
+                "evidence_refs": list(item.evidence_refs),
+            }
+            for item in profile.dimension_values
+        ]
+        persisted = ctx.repo.upsert_study_persona_profile(
+            ctx.run["id"],
+            candidate.source_account_id,
+            persona_id,
+            version_id,
+            sequence,
+            profile.evidence_depth,
+            profile.cohort_eligibility,
+            values,
+            tuple(sorted(packet.allowed_evidence_refs)),
+            self._now(),
+        )
+        sequence = persisted.get("discovered_sequence", sequence)
+        profile_state.update(
+            {
+                "status": "usable",
+                "discovered_sequence": sequence,
+                "persona_id": persona_id,
+                "cohort_eligibility": profile.cohort_eligibility,
+            }
+        )
+        credit_usable_account(
+            state, candidate.source_account_id, direction_id
+        )
+        eligible = (
+            not self.query_plan.target_constraints
+            or profile.cohort_eligibility == "evidenced"
+        )
+        if (
+            eligible
+            and persona_id not in state["provisional_persona_ids"]
+            and len(state["provisional_persona_ids"]) < target
+        ):
+            state["provisional_persona_ids"].append(persona_id)
+        if deferred_stop is not None:
+            raise deferred_stop
+
+    def _mark_observed(self, state, account_id, status):
+        if account_id not in state["observed_account_ids"]:
+            state["observed_account_ids"].append(account_id)
+        state["candidate_profile_state"].setdefault(account_id, {})[
+            "status"
+        ] = status
+
+    def _record_candidate(
+        self,
+        ctx,
+        candidate,
+        status,
+        reason,
+        persona_id,
+        audit,
+        *,
+        account_snapshot_id=None,
+    ):
+        return ctx.repo.record_study_candidate(
+            ctx.run["id"],
+            candidate.source_account_id,
+            account_snapshot_id,
+            status,
+            reason,
+            audit,
+            None,
+            persona_id,
+            ctx.config,
+            self._now(),
+        )
+
+    def _profile_service(self, ctx):
+        if self.candidate_profile_service is None:
+            self.candidate_profile_service = CandidateProfileBatchService(
+                self.model_client,
+                study_run_id=ctx.run["id"],
+                max_candidates_per_batch=(
+                    ctx.config.candidate_profile.max_candidates_per_batch
+                ),
+                max_input_tokens=(
+                    ctx.config.candidate_profile.max_input_tokens
+                ),
+                max_output_tokens=(
+                    ctx.config.candidate_profile.max_output_tokens
+                ),
+                estimate_tokens=lambda packet: max(
+                    1,
+                    len(
+                        json.dumps(
+                            dict(packet.evidence_text_by_ref),
+                            ensure_ascii=False,
+                        )
+                    )
+                    // 2,
+                ),
+            )
+        return self.candidate_profile_service
 
     def _now(self):
         return _canonical_time(self.clock.now())
@@ -675,36 +1355,34 @@ class RealtimeCollector:
     def _guard_non_call(self, ctx, state):
         if ctx.repo.is_cancel_requested(ctx.run["id"]):
             raise _StopCollection("cancelled")
-        if _seconds_between(state["started_at"], self._now()) >= ctx.config.collection.time_limit_seconds:
+        if (
+            _seconds_between(state["started_at"], self._now())
+            >= ctx.config.collection.time_limit_seconds
+        ):
             raise _StopCollection("time_limit")
 
-    def _guard_external(
-        self, ctx, state, provider, operation, *, non_call_checked=False
-    ):
-        if not non_call_checked:
-            self._guard_non_call(ctx, state)
+    def _guard_external(self, ctx, state, provider, operation):
+        self._guard_non_call(ctx, state)
         try:
             ctx.repo.assert_provider_budget(
                 ctx.run["id"], provider, operation, ctx.config
             )
         except ProviderBudgetExceeded:
-            raise _StopCollection("hard_budget") from None
+            reason = (
+                "provider_budget" if provider == "tikhub" else "model_budget"
+            )
+            raise _StopCollection(reason) from None
 
     @staticmethod
     def _sync_usage(ctx, state):
-        usage_reader = getattr(ctx.repo, "get_usage_totals", None)
-        if not callable(usage_reader):
+        reader = getattr(ctx.repo, "get_usage_totals", None)
+        if not callable(reader):
             raise RuntimeError(
                 "realtime collection requires durable usage totals"
             )
-        usage = usage_reader(ctx.run["id"])
-        if not isinstance(usage, dict):
-            raise RuntimeError("durable usage totals are unavailable")
-        try:
-            provider_calls = usage["provider_calls_made"]
-            model_calls = usage["model_calls_made"]
-        except KeyError as exc:
-            raise RuntimeError("durable usage totals are incomplete") from exc
+        usage = reader(ctx.run["id"])
+        provider_calls = usage.get("provider_calls_made")
+        model_calls = usage.get("model_calls_made")
         if (
             type(provider_calls) is not int
             or provider_calls < 0
@@ -719,97 +1397,32 @@ class RealtimeCollector:
             state["model_calls_made"], model_calls
         )
 
-    def _feedback_query_plan(self, state):
-        if not isinstance(self.query_plan, QueryPlan):
-            return self.query_plan
-        expanded = tuple(
-            SearchDirection(
-                item["direction_id"],
-                item["query_zh"],
-                item["rationale_internal"],
+    def _provider_direction_call(
+        self,
+        ctx,
+        state,
+        direction_id,
+        operation,
+        request,
+        invoke,
+        *,
+        call_key,
+    ):
+        before = state["provider_calls_made"]
+        try:
+            return self._provider_call(
+                ctx,
+                state,
+                operation,
+                request,
+                invoke,
+                call_key=call_key,
             )
-            for item in state["expanded_directions"]
-        )
-        return replace(
-            self.query_plan,
-            search_directions=(*self.query_plan.search_directions, *expanded),
-        )
-
-    def _expand_after_low_yield(self, ctx, state, gained):
-        if self.feedback_planner is None:
-            return False
-        if state["expansion_rounds"] >= ctx.config.query_planner.max_expansion_rounds:
-            return False
-        if state["model_calls_made"] >= ctx.config.budget.soft_model_calls:
-            raise _StopCollection("soft_budget")
-        self._guard_external(ctx, state, "deepseek", "query_plan_expand")
-        expansion_round = state["expansion_rounds"] + 1
-        new_directions = self.feedback_planner.expand(
-            self._feedback_query_plan(state),
-            ctx.plan["output_locale"],
-            {
-                "rounds_completed": state["rounds"],
-                "valid_personas_added": gained,
-                "valid_personas_total": len(state["valid_persona_ids"]),
-                "consecutive_low_yield_rounds": state[
-                    "consecutive_low_yield_rounds"
-                ],
-            },
-            expansion_round,
-        )
-        self._sync_usage(ctx, state)
-        state["expansion_rounds"] = expansion_round
-        known_ids = {item["direction_id"] for item in state["directions"]}
-        known_queries = {
-            " ".join(item["query_zh"].casefold().split())
-            for item in state["directions"]
-        }
-        added = []
-        for item in new_directions:
-            direction_id = _value(item, "direction_id")
-            query_zh = _value(item, "query_zh")
-            rationale = _value(item, "rationale_internal")
-            if (
-                not isinstance(direction_id, str)
-                or not direction_id
-                or not isinstance(query_zh, str)
-                or not query_zh
-                or not isinstance(rationale, str)
-                or not rationale
-                or not any("\u3400" <= char <= "\u9fff" for char in query_zh)
-            ):
-                raise ValueError("feedback direction is outside the v1 contract")
-            normalized_query = " ".join(query_zh.casefold().split())
-            if direction_id in known_ids or normalized_query in known_queries:
-                continue
-            known_ids.add(direction_id)
-            known_queries.add(normalized_query)
-            added.append(
-                {
-                    "direction_id": direction_id,
-                    "query_zh": query_zh,
-                    "rationale_internal": rationale,
-                }
+        finally:
+            self._sync_usage(ctx, state)
+            state["direction_state"][direction_id]["provider_calls"] += (
+                state["provider_calls_made"] - before
             )
-        if (
-            len(state["directions"]) + len(added)
-            > ctx.config.query_planner.max_directions
-        ):
-            raise ValueError("feedback returned too many search directions")
-        for item in added:
-            state["directions"].append(
-                {
-                    "direction_id": item["direction_id"],
-                    "query_zh": item["query_zh"],
-                }
-            )
-            state["expanded_directions"].append(item)
-            state["direction_cursors"][item["direction_id"]] = None
-            state["direction_pages"][item["direction_id"]] = 0
-        if added:
-            state["consecutive_low_yield_rounds"] = 0
-        self._save_checkpoint(ctx, state, None)
-        return bool(added)
 
     def _provider_call(
         self, ctx, state, operation, request, invoke, *, call_key
@@ -825,21 +1438,13 @@ class RealtimeCollector:
             request,
             now=self._now(),
         )
-        if completed is not None:
-            if not completed.get("provider_call_id"):
-                raise ProviderError("invalid_response", False, "invalid_response")
-            result = invoke(call_key)
-            self._sync_usage(ctx, state)
-            return result, completed["provider_call_id"], call_key
-        if state["provider_calls_made"] >= ctx.config.budget.soft_provider_calls:
-            raise _StopCollection("soft_budget")
-        self._guard_external(
-            ctx,
-            state,
-            "tikhub",
-            operation,
-            non_call_checked=True,
-        )
+        if completed is None:
+            if (
+                state["provider_calls_made"]
+                >= ctx.config.budget.soft_provider_calls
+            ):
+                raise _StopCollection("provider_budget")
+            self._guard_external(ctx, state, "tikhub", operation)
         result = invoke(call_key)
         completed = ctx.repo.get_completed_provider_result(
             ctx.run["id"],
@@ -851,187 +1456,29 @@ class RealtimeCollector:
             now=self._now(),
         )
         if completed is None or not completed.get("provider_call_id"):
-            raise ProviderError("invalid_response", False, "invalid_response")
+            raise ProviderError(
+                "invalid_response", False, "invalid_response"
+            )
         self._sync_usage(ctx, state)
         return result, completed["provider_call_id"], call_key
 
     def _persist_source(
-        self, ctx, state, dto, provider_call_id, direction_id, operation, call_key
+        self,
+        ctx,
+        dto,
+        provider_call_id,
+        direction_id,
+        operation,
+        call_key,
     ):
-        snapshot_id = self.evidence_service.store_snapshot(dto, provider_call_id)
-        observation_id = self.evidence_service.record_observation(
+        snapshot_id = self.evidence_service.store_snapshot(
+            dto, provider_call_id
+        )
+        self.evidence_service.record_observation(
             ctx.run["id"],
             snapshot_id,
             f"{direction_id}|{operation}|{_safe_fragment(call_key)}",
             dto.fetched_at,
             provider_call_id,
         )
-        if observation_id not in state["observations"]:
-            state["observations"].append(observation_id)
         return snapshot_id
-
-    def _collect_post_candidates(self, ctx, state, direction, summary_post):
-        run_id = ctx.run["id"]
-        post_call_key = f"collect:{run_id}:post:{summary_post.source_post_id}:v1"
-        (detail_post, author), post_call_id, _ = self._provider_call(
-            ctx,
-            state,
-            "fetch_post",
-            {"post_id": summary_post.source_post_id},
-            lambda call_key: self.rednote_client.fetch_post(
-                summary_post.source_post_id, call_key
-            ),
-            call_key=post_call_key,
-        )
-        post_snapshot = self._persist_source(
-            ctx,
-            state,
-            detail_post,
-            post_call_id,
-            direction["direction_id"],
-            "fetch_post",
-            post_call_key,
-        )
-        author_snapshot = self._persist_source(
-            ctx,
-            state,
-            author,
-            post_call_id,
-            direction["direction_id"],
-            "fetch_post",
-            post_call_key,
-        )
-        bundles = {
-            author.source_account_id: _CandidateBundle(
-                author,
-                author_snapshot,
-                [_Expression(detail_post, post_snapshot, None)],
-            )
-        }
-        comment_cursor = None
-        for comment_page_no in range(ctx.config.rednote.max_pages_per_direction):
-            comment_call_key = (
-                f"collect:{run_id}:comments:{detail_post.source_post_id}:"
-                f"{comment_page_no}:v1"
-            )
-            comment_page, comment_call_id, _ = self._provider_call(
-                ctx,
-                state,
-                "fetch_comments",
-                {"post_id": detail_post.source_post_id, "cursor": comment_cursor},
-                lambda call_key, cursor=comment_cursor: self.rednote_client.fetch_comments(
-                    detail_post.source_post_id, cursor, call_key
-                ),
-                call_key=comment_call_key,
-            )
-            pending = []
-            for comment in comment_page.comments:
-                comment_snapshot = self._persist_source(
-                    ctx,
-                    state,
-                    comment,
-                    comment_call_id,
-                    direction["direction_id"],
-                    "fetch_comments",
-                    comment_call_key,
-                )
-                pending.append(
-                    (comment.source_account_id, _Expression(comment, comment_snapshot, post_snapshot))
-                )
-                for reply in comment.replies:
-                    reply_snapshot = self._persist_source(
-                        ctx,
-                        state,
-                        reply,
-                        comment_call_id,
-                        direction["direction_id"],
-                        "fetch_comments",
-                        comment_call_key,
-                    )
-                    pending.append(
-                        (reply.source_account_id, _Expression(reply, reply_snapshot, comment_snapshot))
-                    )
-            for account_id in dict.fromkeys(item[0] for item in pending):
-                expressions = [item[1] for item in pending if item[0] == account_id]
-                if account_id in bundles:
-                    bundles[account_id].expressions.extend(expressions)
-                    continue
-                account_call_key = f"collect:{run_id}:account:{account_id}:v1"
-                account_dto, account_call_id, _ = self._provider_call(
-                    ctx,
-                    state,
-                    "fetch_account",
-                    {"account_id": account_id},
-                    lambda call_key, target=account_id: self.rednote_client.fetch_account(
-                        target, call_key
-                    ),
-                    call_key=account_call_key,
-                )
-                account_snapshot = self._persist_source(
-                    ctx,
-                    state,
-                    account_dto,
-                    account_call_id,
-                    direction["direction_id"],
-                    "fetch_account",
-                    account_call_key,
-                )
-                bundles[account_id] = _CandidateBundle(
-                    account_dto, account_snapshot, expressions
-                )
-            if not comment_page.has_more:
-                break
-            comment_cursor = comment_page.cursor
-        return list(bundles.values())
-
-    def _relevance_plan(self, ctx):
-        return {
-            "research_question": _value(
-                self.query_plan, "research_question", ctx.plan["research_question"]
-            ),
-            "output_locale": ctx.plan["output_locale"],
-            "target_constraints": _value(
-                self.query_plan, "target_constraints", ()
-            ),
-        }
-
-    def _literal_candidate(self, candidate, ctx):
-        decision = relevance_filter(
-            candidate,
-            self._relevance_plan(ctx),
-            None,
-        )
-        return decision.status == "accepted"
-
-    def _record_candidate(self, ctx, bundle, decision, persona_id):
-        recorder = getattr(ctx.repo, "record_study_candidate", None)
-        if not callable(recorder):
-            raise RuntimeError("candidate audit repository API is required")
-        return recorder(
-            ctx.run["id"],
-            bundle.account.source_account_id,
-            bundle.account_snapshot_id,
-            decision.status,
-            decision.reason_code,
-            {
-                "account_category": decision.account_category,
-                "filter_stage": (
-                    "quality"
-                    if decision.reason_code
-                    in {
-                        "duplicate_persona",
-                        "empty_expression",
-                        "placeholder_expression",
-                        "symbol_only_expression",
-                        "official_organization",
-                        "bulk_marketing",
-                        "quality_passed",
-                    }
-                    else "relevance"
-                ),
-            },
-            None,
-            persona_id,
-            ctx.config,
-            self._now(),
-        )

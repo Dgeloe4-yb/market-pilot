@@ -42,6 +42,7 @@ PUBLIC_STAGE = {
 PUBLIC_KEYS = {
     "id",
     "draft_id",
+    "research_question",
     "status",
     "public_stage",
     "report_id",
@@ -74,7 +75,7 @@ FORBIDDEN_KEYS = {
 PLAN = {
     "question": "How do buyers evaluate this service?",
     "sources": ["rednote"],
-    "config_version": "realtime-pipeline-v1-candidate-3",
+    "config_version": "realtime-pipeline-v2-candidate-1",
 }
 
 
@@ -560,6 +561,7 @@ class StudyApiTests(unittest.TestCase):
         detail = client.get(f"/api/studies/{first.json()['id']}")
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(set(detail.json()), PUBLIC_KEYS)
+        self.assertEqual(detail.json()["research_question"], PLAN["question"])
         self.assertTrue(FORBIDDEN_KEYS.isdisjoint(detail.json()))
         self.assertEqual(
             other.get(f"/api/studies/{first.json()['id']}").status_code, 404

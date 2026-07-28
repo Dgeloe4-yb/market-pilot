@@ -5,7 +5,9 @@ from pathlib import Path
 from research.config import ConfigNotCalibrated, PipelineConfig, PipelineConfigError
 
 
-CANDIDATE_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v1.json"
+V1_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v1.json"
+V2_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v2.json"
+CANDIDATE_PATH = V1_PATH
 
 
 def check(name, got, want):
@@ -37,14 +39,134 @@ def loads_modified(mutator):
         path.unlink()
 
 
+def loads_runtime_modified(mutator):
+    payload = json.loads(CANDIDATE_PATH.read_text(encoding="utf-8"))
+    mutator(payload)
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8", delete=False) as handle:
+        json.dump(payload, handle)
+        path = Path(handle.name)
+    try:
+        return PipelineConfig.load_runtime({"MP_RESEARCH_CONFIG_PATH": str(path)})
+    finally:
+        path.unlink()
+
+
+def make_calibrated(data):
+    data.update(
+        calibration_status="calibrated",
+        config_version="realtime-pipeline-v1-calibrated-test",
+        calibrated_from_run_id="run-real-001",
+        metrics_sha256="a" * 64,
+        labels_sha256="b" * 64,
+        generated_at="2026-07-24T01:02:03.456789Z",
+    )
+
+
 cfg = PipelineConfig.load(str(CANDIDATE_PATH))
+try:
+    v2_cfg = PipelineConfig.load(str(V2_PATH))
+except PipelineConfigError:
+    v2_cfg = None
 checks = [
     check("version is candidate 3", cfg.config_version, "realtime-pipeline-v1-candidate-3"),
+    check("v1 remains readable", cfg.schema_version, 1),
+    check("v2 config loads", v2_cfg is not None, True),
+    check(
+        "v2 direction limit",
+        getattr(getattr(v2_cfg, "query_planner", None), "max_directions", None),
+        5,
+    ),
+    check(
+        "v2 dimension limit",
+        getattr(
+            getattr(v2_cfg, "query_planner", None),
+            "max_persona_dimensions",
+            None,
+        ),
+        8,
+    ),
+    check(
+        "v2 profile batch limit",
+        getattr(
+            getattr(v2_cfg, "candidate_profile", None),
+            "max_candidates_per_batch",
+            None,
+        ),
+        8,
+    ),
+    check(
+        "v2 breadth posts",
+        getattr(
+            getattr(v2_cfg, "scheduler", None),
+            "initial_posts_per_direction",
+            None,
+        ),
+        2,
+    ),
+    check(
+        "v2 post target",
+        getattr(getattr(v2_cfg, "scheduler", None), "post_probe_target", None),
+        10,
+    ),
+    check(
+        "v2 initial comment pages",
+        getattr(
+            getattr(v2_cfg, "scheduler", None),
+            "max_initial_comment_pages_per_post",
+            None,
+        ),
+        3,
+    ),
+    check(
+        "v2 total comment pages",
+        getattr(
+            getattr(v2_cfg, "scheduler", None),
+            "max_comment_pages_per_post",
+            None,
+        ),
+        5,
+    ),
+    check(
+        "v2 run post cap",
+        getattr(getattr(v2_cfg, "scheduler", None), "max_posts_per_run", None),
+        30,
+    ),
     check("target is 200", cfg.panel.target_size, 200),
     check("query planner max tokens is versioned", cfg.query_planner.max_tokens, 1800),
     check("collection time limit is versioned", cfg.collection.time_limit_seconds, 1800),
     check("low-yield floor is versioned", cfg.collection.minimum_new_personas_per_round, 1),
     check("relevance max tokens is versioned", cfg.collection.relevance_max_tokens, 160),
+    check("committed valid Persona limit is 200", cfg.collection.valid_persona_limit, 200),
+    check("effective committed Persona limit is 200", cfg.valid_persona_limit, 200),
+    check(
+        "local valid Persona limit 10 is accepted",
+        loads_modified(
+            lambda data: data["collection"].update(valid_persona_limit=10)
+        ).valid_persona_limit,
+        10,
+    ),
+    check(
+        "valid Persona limit above panel maximum is rejected",
+        raises(
+            PipelineConfigError,
+            lambda: loads_modified(
+                lambda data: data["collection"].update(valid_persona_limit=201)
+            ),
+        ),
+        True,
+    ),
+    check(
+        "runtime config uses explicit path",
+        loads_runtime_modified(
+            lambda data: data.update(config_version="local-ten-test")
+        ).config_version,
+        "local-ten-test",
+    ),
+    check(
+        "ordinary runtime uses v2 default",
+        PipelineConfig.load_runtime({}).config_version,
+        getattr(v2_cfg, "config_version", "missing-v2"),
+    ),
     check("response max tokens is versioned", cfg.model.response_max_tokens, 700),
     check("response temperature is versioned", cfg.model.response_temperature, 0.2),
     check("report max tokens is versioned", cfg.model.report_max_tokens, 4000),
@@ -60,9 +182,24 @@ checks = [
     check("duplicate status is rejected", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.update(allowed_statuses=data["allowed_statuses"] + ["queued"]))), True),
     check("paused status is rejected", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.update(allowed_statuses=data["allowed_statuses"] + ["paused"]))), True),
     check("boolean schema version is rejected", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.update(schema_version=True))), True),
+    check("missing schema version is a config error", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.pop("schema_version"))), True),
+    check("missing calibration status is a config error", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.pop("calibration_status"))), True),
+    check("unknown calibration status is a config error", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.update(calibration_status="reviewed"))), True),
     check("NaN quality score is rejected", raises(PipelineConfigError, lambda: loads_modified(lambda data: data["quality"].update(minimum_score=float("nan")))), True),
     check("infinite quality score is rejected", raises(PipelineConfigError, lambda: loads_modified(lambda data: data["quality"].update(minimum_score=float("inf")))), True),
     check("zero response temperature is rejected", raises(PipelineConfigError, lambda: loads_modified(lambda data: data["model"].update(response_temperature=0))), True),
+    check("valid calibrated audit loads", loads_modified(make_calibrated).calibrated_from_run_id, "run-real-001"),
+    check("calibrated metrics digest loads", loads_modified(make_calibrated).metrics_sha256, "a" * 64),
+    check("calibrated labels digest loads", loads_modified(make_calibrated).labels_sha256, "b" * 64),
+    check("calibrated UTC timestamp loads", loads_modified(make_calibrated).generated_at, "2026-07-24T01:02:03.456789Z"),
+    check("calibrated requires every audit field", raises(PipelineConfigError, lambda: loads_modified(lambda data: (make_calibrated(data), data.pop("labels_sha256")))), True),
+    check("calibrated rejects bad metrics digest", raises(PipelineConfigError, lambda: loads_modified(lambda data: (make_calibrated(data), data.update(metrics_sha256="A" * 64)))), True),
+    check("calibrated rejects blank run id", raises(PipelineConfigError, lambda: loads_modified(lambda data: (make_calibrated(data), data.update(calibrated_from_run_id=" ")))), True),
+    check("calibrated rejects non-UTC timestamp", raises(PipelineConfigError, lambda: loads_modified(lambda data: (make_calibrated(data), data.update(generated_at="2026-07-24T09:02:03+08:00")))), True),
+    check("candidate rejects calibration audit", raises(PipelineConfigError, lambda: loads_modified(lambda data: data.update(calibrated_from_run_id="run-real-001", metrics_sha256="a" * 64, labels_sha256="b" * 64, generated_at="2026-07-24T01:02:03Z"))), True),
+    check("calibrated richness zero is accepted", loads_modified(lambda data: (make_calibrated(data), data["quality"].update(richness_weight=0))).quality.richness_weight, 0),
+    check("candidate richness zero is accepted", loads_modified(lambda data: data["quality"].update(richness_weight=0)).quality.richness_weight, 0),
+    check("only richness may be zero", raises(PipelineConfigError, lambda: loads_modified(lambda data: data["quality"].update(expression_weight=0))), True),
 ]
 
 raise SystemExit(0 if all(checks) else 1)

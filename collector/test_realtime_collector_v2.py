@@ -1,0 +1,747 @@
+# -*- coding: utf-8 -*-
+"""Focused contracts for the v2 streaming collector."""
+
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+
+from research.candidate_profiles import CandidateProfile, DimensionValue
+from research.collector_service import RealtimeCollector
+from research.dto import (
+    AccountDTO,
+    CommentDTO,
+    CommentPageDTO,
+    PostDTO,
+    ReplyDTO,
+    SearchPageDTO,
+)
+from research.filters import should_fetch_account
+from research.pipeline import StepContext
+from research.query_planner import (
+    PersonaDimension,
+    QueryPlan,
+    RequestedSource,
+    SearchDirection,
+    TargetConstraint,
+)
+
+
+NOW = "2026-07-28T08:00:00Z"
+
+
+def config(*, target=10, soft_provider_calls=100):
+    return SimpleNamespace(
+        valid_persona_limit=target,
+        panel=SimpleNamespace(target_size=200),
+        scheduler=SimpleNamespace(
+            initial_posts_per_direction=2,
+            post_probe_target=10,
+            max_initial_comment_pages_per_post=3,
+            max_comment_pages_per_post=5,
+            max_posts_per_run=30,
+        ),
+        candidate_profile=SimpleNamespace(
+            max_candidates_per_batch=8,
+            max_input_tokens=12000,
+            max_output_tokens=2400,
+        ),
+        budget=SimpleNamespace(
+            soft_provider_calls=soft_provider_calls,
+            soft_model_calls=100,
+        ),
+        collection=SimpleNamespace(time_limit_seconds=1800),
+        retention=SimpleNamespace(candidate_days=7),
+    )
+
+
+def plan(*, constraint=None):
+    return QueryPlan(
+        research_question="养猫人怎样选择肠胃敏感猫零食？",
+        requested_sources=(RequestedSource("rednote", True),),
+        target_constraints=((constraint,) if constraint is not None else ()),
+        persona_dimension_schema=(
+            PersonaDimension(
+                "buying_signal",
+                "购买信号",
+                "本人公开表达的购买兴趣",
+                "short_text",
+                "只使用本人表达及同帖上下文",
+                True,
+            ),
+        ),
+        search_directions=(
+            SearchDirection(
+                "direction-1",
+                "猫咪肠胃零食",
+                "寻找真实购买和喂养信号",
+                "作者帖子与评论者表达",
+                1,
+            ),
+        ),
+    )
+
+
+def post(post_id, author_id, text, *, media="image"):
+    return PostDTO(
+        "rednote",
+        post_id,
+        author_id,
+        "猫咪零食记录",
+        text,
+        (),
+        "2026-07-27T08:00:00Z",
+        NOW,
+        (media,),
+        1,
+        {"count": 1, "items": [{"type": media}]},
+        None,
+    )
+
+
+def account(account_id):
+    return AccountDTO(
+        "rednote",
+        account_id,
+        f"用户{account_id}",
+        "",
+        None,
+        None,
+        None,
+        None,
+        NOW,
+    )
+
+
+def comment(comment_id, post_id, account_id, text):
+    return CommentDTO(
+        "rednote",
+        comment_id,
+        post_id,
+        account_id,
+        f"用户{account_id}",
+        text,
+        "2026-07-27T09:00:00Z",
+        NOW,
+        (),
+    )
+
+
+class FakeRepository:
+    def __init__(self):
+        self.usage = {
+            "provider_calls_made": 0,
+            "model_calls_made": 0,
+        }
+        self.completed = set()
+        self.checkpoints = []
+        self.candidates = {}
+        self.profiles = {}
+
+    def is_cancel_requested(self, _run_id):
+        return False
+
+    def assert_provider_budget(self, *_args):
+        return None
+
+    def get_usage_totals(self, _run_id):
+        return dict(self.usage)
+
+    def get_completed_provider_result(
+        self,
+        _run_id,
+        call_key,
+        _stage,
+        _provider,
+        _operation,
+        _request,
+        *,
+        now,
+    ):
+        del now
+        if call_key not in self.completed:
+            return None
+        return {"provider_call_id": f"call:{call_key}"}
+
+    def complete(self, call_key):
+        if call_key not in self.completed:
+            self.completed.add(call_key)
+            self.usage["provider_calls_made"] += 1
+
+    def fail(self):
+        self.usage["provider_calls_made"] += 1
+
+    def save_step_checkpoint(
+        self, run_id, step_name, checkpoint, now
+    ):
+        self.checkpoints.append((run_id, step_name, checkpoint, now))
+
+    def record_study_candidate(
+        self,
+        run_id,
+        source_account_id,
+        account_snapshot_id,
+        filter_status,
+        reason_code,
+        audit,
+        ephemeral_body,
+        accepted_persona_id,
+        config,
+        now,
+    ):
+        del account_snapshot_id, ephemeral_body, config, now
+        row = {
+            "study_run_id": run_id,
+            "source_account_id": source_account_id,
+            "filter_status": filter_status,
+            "reason_code": reason_code,
+            "audit": audit,
+            "accepted_persona_id": accepted_persona_id,
+        }
+        self.candidates[source_account_id] = row
+        return row
+
+    def upsert_study_persona_profile(
+        self,
+        run_id,
+        source_account_id,
+        persona_id,
+        persona_version_id,
+        discovered_sequence,
+        evidence_depth,
+        cohort_eligibility,
+        dimension_values,
+        allowed_evidence_refs,
+        now,
+    ):
+        del now
+        existing = self.profiles.get(source_account_id)
+        if discovered_sequence is None:
+            discovered_sequence = (
+                existing["discovered_sequence"]
+                if existing is not None
+                else len(self.profiles) + 1
+            )
+        row = {
+            "study_run_id": run_id,
+            "source_account_id": source_account_id,
+            "persona_id": persona_id,
+            "persona_version_id": persona_version_id,
+            "discovered_sequence": discovered_sequence,
+            "evidence_depth": evidence_depth,
+            "cohort_eligibility": cohort_eligibility,
+            "dimension_values": dimension_values,
+            "allowed_evidence_refs": allowed_evidence_refs,
+        }
+        self.profiles[source_account_id] = row
+        return row
+
+
+class FakeREDnote:
+    def __init__(
+        self, repo, summaries, details, comment_pages, accounts=None
+    ):
+        self.repo = repo
+        self.summaries = tuple(summaries)
+        self.details = details
+        self.comment_pages = comment_pages
+        self.accounts = accounts or {}
+        self.calls = []
+
+    def search_posts(self, keyword, cursor, call_key):
+        self.calls.append(("search_posts", keyword, cursor))
+        self.repo.complete(call_key)
+        return SearchPageDTO(
+            "rednote", self.summaries, None, False, NOW
+        )
+
+    def fetch_post(self, post_id, call_key):
+        self.calls.append(("fetch_post", post_id))
+        self.repo.complete(call_key)
+        detail = self.details[post_id]
+        return detail, account(detail.author_account_id)
+
+    def fetch_comments(self, post_id, cursor, call_key):
+        self.calls.append(("fetch_comments", post_id, cursor))
+        self.repo.complete(call_key)
+        return self.comment_pages.get(
+            (post_id, cursor),
+            CommentPageDTO("rednote", post_id, (), None, False, NOW),
+        )
+
+    def fetch_account(self, account_id, call_key):
+        self.calls.append(("fetch_account", account_id))
+        result = self.accounts[account_id]
+        if isinstance(result, Exception):
+            self.repo.fail()
+            raise result
+        self.repo.complete(call_key)
+        return result
+
+
+class FakeEvidence:
+    def __init__(self):
+        self.snapshots = {}
+        self.post_context = {}
+        self.evidence = {}
+
+    def store_snapshot(self, dto, _provider_call_id):
+        if isinstance(dto, AccountDTO):
+            identity = dto.source_account_id
+            source_type = "account"
+        elif isinstance(dto, PostDTO):
+            identity = dto.source_post_id
+            source_type = "post"
+            self.post_context[identity] = (
+                f"src:post:{identity}",
+                dto.body_text or dto.title,
+            )
+        elif isinstance(dto, CommentDTO):
+            identity = dto.source_comment_id
+            source_type = "comment"
+        else:
+            identity = getattr(dto, "source_reply_id")
+            source_type = "reply"
+        snapshot_id = f"src:{source_type}:{identity}"
+        self.snapshots[snapshot_id] = dto
+        return snapshot_id
+
+    def record_observation(self, *_args):
+        return f"obs:{len(self.snapshots)}"
+
+    def create_person_expression(
+        self, account_id, source_ref, text, context_ref
+    ):
+        evidence_id = f"ev:{source_ref}"
+        self.evidence[evidence_id] = (
+            account_id,
+            source_ref,
+            text,
+            context_ref,
+        )
+        return evidence_id
+
+    def create_account_metadata(self, account_id, source_ref, _now):
+        evidence_id = f"ev:account:{source_ref}"
+        self.evidence[evidence_id] = (account_id, source_ref)
+        return evidence_id
+
+    def snapshot_for_post(self, _run_id, post_id):
+        return self.post_context[post_id]
+
+
+class FakePersonaService:
+    def __init__(self):
+        self.calls = []
+
+    def upsert_real_from_evidence(self, **kwargs):
+        self.calls.append(kwargs)
+        account_id = kwargs["source_account_id"]
+        return f"persona:{account_id}", f"version:{account_id}"
+
+
+class FakeProfiler:
+    def __init__(self, repo, *, cohort_eligibility="evidenced"):
+        self.repo = repo
+        self.cohort_eligibility = cohort_eligibility
+        self.calls = []
+        self.packets = []
+
+    def profile(self, packets, dimensions):
+        self.packets.extend(packets)
+        self.calls.append(tuple(packet.source_account_id for packet in packets))
+        self.repo.usage["model_calls_made"] += 1
+        return {
+            packet.candidate_id: CandidateProfile(
+                packet.candidate_id,
+                "usable",
+                "quality_passed",
+                "thin",
+                self.cohort_eligibility,
+                tuple(
+                    DimensionValue(
+                        dimension.key, None, "NA", "low", ()
+                    )
+                    for dimension in dimensions
+                ),
+            )
+            for packet in packets
+        }
+
+
+class Clock:
+    def now(self):
+        return NOW
+
+
+def build(
+    *,
+    summaries,
+    details,
+    comment_pages=None,
+    target=10,
+    soft_provider_calls=100,
+    query_plan=None,
+    cohort_eligibility="evidenced",
+    accounts=None,
+):
+    repo = FakeRepository()
+    rednote = FakeREDnote(
+        repo, summaries, details, comment_pages or {}, accounts
+    )
+    evidence = FakeEvidence()
+    personas = FakePersonaService()
+    profiler = FakeProfiler(
+        repo, cohort_eligibility=cohort_eligibility
+    )
+    query_plan = query_plan or plan()
+    collector = RealtimeCollector(
+        rednote_client=rednote,
+        model_client=SimpleNamespace(),
+        evidence_service=evidence,
+        persona_service=personas,
+        query_plan=query_plan,
+        clock=Clock(),
+        candidate_profile_service=profiler,
+    )
+    ctx = StepContext(
+        run={
+            "id": "run-1",
+            "status": "collecting",
+            "current_step": "collecting",
+            "execution_mode": "integration",
+            "created_at": NOW,
+            "step": {"checkpoint": None},
+        },
+        plan={
+            "research_question": plan().research_question,
+            "output_locale": "zh-CN",
+        },
+        config=config(
+            target=target, soft_provider_calls=soft_provider_calls
+        ),
+        repo=repo,
+        worker_id="worker-1",
+    )
+    return collector, ctx, repo, rednote, evidence, personas, profiler
+
+
+class RealtimeCollectorV2ContractTests(unittest.TestCase):
+    def test_account_enrichment_predicate_requires_all_five_conditions(self):
+        base = {
+            "has_explicit_hard_constraint": True,
+            "validity": "usable",
+            "cohort_eligibility": "unknown",
+            "account_can_evidence_constraint": True,
+            "target_reached": False,
+        }
+        self.assertTrue(should_fetch_account(**base))
+        for key, value in (
+            ("has_explicit_hard_constraint", False),
+            ("validity", "invalid"),
+            ("cohort_eligibility", "evidenced"),
+            ("account_can_evidence_constraint", False),
+            ("target_reached", True),
+        ):
+            with self.subTest(key=key):
+                self.assertFalse(
+                    should_fetch_account(**{**base, key: value})
+                )
+
+    def test_normal_path_streams_profiles_without_fetch_account(self):
+        detail = post("post-1", "author-1", "我家猫肠胃敏感")
+        comments = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-1", "post-1", "acct-1", "同问"),),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, repo, rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): comments},
+            target=2,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(len(checkpoint.provisional_persona_ids), 2)
+        self.assertEqual(len(repo.profiles), 2)
+        self.assertNotIn(
+            "fetch_account", [call[0] for call in rednote.calls]
+        )
+        self.assertEqual(profiler.calls, [("author-1",), ("acct-1",)])
+
+    def test_video_drift_and_duplicate_post_are_skipped_before_detail(self):
+        video = post("video-1", "author-v", "视频", media="video")
+        image = post("image-1", "author-i", "图文信号")
+        collector, ctx, _repo, rednote, *_rest = build(
+            summaries=(video, image, image),
+            details={"image-1": image},
+            target=1,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        detail_calls = [
+            call for call in rednote.calls if call[0] == "fetch_post"
+        ]
+        self.assertEqual(detail_calls, [("fetch_post", "image-1")])
+        self.assertEqual(checkpoint.processed_post_count, 1)
+
+    def test_detail_media_drift_is_checkpointed_and_does_not_loop(self):
+        drift_summary = post("drift-1", "author-v", "summary image")
+        drift_detail = post(
+            "drift-1", "author-v", "detail is video", media="video"
+        )
+        image = post("image-1", "author-i", "image signal")
+        collector, ctx, _repo, rednote, *_rest = build(
+            summaries=(drift_summary, image),
+            details={"drift-1": drift_detail, "image-1": image},
+            target=1,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_post"],
+            [("fetch_post", "drift-1"), ("fetch_post", "image-1")],
+        )
+        self.assertEqual(checkpoint.processed_post_count, 2)
+        self.assertNotIn("drift-1", checkpoint.post_state)
+
+    def test_reply_packet_contains_parent_comment_text_not_a_placeholder(self):
+        detail = post("post-1", "author-1", "post context")
+        reply = ReplyDTO(
+            "rednote",
+            "reply-1",
+            "comment-1",
+            "post-1",
+            "reply-author",
+            "Reply author",
+            "reply expression",
+            "2026-07-27T09:01:00Z",
+            NOW,
+        )
+        parent = CommentDTO(
+            "rednote",
+            "comment-1",
+            "post-1",
+            "comment-author",
+            "Comment author",
+            "parent comment context",
+            "2026-07-27T09:00:00Z",
+            NOW,
+            (reply,),
+        )
+        page = CommentPageDTO(
+            "rednote", "post-1", (parent,), None, False, NOW
+        )
+        collector, ctx, _repo, _rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=3,
+        )
+
+        collector.collect(ctx)
+
+        reply_packet = next(
+            packet
+            for packet in profiler.packets
+            if packet.source_account_id == "reply-author"
+        )
+        self.assertIn("parent comment context", reply_packet.evidence_text_by_ref.values())
+        self.assertNotIn(
+            "same-thread reply context",
+            reply_packet.evidence_text_by_ref.values(),
+        )
+
+    def test_paid_batch_overflow_persists_all_and_caps_panel(self):
+        detail = post("post-1", "author-1", "作者信号")
+        comments = CommentPageDTO(
+            "rednote",
+            "post-1",
+            tuple(
+                comment(
+                    f"comment-{index}",
+                    "post-1",
+                    f"acct-{index}",
+                    "在哪里买",
+                )
+                for index in range(1, 4)
+            ),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, repo, _rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): comments},
+            target=2,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(len(repo.candidates), 4)
+        self.assertEqual(len(repo.profiles), 4)
+        self.assertEqual(len(checkpoint.provisional_persona_ids), 2)
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+
+    def test_completed_search_replay_has_zero_roi_cost(self):
+        detail = post("post-1", "author-1", "作者信号")
+        collector, ctx, repo, _rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            soft_provider_calls=0,
+        )
+        search_key = "collect:run-1:search:direction-1:0:v2"
+        repo.completed.add(search_key)
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            checkpoint.direction_state["direction-1"]["provider_calls"], 0
+        )
+        self.assertEqual(checkpoint.stop_reason, "provider_budget")
+
+    def test_unknown_region_constraint_allows_one_account_lookup(self):
+        detail = post("post-1", "author-1", "我想买这款猫零食")
+        region_plan = plan(
+            constraint=TargetConstraint("region", "equals", "上海")
+        )
+        enriched = AccountDTO(
+            "rednote",
+            "author-1",
+            "用户author-1",
+            "",
+            "上海",
+            None,
+            None,
+            None,
+            NOW,
+        )
+        collector, ctx, repo, rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+            query_plan=region_plan,
+            cohort_eligibility="unknown",
+            accounts={"author-1": enriched},
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_account"],
+            [("fetch_account", "author-1")],
+        )
+        self.assertEqual(
+            repo.profiles["author-1"]["cohort_eligibility"],
+            "evidenced",
+        )
+        self.assertEqual(
+            repo.candidates["author-1"]["audit"]["verified_constraints"],
+            [
+                {
+                    "field": "region",
+                    "operator": "equals",
+                    "value": "上海",
+                    "evidence_refs": ["ev:account:src:account:author-1"],
+                }
+            ],
+        )
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+
+    def test_account_endpoint_is_not_called_for_unprovable_age(self):
+        detail = post("post-1", "author-1", "我想买这款猫零食")
+        age_plan = plan(
+            constraint=TargetConstraint("age", "range", "25-35")
+        )
+        collector, ctx, repo, rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+            query_plan=age_plan,
+            cohort_eligibility="unknown",
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertNotIn(
+            "fetch_account", [call[0] for call in rednote.calls]
+        )
+        self.assertEqual(
+            repo.profiles["author-1"]["cohort_eligibility"], "unknown"
+        )
+        self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
+
+    def test_terminal_account_failure_keeps_usable_profile_and_is_checkpointed(self):
+        detail = post("post-1", "author-1", "direct expression")
+        region_plan = plan(
+            constraint=TargetConstraint("region", "equals", "Shanghai")
+        )
+        from research.errors import ProviderError
+
+        collector, ctx, repo, rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+            query_plan=region_plan,
+            cohort_eligibility="unknown",
+            accounts={
+                "author-1": ProviderError(
+                    "provider_unavailable", True, "provider_unavailable"
+                )
+            },
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_account"],
+            [("fetch_account", "author-1")],
+        )
+        self.assertIn("author-1", repo.profiles)
+        self.assertEqual(
+            checkpoint.candidate_profile_state["author-1"][
+                "account_lookup_status"
+            ],
+            "technical_failure",
+        )
+
+    def test_account_budget_guard_makes_zero_call_and_keeps_profile(self):
+        detail = post("post-1", "author-1", "direct expression")
+        region_plan = plan(
+            constraint=TargetConstraint("region", "equals", "Shanghai")
+        )
+        collector, ctx, repo, rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+            soft_provider_calls=2,
+            query_plan=region_plan,
+            cohort_eligibility="unknown",
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertNotIn(
+            "fetch_account", [call[0] for call in rednote.calls]
+        )
+        self.assertIn("author-1", repo.profiles)
+        self.assertEqual(checkpoint.stop_reason, "provider_budget")
+        self.assertEqual(
+            checkpoint.candidate_profile_state["author-1"][
+                "account_lookup_status"
+            ],
+            "budget_blocked",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

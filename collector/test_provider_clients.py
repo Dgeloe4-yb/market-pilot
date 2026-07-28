@@ -22,9 +22,13 @@ import httpx
 from research.config import ConfigSection, PipelineConfig
 from research.dto import AccountDTO, CommentPageDTO, SearchPageDTO
 from research.errors import ProviderError
-from research.evidence import canonical_request_json, provider_request_hash
+from research.evidence import (
+    EvidenceService,
+    canonical_request_json,
+    provider_request_hash,
+)
 from research.model_client import ModelClient, ModelRequest, ModelResult
-from research.rednote_client import REDnoteClient
+from research.rednote_client import REDnoteClient, _ENDPOINTS
 from research.repository import (
     LeaseOwnershipError,
     ProviderBudgetExceeded,
@@ -190,6 +194,15 @@ class ProviderClientTests(unittest.TestCase):
         )
         return client, handler
 
+    def test_search_uses_image_notes_only(self):
+        client, handler = self.rednote([load_fixture("search_page.json")])
+
+        client.search_posts("猫咪 软便", None, "search:image-only")
+
+        request = handler.requests[0]
+        self.assertEqual(request.url.params["keyword"], "猫咪 软便")
+        self.assertEqual(request.url.params["note_type"], "普通笔记")
+
     def test_rednote_four_endpoints_use_stable_dtos_exact_safe_requests_and_attempt_ledgers(self):
         client, handler = self.rednote(
             [
@@ -211,6 +224,10 @@ class ProviderClientTests(unittest.TestCase):
         self.assertIsInstance(comments, CommentPageDTO)
         self.assertIsInstance(account, AccountDTO)
         self.assertEqual(len(handler.requests), 4)
+        self.assertEqual(
+            handler.requests[1].url.path,
+            "/api/v1/xiaohongshu/app_v2/get_image_note_detail",
+        )
         persisted = rows(
             self.db_path,
             "SELECT pc.operation,cache.request_json,pc.request_hash,pc.response_ref_type,"
@@ -221,7 +238,10 @@ class ProviderClientTests(unittest.TestCase):
         expected = {
             "fetch_account": {"account_id": "account-fixture-001"},
             "fetch_comments": {"post_id": "note-fixture-001", "cursor": None},
-            "fetch_post": {"post_id": "note-fixture-001"},
+            "fetch_post": {
+                "post_id": "note-fixture-001",
+                "note_kind": "image",
+            },
             "search_posts": {"query": "电动车体验", "cursor": None},
         }
         self.assertEqual(len(persisted), 4)
@@ -235,6 +255,83 @@ class ProviderClientTests(unittest.TestCase):
             self.assertEqual(row["request_units"], 1)
             self.assertNotIn("key", row["request_json"].casefold())
             self.assertNotIn("authorization", row["request_json"].casefold())
+
+    def test_account_hydration_preserves_the_observed_comment_account_identity(self):
+        payload = load_fixture("account.json")
+        payload["data"]["data"]["user_id"] = "canonical-account-from-profile"
+        observed_account_id = "comment-account-lookup-alias"
+        client, _handler = self.rednote([payload])
+
+        account = client.fetch_account(observed_account_id, "call:account-alias")
+
+        self.assertEqual(account.source_account_id, observed_account_id)
+        provider_call = rows(
+            self.db_path,
+            "SELECT id FROM provider_calls WHERE operation='fetch_account'",
+        )[0]
+        snapshot_id = EvidenceService(self.db_path).store_snapshot(
+            account, provider_call["id"]
+        )
+        snapshot = rows(
+            self.db_path,
+            "SELECT source_object_id FROM source_snapshots WHERE id=?",
+            (snapshot_id,),
+        )[0]
+        self.assertEqual(snapshot["source_object_id"], observed_account_id)
+
+    def test_video_summary_never_calls_video_detail(self):
+        client, handler = self.rednote([load_fixture("search_page.json")])
+        page = client.search_posts("视频体验", None, "call:video-search")
+        video_post = next(
+            post for post in page.posts if "video" in post.media_types
+        )
+
+        with self.assertRaises(ProviderError) as raised:
+            client.fetch_post(video_post.source_post_id, "call:video-detail")
+
+        self.assertEqual(raised.exception.code, "invalid_response")
+        self.assertEqual(len(handler.requests), 1)
+
+    def test_client_surface_has_no_sub_comment_operation(self):
+        self.assertNotIn("fetch_sub_comments", _ENDPOINTS)
+        self.assertNotIn("fetch_video_post", _ENDPOINTS)
+        self.assertFalse(hasattr(REDnoteClient, "fetch_sub_comments"))
+
+    def test_comment_request_uses_like_count_and_embedded_replies(self):
+        client, handler = self.rednote([load_fixture("comment_page.json")])
+
+        page = client.fetch_comments(
+            "note-fixture-001", None, "comments:like-count"
+        )
+
+        self.assertEqual(
+            handler.requests[0].url.params["sort_strategy"],
+            "like_count",
+        )
+        self.assertEqual(len(page.comments[0].replies), 1)
+
+    def test_rednote_search_cursor_advances_the_app_v2_page(self):
+        first_payload = load_fixture("search_page.json")
+        second_payload = load_fixture("search_page.json")
+        second_payload["data"]["has_more"] = False
+        client, handler = self.rednote([first_payload, second_payload])
+
+        first = client.search_posts("分页验证", None, "call:search-page-1")
+        second = client.search_posts(
+            "分页验证", first.cursor, "call:search-page-2"
+        )
+
+        self.assertTrue(first.has_more)
+        self.assertFalse(second.has_more)
+        self.assertEqual(handler.requests[0].url.params["page"], "1")
+        self.assertEqual(handler.requests[1].url.params["page"], "2")
+        self.assertEqual(
+            handler.requests[1].url.params["search_id"], "search-fixture-001"
+        )
+        self.assertEqual(
+            handler.requests[1].url.params["search_session_id"],
+            "session-fixture-001",
+        )
 
     def test_retryable_http_statuses_create_one_logical_call_and_one_ledger_per_attempt(self):
         for status, expected_code in ((408, "timeout"), (429, "rate_limited"), (500, "provider_unavailable")):
@@ -291,7 +388,10 @@ class ProviderClientTests(unittest.TestCase):
 
         non_retryable = (
             (httpx.Response(401), "authentication_failed"),
+            (httpx.Response(403), "authentication_failed"),
             (httpx.Response(402), "payment_or_quota_exhausted"),
+            (httpx.Response(400), "unknown"),
+            (httpx.Response(422), "unknown"),
             (httpx.Response(200, content=b"not-json"), "invalid_response"),
         )
         for index, (failure, code) in enumerate(non_retryable):
@@ -303,6 +403,13 @@ class ProviderClientTests(unittest.TestCase):
                 self.assertFalse(caught.exception.retryable)
                 self.assertEqual(len(handler.requests), 1)
                 self.assertNotIn("fixture-tikhub-key", str(caught.exception))
+
+        request = httpx.Request("GET", "https://provider.invalid/test")
+        response = httpx.Response(403, request=request)
+        mapped = ProviderError.from_exception(
+            httpx.HTTPStatusError("forbidden", request=request, response=response)
+        )
+        self.assertEqual(mapped.code, "authentication_failed")
 
     def test_legal_json_with_invalid_rednote_shape_is_a_billed_invalid_response(self):
         client, handler = self.rednote([{}])
@@ -1062,7 +1169,7 @@ class ProviderClientTests(unittest.TestCase):
         )[0]
         safe_request = json.loads(persisted["request_json"])
         self.assertEqual(set(safe_request), {
-            "json_schema", "max_tokens", "messages", "model", "temperature"
+            "json_schema", "max_tokens", "messages", "model", "temperature", "thinking"
         })
         self.assertNotIn("fixture-deepseek-key", persisted["request_json"])
         self.assertEqual((persisted["input_tokens"], persisted["output_tokens"]), (17, 5))
@@ -1074,6 +1181,47 @@ class ProviderClientTests(unittest.TestCase):
         )
         self.assertEqual(replay.generate_json(request), result)
         self.assertEqual(len(replay_handler.requests), 0)
+
+    def test_model_json_schema_is_sent_as_prompt_guidance_not_api_parameter(self):
+        response = {
+            "choices": [{"message": {"content": '{"decision":"keep"}'}}],
+            "usage": {"prompt_tokens": 17, "completion_tokens": 5},
+        }
+        client, handler = self.model([response])
+        schema = {
+            "type": "object",
+            "required": ["decision"],
+            "properties": {"decision": {"type": "string"}},
+            "additionalProperties": False,
+        }
+
+        client.generate_json(ModelRequest(
+            call_key="model:schema-guidance",
+            operation="candidate_relevance",
+            messages=(
+                {"role": "system", "content": "Return JSON."},
+                {"role": "user", "content": "Evaluate this fixture."},
+            ),
+            max_tokens=64,
+            temperature=0.0,
+            json_schema=schema,
+        ))
+
+        sent = json.loads(handler.requests[0].content)
+        self.assertNotIn("json_schema", sent)
+        self.assertEqual(sent["thinking"], {"type": "disabled"})
+        self.assertEqual(len(sent["messages"]), 2)
+        self.assertEqual(sent["messages"][0]["role"], "system")
+        self.assertTrue(sent["messages"][0]["content"].startswith("Return JSON."))
+        self.assertIn(
+            json.dumps(
+                schema,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            sent["messages"][0]["content"],
+        )
 
     def test_model_batch_uses_configured_concurrency_and_yields_all_results(self):
         lock = threading.Lock()
@@ -1433,8 +1581,9 @@ class ProviderClientTests(unittest.TestCase):
             "json_schema": {"type": "object", "required": ["decision"]},
             "max_tokens": 32,
             "messages": [{"role": "user", "content": "fixture"}],
-            "model": "deepseek-chat",
+            "model": "deepseek-v4-flash",
             "temperature": 0.0,
+            "thinking": {"type": "disabled"},
         }
         request_hash = provider_request_hash(safe_request)
         reservation = self.repo.reserve_provider_attempt(

@@ -26,9 +26,13 @@ function progressFixture({
 } = {}) {
   const metrics = {
     direction_count: 8,
+    probed_direction_count: 5,
+    active_direction_index: 5,
     content_count: 32,
+    comment_page_count: 21,
     evidence_count: 954,
     candidate_count: 421,
+    usable_candidate_count: accepted,
     accepted_count: accepted,
     ambiguous_count: 65,
     rejected_count: 355,
@@ -38,6 +42,8 @@ function progressFixture({
     response_failure_count: 0,
     finding_count: 2,
     finding_link_count: 4,
+    source_call_count: 41,
+    model_call_count: 7,
   }
   return {
     study_run_id: 'run-progress',
@@ -61,6 +67,11 @@ function progressFixture({
       target_met: accepted >= 10,
     },
     metrics,
+    coverage: {
+      image_posts_only: true,
+      comment_sort: 'like_count',
+      independent_reply_pagination: false,
+    },
     collection_stop_reason: verifyStatus === 'limited'
       ? 'collection_limit_reached'
       : null,
@@ -100,6 +111,18 @@ assert.throws(() => normalizeProgress(unknown), /status/)
 const negative = progressFixture()
 negative.metrics.candidate_count = -1
 assert.throws(() => normalizeProgress(negative), /metric/)
+
+const missingCoverage = progressFixture()
+delete missingCoverage.coverage.comment_sort
+assert.throws(() => normalizeProgress(missingCoverage), /coverage/)
+
+const missingMetric = progressFixture()
+delete missingMetric.metrics.usable_candidate_count
+assert.throws(() => normalizeProgress(missingMetric), /metric/)
+
+const privateAudit = progressFixture()
+privateAudit.scheduler_audit = { selected_direction: 'secret' }
+assert.throws(() => normalizeProgress(privateAudit), /unknown fields/)
 
 assert.throws(
   () => normalizeProgress(progressFixture({ revision: 1.5 })),

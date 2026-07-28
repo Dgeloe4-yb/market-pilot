@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from .errors import ProviderError
 from .model_client import ModelRequest
 
 
-_PLATFORMS = frozenset({"rednote", "douyin", "weibo", "zhihu", "other"})
 _CONSTRAINT_FIELDS = frozenset(
     {"region", "age", "identity", "experience", "occupation"}
 )
@@ -24,6 +22,7 @@ _QUERY_PLAN_SCHEMA = {
         "research_question",
         "requested_sources",
         "target_constraints",
+        "persona_dimension_schema",
         "search_directions",
     ],
     "properties": {
@@ -36,9 +35,12 @@ _QUERY_PLAN_SCHEMA = {
                 "properties": {
                     "platform": {
                         "type": "string",
-                        "enum": ["rednote", "douyin", "weibo", "zhihu", "other"],
+                        "enum": ["rednote"],
                     },
-                    "is_evidence_source": {"type": "boolean"},
+                    "is_evidence_source": {
+                        "type": "boolean",
+                        "enum": [True],
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -68,19 +70,56 @@ _QUERY_PLAN_SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        "persona_dimension_schema": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [
+                    "key",
+                    "label",
+                    "description",
+                    "value_type",
+                    "evidence_rule",
+                    "allow_na",
+                ],
+                "properties": {
+                    "key": {"type": "string"},
+                    "label": {"type": "string"},
+                    "description": {"type": "string"},
+                    "value_type": {
+                        "type": "string",
+                        "enum": [
+                            "single_label",
+                            "multi_label",
+                            "short_text",
+                        ],
+                    },
+                    "evidence_rule": {"type": "string"},
+                    "allow_na": {"type": "boolean", "enum": [True]},
+                },
+                "additionalProperties": False,
+            },
+        },
         "search_directions": {
             "type": "array",
             "items": {
                 "type": "object",
                 "required": [
                     "direction_id",
-                    "query_zh",
-                    "rationale_internal",
+                    "keyword",
+                    "intent_internal",
+                    "expected_signal_internal",
+                    "initial_priority",
                 ],
                 "properties": {
                     "direction_id": {"type": "string"},
-                    "query_zh": {"type": "string"},
-                    "rationale_internal": {"type": "string"},
+                    "keyword": {"type": "string"},
+                    "intent_internal": {"type": "string"},
+                    "expected_signal_internal": {"type": "string"},
+                    "initial_priority": {
+                        "type": "integer",
+                        "enum": [1, 2, 3, 4, 5],
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -104,10 +143,34 @@ class TargetConstraint:
 
 
 @dataclass(frozen=True)
+class PersonaDimension:
+    key: str
+    label: str
+    description: str
+    value_type: Literal["single_label", "multi_label", "short_text"]
+    evidence_rule: str
+    allow_na: bool
+
+
+@dataclass(frozen=True)
 class SearchDirection:
     direction_id: str
-    query_zh: str
-    rationale_internal: str
+    keyword: str
+    intent_internal: str
+    expected_signal_internal: str = ""
+    initial_priority: int = 1
+
+    @property
+    def query_zh(self) -> str:
+        """Temporary read-only alias for v1 collector callers during migration."""
+
+        return self.keyword
+
+    @property
+    def rationale_internal(self) -> str:
+        """Temporary read-only alias for v1 progress callers during migration."""
+
+        return self.intent_internal
 
 
 @dataclass(frozen=True)
@@ -115,7 +178,22 @@ class QueryPlan:
     research_question: str
     requested_sources: tuple[RequestedSource, ...]
     target_constraints: tuple[TargetConstraint, ...]
-    search_directions: tuple[SearchDirection, ...]
+    persona_dimension_schema: tuple[PersonaDimension, ...] = ()
+    search_directions: tuple[SearchDirection, ...] = ()
+
+    def __post_init__(self) -> None:
+        if (
+            not self.search_directions
+            and self.persona_dimension_schema
+            and all(
+                isinstance(item, SearchDirection)
+                for item in self.persona_dimension_schema
+            )
+        ):
+            object.__setattr__(
+                self, "search_directions", self.persona_dimension_schema
+            )
+            object.__setattr__(self, "persona_dimension_schema", ())
 
 
 def _invalid_response() -> ProviderError:
@@ -164,10 +242,17 @@ def _constraint_field_projection(
     if not normalized_value or normalized_value not in normalized_query:
         return None
     literal = _literal_pattern(normalized_value)
+    compound_human_context = bool(
+        re.search(
+            rf"{literal}[^\s，。！？,;；]{{0,4}}{_HUMAN_TARGET}",
+            normalized_query,
+        )
+    )
 
     if field == "region":
         patterns = (
             rf"{literal}\s*{_HUMAN_TARGET}",
+            rf"{literal}[^\s，。！？,;；]{{0,4}}{_HUMAN_TARGET}",
             rf"{_HUMAN_TARGET}\s*(?:in|from|at|of|位于|来自|居住在)\s*{literal}",
             rf"(?:来自|居住在|位于)\s*{literal}\s*(?:的)?\s*{_HUMAN_TARGET}",
         )
@@ -206,12 +291,28 @@ def _constraint_field_projection(
         )
         and re.search(rf"{literal}\s*{_SUBJECT_ACTION}", normalized_query)
     )
-    has_experience_context = full_literal_experience_subject or any(
-        re.search(pattern, normalized_query)
-        for pattern in experience_patterns
+    chinese_pet_care_cohort = bool(
+        re.fullmatch(r"(?:养|饲养)[^\s]{1,12}", normalized_value)
+        and (
+            re.search(rf"{literal}\s*人群", normalized_query)
+            or (
+                re.search(r"(?:人群|用户|人士|家庭)$", normalized_value)
+                and re.search(literal, normalized_query)
+            )
+        )
+    )
+    has_experience_context = (
+        full_literal_experience_subject
+        or chinese_pet_care_cohort
+        or any(
+            re.search(pattern, normalized_query)
+            for pattern in experience_patterns
+        )
     )
     if has_experience_context:
-        return "experience" if field == "experience" else None
+        if field == "experience" or (chinese_pet_care_cohort and field == "identity"):
+            return "experience"
+        return None
 
     occupation_patterns = (
         rf"(?:work|working|works)\s+as\s+(?:an?\s+)?{literal}",
@@ -221,7 +322,9 @@ def _constraint_field_projection(
         rf"(?:职业为|职业是|职业|从事)\s*{literal}",
         rf"{literal}\s*(?:从业者|工作者|员工)",
     )
-    has_occupation_context = any(
+    has_occupation_context = (
+        field == "occupation" and compound_human_context
+    ) or any(
         re.search(pattern, normalized_query)
         for pattern in occupation_patterns
     )
@@ -233,9 +336,12 @@ def _constraint_field_projection(
         rf"(?:identify|identifies|identified)\s+as\s+{literal}",
         rf"(?:身份为|身份是|认同为)\s*{literal}",
     )
-    has_identity_context = any(
-        re.search(pattern, normalized_query)
-        for pattern in identity_patterns
+    full_literal_identity_cohort = compound_human_context or bool(
+        re.search(rf"{_HUMAN_TARGET}$", normalized_value)
+        and re.search(rf"{literal}\s*(?:的|如何|怎么看|$)", normalized_query)
+    )
+    has_identity_context = full_literal_identity_cohort or any(
+        re.search(pattern, normalized_query) for pattern in identity_patterns
     )
     if not has_identity_context:
         return None
@@ -246,20 +352,69 @@ def _constraint_field_projection(
     return None
 
 
-def _with_frozen_query_anchor(query_zh: str, original_query: str) -> str:
-    """Preserve the complete frozen question without guessing token semantics."""
+def _clearly_non_persona_constraint(field: str, value: str, query: str) -> bool:
+    normalized_value = _normalized_literal(value)
+    normalized_query = _normalized_literal(query)
+    if not normalized_value or normalized_value not in normalized_query:
+        return False
+    if re.search(rf"{_HUMAN_TARGET}$", normalized_value):
+        return False
+    literal = _literal_pattern(normalized_value)
+    non_persona_nouns = (
+        r"(?:品牌|公司|企业|产品|市场|问题|症状|趋势|需求|卖点|包装|功能)"
+    )
+    audience_relation = r"(?:面向|针对|服务(?:于)?|聚焦|主打|专为|给|向)"
+    if re.search(
+        rf"{literal}(?:(?!{_HUMAN_TARGET})[^，。！？,;；\n]){{0,24}}"
+        rf"{audience_relation}(?:(?![，。！？,;；\n]).){{0,16}}{_HUMAN_TARGET}",
+        normalized_query,
+    ):
+        return True
+    if re.search(
+        rf"{literal}(?:(?!{_HUMAN_TARGET})[^，。！？,;；\n]){{0,24}}"
+        rf"(?:为(?:(?![，。！？,;；\n]).){{0,12}}{_HUMAN_TARGET}(?:(?![，。！？,;；\n]).){{0,8}}提供"
+        rf"|以(?:(?![，。！？,;；\n]).){{0,12}}{_HUMAN_TARGET}为(?:(?![，。！？,;；\n]).){{0,8}}(?:顾客|客户|用户|受众|对象))",
+        normalized_query,
+    ):
+        return True
+    if re.search(
+        rf"{literal}(?:(?!(?:{_HUMAN_TARGET}|{_SUBJECT_ACTION}))[^，。！？,;；\n]){{0,16}}{non_persona_nouns}",
+        normalized_query,
+    ):
+        return True
+    if field == "region" and re.search(
+        rf"{non_persona_nouns}[^\s，。！？,;；]{{0,2}}{literal}", normalized_query
+    ):
+        return True
+    return False
 
-    return f"{query_zh} ［冻结原题：{original_query}］"
+
+_DIMENSION_FIELDS = {
+    "key",
+    "label",
+    "description",
+    "value_type",
+    "evidence_rule",
+    "allow_na",
+}
+_DIRECTION_FIELDS = {
+    "direction_id",
+    "keyword",
+    "intent_internal",
+    "expected_signal_internal",
+    "initial_priority",
+}
+_KEYWORD_PUNCTUATION = re.compile(r"[，,。！？?!；;：:\[\]［］【】（）()\r\n]")
+_FORBIDDEN_KEYWORD_MARKERS = (
+    "冻结原题",
+    "原始问题",
+    "研究问题",
+    "内部理由",
+    "预期信号",
+)
 
 
-def _without_frozen_query_anchor(query_zh: str, original_query: str) -> str:
-    suffix = f" ［冻结原题：{original_query}］"
-    if query_zh.endswith(suffix):
-        return query_zh[: -len(suffix)].strip()
-    return query_zh.strip()
-
-
-def _plan_payload(plan: QueryPlan) -> dict[str, Any]:
+def _v2_plan_payload(plan: QueryPlan) -> dict[str, Any]:
     return {
         "research_question": plan.research_question,
         "requested_sources": [
@@ -277,104 +432,39 @@ def _plan_payload(plan: QueryPlan) -> dict[str, Any]:
             }
             for constraint in plan.target_constraints
         ],
+        "persona_dimension_schema": [
+            {
+                "key": dimension.key,
+                "label": dimension.label,
+                "description": dimension.description,
+                "value_type": dimension.value_type,
+                "evidence_rule": dimension.evidence_rule,
+                "allow_na": dimension.allow_na,
+            }
+            for dimension in plan.persona_dimension_schema
+        ],
         "search_directions": [
             {
                 "direction_id": direction.direction_id,
-                "query_zh": direction.query_zh,
-                "rationale_internal": direction.rationale_internal,
+                "keyword": direction.keyword,
+                "intent_internal": direction.intent_internal,
+                "expected_signal_internal": (
+                    direction.expected_signal_internal
+                ),
+                "initial_priority": direction.initial_priority,
             }
             for direction in plan.search_directions
         ],
     }
 
 
-def restore_query_plan(
-    payload: Any,
+def _project_v2_plan(
+    data: Any,
     original_query: str,
     max_directions: int,
+    max_persona_dimensions: int,
 ) -> QueryPlan:
-    """Restore a persisted plan through the same frozen-boundary projection."""
-
-    original_query = _required_text(original_query)
-    if type(max_directions) is not int or not 1 <= max_directions <= 8:
-        raise ValueError("max_directions must be between 1 and 8")
-    root = _exact_object(payload, set(_QUERY_PLAN_SCHEMA["required"]))
-    raw_directions = root["search_directions"]
-    if not isinstance(raw_directions, list):
-        raise ValueError("search_directions must be an array")
-    restored_directions = []
-    for raw_direction in raw_directions:
-        item = _exact_object(
-            raw_direction,
-            {"direction_id", "query_zh", "rationale_internal"},
-        )
-        persisted_query = _required_text(item["query_zh"])
-        projected_query = _without_frozen_query_anchor(
-            persisted_query, original_query
-        )
-        if (
-            not projected_query
-            or _with_frozen_query_anchor(projected_query, original_query)
-            != persisted_query
-        ):
-            raise ValueError(
-                "persisted direction does not contain the frozen query anchor"
-            )
-        restored_directions.append(
-            {
-                "direction_id": item["direction_id"],
-                "query_zh": projected_query,
-                "rationale_internal": item["rationale_internal"],
-            }
-        )
-    projected = _project_plan(
-        {
-            "research_question": root["research_question"],
-            "requested_sources": root["requested_sources"],
-            "target_constraints": root["target_constraints"],
-            "search_directions": restored_directions,
-        },
-        original_query,
-        max_directions,
-    )
-    if _plan_payload(projected) != payload:
-        raise ValueError("persisted query plan is not canonical")
-    return projected
-
-
-def _canonical_feedback_payload(
-    plan: QueryPlan,
-    output_locale: str,
-    yield_summary: dict[str, Any],
-    expansion_round: int,
-) -> str:
-    try:
-        return json.dumps(
-            {
-                "existing_plan": _plan_payload(plan),
-                "expansion_round": expansion_round,
-                "output_locale": output_locale,
-                "yield_summary": yield_summary,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-    except (TypeError, ValueError) as exc:
-        raise ValueError("yield_summary must contain finite JSON values") from exc
-
-
-def _project_plan(data: Any, original_query: str, max_directions: int) -> QueryPlan:
-    root = _exact_object(
-        data,
-        {
-            "research_question",
-            "requested_sources",
-            "target_constraints",
-            "search_directions",
-        },
-    )
+    root = _exact_object(data, set(_QUERY_PLAN_SCHEMA["required"]))
     research_question = _required_text(root["research_question"])
     if research_question != original_query:
         raise ValueError("research question changed from the frozen query")
@@ -390,23 +480,13 @@ def _project_plan(data: Any, original_query: str, max_directions: int) -> QueryP
         )
         platform = _required_text(item["platform"]).casefold()
         is_evidence_source = item["is_evidence_source"]
-        if platform not in _PLATFORMS or type(is_evidence_source) is not bool:
-            raise ValueError("unknown source platform or invalid source flag")
+        if platform != "rednote" or is_evidence_source is not True:
+            raise ValueError("query plan changed the REDnote evidence boundary")
         identity = (platform, is_evidence_source)
         if identity in seen_sources:
-            continue
+            raise ValueError("requested sources must be unique")
         seen_sources.add(identity)
         sources.append(RequestedSource(platform, is_evidence_source))
-    if not any(
-        source.platform == "rednote" and source.is_evidence_source
-        for source in sources
-    ):
-        raise ValueError("query plan changed the frozen REDnote boundary")
-    if any(
-        source.platform != "rednote" and source.is_evidence_source
-        for source in sources
-    ):
-        raise ValueError("query plan expanded beyond the frozen source boundary")
 
     raw_constraints = root["target_constraints"]
     if not isinstance(raw_constraints, list):
@@ -420,19 +500,58 @@ def _project_plan(data: Any, original_query: str, max_directions: int) -> QueryP
         value = _required_text(item["value"])
         if field not in _CONSTRAINT_FIELDS or operator not in _CONSTRAINT_OPERATORS:
             raise ValueError("unknown target constraint")
+        if _clearly_non_persona_constraint(field, value, original_query):
+            continue
         projected_field = _constraint_field_projection(
             field, value, original_query
         )
         if projected_field is None:
-            raise ValueError(
-                "target constraint is not explicit in the frozen research question"
-            )
+            raise ValueError("target constraint is not evidenced by the query")
         identity = (projected_field, operator, value.casefold())
         if identity in seen_constraints:
-            continue
+            raise ValueError("target constraints must be unique")
         seen_constraints.add(identity)
         constraints.append(
             TargetConstraint(projected_field, operator, value)
+        )
+    if raw_constraints and not constraints:
+        raise ValueError("no target constraint survived strict projection")
+
+    raw_dimensions = root["persona_dimension_schema"]
+    if (
+        not isinstance(raw_dimensions, list)
+        or len(raw_dimensions) > max_persona_dimensions
+    ):
+        raise ValueError("persona dimension count is outside the configured range")
+    dimensions = []
+    dimension_keys = set()
+    for raw_dimension in raw_dimensions:
+        item = _exact_object(raw_dimension, _DIMENSION_FIELDS)
+        key = _required_text(item["key"])
+        if (
+            re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) is None
+            or key in dimension_keys
+        ):
+            raise ValueError("persona dimension key is unsafe or duplicated")
+        dimension_keys.add(key)
+        value_type = _required_text(item["value_type"])
+        if value_type not in {
+            "single_label",
+            "multi_label",
+            "short_text",
+        }:
+            raise ValueError("unsupported persona dimension value type")
+        if item["allow_na"] is not True:
+            raise ValueError("persona dimensions must allow NA")
+        dimensions.append(
+            PersonaDimension(
+                key=key,
+                label=_required_text(item["label"]),
+                description=_required_text(item["description"]),
+                value_type=value_type,
+                evidence_rule=_required_text(item["evidence_rule"]),
+                allow_na=True,
+            )
         )
 
     raw_directions = root["search_directions"]
@@ -443,40 +562,88 @@ def _project_plan(data: Any, original_query: str, max_directions: int) -> QueryP
         raise ValueError("search direction count is outside the configured range")
     directions = []
     direction_ids = set()
-    direction_queries = set()
+    normalized_keywords = set()
+    priorities = set()
     for raw_direction in raw_directions:
-        item = _exact_object(
-            raw_direction,
-            {"direction_id", "query_zh", "rationale_internal"},
-        )
+        item = _exact_object(raw_direction, _DIRECTION_FIELDS)
         direction_id = _required_text(item["direction_id"])
-        query_zh = _required_text(item["query_zh"])
-        rationale = _required_text(item["rationale_internal"])
-        if direction_id in direction_ids:
-            raise ValueError("direction ids must be unique")
+        if (
+            re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", direction_id)
+            is None
+            or direction_id in direction_ids
+        ):
+            raise ValueError("direction id is unsafe or duplicated")
         direction_ids.add(direction_id)
-        if not _has_chinese(query_zh):
-            raise ValueError("search directions must contain Chinese")
-        normalized_query = " ".join(query_zh.casefold().split())
-        if normalized_query in direction_queries:
-            continue
-        direction_queries.add(normalized_query)
+        keyword = _required_text(item["keyword"])
+        normalized_keyword = _normalized_literal(keyword)
+        if (
+            not _has_chinese(keyword)
+            or len(keyword) > 20
+            or len(keyword.split()) > 4
+            or _KEYWORD_PUNCTUATION.search(keyword)
+            or original_query in keyword
+            or any(marker in keyword for marker in _FORBIDDEN_KEYWORD_MARKERS)
+            or normalized_keyword in normalized_keywords
+        ):
+            raise ValueError("provider keyword is polluted or duplicated")
+        normalized_keywords.add(normalized_keyword)
+        priority = item["initial_priority"]
+        if (
+            type(priority) is not int
+            or not 1 <= priority <= 5
+            or priority in priorities
+        ):
+            raise ValueError("direction priority is invalid or duplicated")
+        priorities.add(priority)
         directions.append(
             SearchDirection(
-                direction_id,
-                _with_frozen_query_anchor(query_zh, original_query),
-                rationale,
+                direction_id=direction_id,
+                keyword=keyword,
+                intent_internal=_required_text(item["intent_internal"]),
+                expected_signal_internal=_required_text(
+                    item["expected_signal_internal"]
+                ),
+                initial_priority=priority,
             )
         )
-    if not directions:
-        raise ValueError("search directions must not be empty after deduplication")
+    if priorities != set(range(1, len(directions) + 1)):
+        raise ValueError("direction priorities must form a stable rank")
+    directions.sort(key=lambda item: item.initial_priority)
 
     return QueryPlan(
         research_question=research_question,
         requested_sources=tuple(sources),
         target_constraints=tuple(constraints),
+        persona_dimension_schema=tuple(dimensions),
         search_directions=tuple(directions),
     )
+
+
+def restore_query_plan(
+    payload: Any,
+    original_query: str,
+    max_directions: int,
+    max_persona_dimensions: int = 8,
+) -> QueryPlan:
+    """Restore only the exact canonical v2 plan; never call the model."""
+
+    original_query = _required_text(original_query)
+    if type(max_directions) is not int or not 1 <= max_directions <= 5:
+        raise ValueError("max_directions must be between 1 and 5")
+    if (
+        type(max_persona_dimensions) is not int
+        or not 0 <= max_persona_dimensions <= 8
+    ):
+        raise ValueError("max_persona_dimensions must be between 0 and 8")
+    projected = _project_v2_plan(
+        payload,
+        original_query,
+        max_directions,
+        max_persona_dimensions,
+    )
+    if _v2_plan_payload(projected) != payload:
+        raise ValueError("persisted query plan is not canonical")
+    return projected
 
 
 class QueryPlanner:
@@ -489,6 +656,7 @@ class QueryPlanner:
         study_run_id: str,
         max_directions: int,
         max_tokens: int,
+        max_persona_dimensions: int = 8,
     ):
         if not isinstance(study_run_id, str) or not study_run_id.strip():
             raise ValueError("study_run_id must be a non-empty string")
@@ -496,13 +664,21 @@ class QueryPlanner:
             raise ValueError("ModelClient must be bound to this StudyRun")
         if getattr(model_client, "stage", None) != "collecting":
             raise ValueError("Query Planner requires a collecting ModelClient")
-        if type(max_directions) is not int or not 1 <= max_directions <= 8:
-            raise ValueError("max_directions must be between 1 and 8")
+        if type(max_directions) is not int or not 1 <= max_directions <= 5:
+            raise ValueError("max_directions must be between 1 and 5")
+        if (
+            type(max_persona_dimensions) is not int
+            or not 0 <= max_persona_dimensions <= 8
+        ):
+            raise ValueError(
+                "max_persona_dimensions must be between 0 and 8"
+            )
         if type(max_tokens) is not int or max_tokens <= 0:
             raise ValueError("max_tokens must be a positive integer")
         self.model_client = model_client
         self.study_run_id = study_run_id
         self.max_directions = max_directions
+        self.max_persona_dimensions = max_persona_dimensions
         self.max_tokens = max_tokens
 
     def plan(self, query: str, output_locale: str) -> QueryPlan:
@@ -520,27 +696,35 @@ class QueryPlanner:
             )
         assert_frozen_plan(query, output_locale)
         request = ModelRequest(
-            call_key=f"query-planner:{self.study_run_id}:v1",
+            call_key=f"query-planner:{self.study_run_id}:v2",
             operation="query_plan",
             messages=(
                 {
                     "role": "system",
                     "content": (
-                        "Create a REDnote-only research search plan as strict JSON. "
-                        "Search directions must be Chinese and must not add "
-                        "unsupported target constraints or evidence sources. "
-                        "Python appends the complete frozen original question to "
-                        "each projected direction, so do not translate by dropping "
-                        "or replacing its topic. Constraint values must quote exact "
-                        "wording from the original question so Python can verify "
-                        "the confirmed target boundary. Internal rationales are "
-                        "never user-visible."
+                        "Use the complete original research question only for "
+                        "planning. Return 1 to 5 short Chinese REDnote search "
+                        "keywords. Each keyword is passed verbatim to "
+                        "search_notes.keyword and must not contain the complete "
+                        "question, explanations, punctuation sentences, or "
+                        "internal markers. Design up to 8 Study-specific Persona "
+                        "dimensions that generalize to the question. Interpret an "
+                        "author from their image-post text and a commenter/replier "
+                        "from their own expression together with the same post "
+                        "context. Every dimension must allow NA. Keep internal "
+                        "intent and expected-signal text separate from keywords. "
+                        "Return strict JSON only."
                     ),
                 },
                 {
                     "role": "user",
                     "content": (
                         f"output_locale={output_locale}\n"
+                        "evidence_boundary=REDnote image posts, their authors, "
+                        "comments and embedded replies\n"
+                        f"maximum_search_directions={self.max_directions}\n"
+                        "maximum_persona_dimensions="
+                        f"{self.max_persona_dimensions}\n"
                         f"original_research_question={query}"
                     ),
                 },
@@ -551,7 +735,12 @@ class QueryPlanner:
         )
         result = self.model_client.generate_json(request)
         try:
-            return _project_plan(result.data, query, self.max_directions)
+            return _project_v2_plan(
+                result.data,
+                query,
+                self.max_directions,
+                self.max_persona_dimensions,
+            )
         except (TypeError, ValueError, KeyError):
             raise _invalid_response() from None
 
@@ -562,7 +751,7 @@ class QueryPlanner:
         yield_summary: dict[str, Any],
         expansion_round: int,
     ) -> tuple[SearchDirection, ...]:
-        """Return only new directions while preserving the frozen plan boundary."""
+        """V2 plans all directions once; later yield never triggers DeepSeek."""
 
         if not isinstance(existing_plan, QueryPlan):
             raise TypeError("existing_plan must be a QueryPlan")
@@ -575,97 +764,4 @@ class QueryPlanner:
         if not 1 <= len(existing_plan.search_directions) <= self.max_directions:
             raise ValueError("existing_plan direction count is outside the budget")
 
-        assert_frozen_plan = getattr(
-            self.model_client, "assert_frozen_plan", None
-        )
-        if not callable(assert_frozen_plan):
-            raise ValueError(
-                "ModelClient must validate the live run's frozen plan"
-            )
-        assert_frozen_plan(existing_plan.research_question, output_locale)
-
-        canonical_payload = _canonical_feedback_payload(
-            existing_plan,
-            output_locale,
-            yield_summary,
-            expansion_round,
-        )
-        remaining_directions = (
-            self.max_directions - len(existing_plan.search_directions)
-        )
-        if remaining_directions == 0:
-            return ()
-
-        digest = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
-        request = ModelRequest(
-            call_key=(
-                f"query-planner-expand:{self.study_run_id}:"
-                f"r{expansion_round}:{digest}:v1"
-            ),
-            operation="query_plan_expand",
-            messages=(
-                {
-                    "role": "system",
-                    "content": (
-                        "Expand a REDnote-only research search plan as strict JSON. "
-                        "Return the complete frozen research question, requested "
-                        "sources, and target constraints unchanged, plus only "
-                        "candidate new Chinese search directions. Do not reuse "
-                        "existing direction IDs. Python rejects any frozen-boundary "
-                        "change and returns only directions not already present."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": canonical_payload,
-                },
-            ),
-            max_tokens=self.max_tokens,
-            temperature=0,
-            json_schema=_QUERY_PLAN_SCHEMA,
-        )
-        result = self.model_client.generate_json(request)
-        try:
-            projected = _project_plan(
-                result.data,
-                existing_plan.research_question,
-                remaining_directions,
-            )
-            if (
-                projected.research_question != existing_plan.research_question
-                or projected.requested_sources != existing_plan.requested_sources
-                or projected.target_constraints != existing_plan.target_constraints
-            ):
-                raise ValueError("feedback expansion changed the frozen boundary")
-
-            existing_ids = {
-                direction.direction_id
-                for direction in existing_plan.search_directions
-            }
-            if any(
-                direction.direction_id in existing_ids
-                for direction in projected.search_directions
-            ):
-                raise ValueError("feedback expansion reused a direction id")
-            existing_queries = {
-                _normalized_literal(
-                    _without_frozen_query_anchor(
-                        direction.query_zh,
-                        existing_plan.research_question,
-                    )
-                )
-                for direction in existing_plan.search_directions
-            }
-            return tuple(
-                direction
-                for direction in projected.search_directions
-                if _normalized_literal(
-                    _without_frozen_query_anchor(
-                        direction.query_zh,
-                        existing_plan.research_question,
-                    )
-                )
-                not in existing_queries
-            )
-        except (TypeError, ValueError, KeyError):
-            raise _invalid_response() from None
+        return ()

@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from research.collector_service import CollectionCheckpoint
 from research.config import PipelineConfig
 from research.errors import ProviderError
 from research.handlers import HandlerDependencies, build_handlers
@@ -211,14 +212,72 @@ class M3WorkerE2ETests(unittest.TestCase):
                     NOW,
                 ),
             )
+            query_plan = {
+                "research_question": QUESTION,
+                "requested_sources": [
+                    {"platform": "rednote", "is_evidence_source": True}
+                ],
+                "target_constraints": [],
+                "persona_dimension_schema": [
+                    {
+                        "key": "trust_signal",
+                        "label": "信任信号",
+                        "description": "本人明确表达的信任判断依据",
+                        "value_type": "multi_label",
+                        "evidence_rule": "只依据本人公开表达，缺失时为 NA",
+                        "allow_na": True,
+                    }
+                ],
+                "search_directions": [
+                    {
+                        "direction_id": "direction-1",
+                        "keyword": "咖啡 订阅 信任",
+                        "intent_internal": "寻找订阅服务信任判断",
+                        "expected_signal_internal": "透明条款与可核验依据",
+                        "initial_priority": 1,
+                    }
+                ],
+            }
+            collection_checkpoint = CollectionCheckpoint(
+                schema_version=2,
+                direction_state={
+                    "direction-1": {
+                        "search_cursor": None,
+                        "search_pages": 1,
+                        "processed_post_ids": [],
+                        "provider_calls": 0,
+                        "usable_unique_personas": 0,
+                        "source_exhausted": True,
+                    }
+                },
+                post_state={},
+                observed_account_ids=(),
+                candidate_profile_state={},
+                provisional_persona_ids=(),
+                processed_post_count=0,
+                comment_page_count=0,
+                stop_reason="low_yield",
+                provider_calls_made=0,
+                model_calls_made=0,
+                started_at=NOW,
+            ).to_dict()
             for step_name in ("collecting", "screening"):
                 checkpoint = (
-                    {"schema_version": 1, "used_mock": False}
+                    {
+                        "schema_version": 2,
+                        "query_plan": query_plan,
+                        "collection_checkpoint": collection_checkpoint,
+                    }
                     if step_name == "collecting"
                     else {
                         "schema_version": 1,
                         "source_step": "collecting",
+                        "collection_stop_reason": "low_yield",
+                        "query_plan": query_plan,
+                        "observation_ids": [],
                         "persona_ids": [],
+                        "observation_count": 0,
+                        "persona_count": 0,
                         "used_mock": False,
                     }
                 )

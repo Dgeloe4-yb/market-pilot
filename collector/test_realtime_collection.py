@@ -171,11 +171,27 @@ class FakeRepository:
 
 
 class FakeREDnoteClient:
-    def __init__(self, pages, *, fail=None, comments_by_post=None):
+    def __init__(
+        self,
+        pages,
+        *,
+        fail=None,
+        comments_by_post=None,
+        account_failures=None,
+        search_failures=None,
+        post_failures=None,
+        comment_failures=None,
+        bill_failures=False,
+    ):
         self.pages = list(pages)
         self.fail = fail
         self.calls = []
         self.comments_by_post = comments_by_post or {}
+        self.account_failures = account_failures or {}
+        self.search_failures = search_failures or {}
+        self.post_failures = post_failures or {}
+        self.comment_failures = comment_failures or {}
+        self.bill_failures = bill_failures
         self.repo = None
         self.posts = {
             item.source_post_id: item
@@ -186,7 +202,13 @@ class FakeREDnoteClient:
     def search_posts(self, direction, cursor, call_key):
         self.calls.append(("search", direction, cursor, call_key))
         if self.fail is not None:
+            if self.bill_failures and self.repo is not None:
+                self.repo.usage_totals["provider_calls_made"] += 1
             raise self.fail
+        if direction in self.search_failures:
+            if self.bill_failures and self.repo is not None:
+                self.repo.usage_totals["provider_calls_made"] += 1
+            raise self.search_failures[direction]
         if not self.pages:
             result = page(())
         else:
@@ -197,6 +219,8 @@ class FakeREDnoteClient:
 
     def fetch_post(self, post_id, call_key):
         self.calls.append(("post", post_id, call_key))
+        if post_id in self.post_failures:
+            raise self.post_failures[post_id]
         item = self.posts[post_id]
         if self.repo is not None:
             self.repo.complete_provider_call(call_key)
@@ -204,6 +228,8 @@ class FakeREDnoteClient:
 
     def fetch_comments(self, post_id, cursor, call_key):
         self.calls.append(("comments", post_id, cursor, call_key))
+        if post_id in self.comment_failures:
+            raise self.comment_failures[post_id]
         result = self.comments_by_post.get(
             (post_id, cursor),
             self.comments_by_post.get(
@@ -217,6 +243,8 @@ class FakeREDnoteClient:
 
     def fetch_account(self, account_id, call_key):
         self.calls.append(("account", account_id, call_key))
+        if account_id in self.account_failures:
+            raise self.account_failures[account_id]
         if self.repo is not None:
             self.repo.complete_provider_call(call_key)
         return account(account_id)
@@ -326,6 +354,7 @@ def config(**changes):
             time_limit_seconds=1800,
             minimum_new_personas_per_round=1,
             relevance_max_tokens=160,
+            valid_persona_limit=200,
         ),
         "budget": SimpleNamespace(
             soft_provider_calls=480,
@@ -340,6 +369,10 @@ def config(**changes):
         "retention": SimpleNamespace(candidate_days=7),
     }
     values.update(changes)
+    values["valid_persona_limit"] = min(
+        values["panel"].target_size,
+        values["collection"].valid_persona_limit,
+    )
     return SimpleNamespace(**values)
 
 
@@ -390,11 +423,23 @@ def build_collector(
     model=None,
     feedback_planner=None,
     comments_by_post=None,
+    account_failures=None,
+    search_failures=None,
+    post_failures=None,
+    comment_failures=None,
+    bill_failures=False,
 ):
     pipeline_config = pipeline_config or config()
     repo = repo or FakeRepository()
     rednote = FakeREDnoteClient(
-        search_pages, fail=fail, comments_by_post=comments_by_post
+        search_pages,
+        fail=fail,
+        comments_by_post=comments_by_post,
+        account_failures=account_failures,
+        search_failures=search_failures,
+        post_failures=post_failures,
+        comment_failures=comment_failures,
+        bill_failures=bill_failures,
     )
     rednote.repo = repo
     evidence = FakeEvidenceService()
@@ -478,6 +523,28 @@ class FilterContractTests(unittest.TestCase):
                 decision = deterministic_filter(candidate)
                 self.assertEqual(decision.status, "rejected")
                 self.assertEqual(decision.reason_code, reason)
+
+    def test_thin_human_signals_are_not_rejected_for_low_information(self):
+        for text in ("同问", "蹲", "在哪里买"):
+            with self.subTest(text=text):
+                decision = deterministic_filter(
+                    self.candidate(
+                        bio_text="",
+                        expressions=(text,),
+                        direction_query="猫咪 零食",
+                    )
+                )
+                self.assertEqual(decision.status, "accepted")
+
+    def test_only_explicitly_invalid_expressions_fail_locally(self):
+        for text in ("", "   ", "！！！", "🤖🤖"):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    deterministic_filter(
+                        self.candidate(expressions=(text,))
+                    ).status,
+                    "rejected",
+                )
 
     def test_filter_has_no_brand_or_sentiment_balance_rule(self):
         negative = self.candidate(
@@ -767,6 +834,71 @@ class FilterContractTests(unittest.TestCase):
                 self.assertEqual(decision.status, "rejected")
                 self.assertEqual(len(model.requests), 1)
 
+    def test_pet_care_experience_accepts_direct_ownership_but_not_topic_mentions(self):
+        plan = {
+            "research_question": "养猫人群如何选择功能性零食？",
+            "output_locale": "zh-CN",
+            "target_constraints": [
+                {"field": "experience", "operator": "contains", "value": "养猫人群"}
+            ],
+        }
+
+        accepted = relevance_filter(
+            self.candidate(
+                expressions=("我家猫最近肠胃敏感，会认真挑选功能性零食。",)
+            ),
+            plan,
+            None,
+        )
+        mentioned = relevance_filter(
+            self.candidate(expressions=("最近在研究猫咪肠胃敏感这个话题。",)),
+            plan,
+            None,
+        )
+
+        self.assertEqual(accepted.status, "accepted")
+        self.assertNotEqual(mentioned.status, "accepted")
+        for expression in (
+            "我养了一只猫，会认真挑选功能性零食。",
+            "我有一只猫，会认真挑选功能性零食。",
+            "本人一直养着两只猫，会认真挑选功能性零食。",
+            "我养了四只猫，会认真挑选功能性零食。",
+            "我养了十二只猫，会认真挑选功能性零食。",
+            "我养猫并且会认真挑选功能性零食。",
+            "我养猫也会认真挑选功能性零食。",
+            "我养猫三年了，会认真挑选功能性零食。",
+            "我家猫每天吃功能性零食。",
+        ):
+            with self.subTest(accepted_expression=expression):
+                direct = relevance_filter(
+                    self.candidate(expressions=(expression,)), plan, None
+                )
+                self.assertEqual(direct.status, "accepted")
+        for expression in (
+            "我不养猫，只是在研究功能性零食。",
+            "客户家里有猫，常问我功能性零食。",
+            "我家附近有流浪猫，也有人投喂功能性零食。",
+            "我正在研究养猫人群的功能性零食需求。",
+            "我采访了养猫人群，讨论功能性零食。",
+            "我家店里有猫粮，也卖功能性零食。",
+            "我的猫咪玩偶旁边是功能性零食样品。",
+            "我在养猫知识社群做运营，自己没有宠物，只研究功能性零食。",
+            "我照顾猫咪玩偶，旁边放着功能性零食样品。",
+            "我照料猫咪玩具的展示，只在做品牌内容。",
+            "我照料猫咪道具的展示，只在做品牌内容。",
+            "我照料猫咪的仿真雕塑，只在做展示。",
+            "我照料猫咪会馆的展示，只在做品牌内容。",
+            "我有猫咪吃播账号，主要做品牌内容。",
+            "我有猫咪喜欢的玩具店，主要做商业运营。",
+            "我家猫粮店卖功能性零食，但我没有养宠物。",
+            "我的猫粮品牌做功能性零食，但我没有猫。",
+        ):
+            with self.subTest(expression=expression):
+                rejected = relevance_filter(
+                    self.candidate(expressions=(expression,)), plan, None
+                )
+                self.assertNotEqual(rejected.status, "accepted")
+
     def test_age_range_uses_explicit_self_reported_age(self):
         plan = {
             "research_question": "15-24 岁用户的咖啡订阅体验",
@@ -866,7 +998,10 @@ class FilterContractTests(unittest.TestCase):
         self.assertNotEqual(region_only.status, "accepted")
 
 
-class RealtimeCollectorContractTests(unittest.TestCase):
+from test_realtime_collector_v2 import RealtimeCollectorV2ContractTests
+
+
+class LegacyV1RealtimeCollectorContract:
     def test_public_progress_checkpoint_precedes_final_candidate_result(self):
         local = config(panel=SimpleNamespace(target_size=1))
         collector, repo, *_rest = build_collector(
@@ -880,6 +1015,256 @@ class RealtimeCollectorContractTests(unittest.TestCase):
         self.assertEqual(len(repo.candidates), 1)
         self.assertEqual(repo.checkpoint_candidate_counts[0], 0)
         self.assertEqual(repo.checkpoint_candidate_counts[-1], 1)
+
+    def test_accepted_candidate_persists_constraint_qualification_with_evidence_refs(self):
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=1,
+            )
+        )
+        plan = {
+            "research_question": "养猫人群如何选择功能性零食？",
+            "target_constraints": [
+                {"field": "experience", "operator": "contains", "value": "养猫人群"}
+            ],
+            "search_directions": [
+                {
+                    "direction_id": "direction-1",
+                    "query_zh": "养猫 功能性零食",
+                    "rationale_internal": "测试资格证据",
+                }
+            ],
+        }
+        collector, repo, _rednote, _evidence, _personas, _model = build_collector(
+            [page([post("post-1", "account-1", "我家猫会吃功能性零食。")])],
+            pipeline_config=local,
+            query_plan_value=plan,
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        qualification = repo.candidates["account-1"]["audit"][
+            "verified_constraints"
+        ]
+        self.assertEqual(
+            [(item["field"], item["operator"], item["value"]) for item in qualification],
+            [("experience", "contains", "养猫人群")],
+        )
+        self.assertTrue(qualification[0]["evidence_refs"])
+        self.assertEqual(
+            repo.candidates["account-1"]["audit"][
+                "accepted_persona_version_id"
+            ],
+            "version:account-1",
+        )
+
+    def test_one_unavailable_commenter_does_not_abort_later_candidates(self):
+        bad_comment = CommentDTO(
+            "rednote", "comment-bad", "post-1", "account-bad",
+            "咖啡订阅体验一般。", "2026-07-22T09:00:00Z", NOW, (),
+        )
+        good_comment = CommentDTO(
+            "rednote", "comment-good", "post-1", "account-good",
+            "咖啡订阅体验稳定。", "2026-07-22T09:01:00Z", NOW, (),
+        )
+        comments = CommentPageDTO(
+            "rednote", "post-1", (bad_comment, good_comment), None, False, NOW
+        )
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=1,
+            )
+        )
+        collector, repo, rednote, _evidence, personas, _model = build_collector(
+            [page([post("post-1", "author-1", "")])],
+            pipeline_config=local,
+            comments_by_post={"post-1": comments},
+            account_failures={
+                "account-bad": ProviderError(
+                    "content_unavailable", False, "content_unavailable"
+                )
+            },
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(checkpoint.valid_persona_ids, ("persona:account-good",))
+        self.assertEqual(
+            [item[0].source_account_id for item in personas.calls], ["account-good"]
+        )
+        self.assertEqual(
+            [call[1] for call in rednote.calls if call[0] == "account"],
+            ["account-bad", "account-good"],
+        )
+
+    def test_invalid_search_direction_does_not_abort_other_directions(self):
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=1,
+            )
+        )
+        plan = query_plan()
+        plan["search_directions"] = [
+            {
+                "direction_id": "direction-bad",
+                "query_zh": "失效方向",
+                "rationale_internal": "测试局部失败",
+            },
+            {
+                "direction_id": "direction-good",
+                "query_zh": "咖啡订阅用户体验",
+                "rationale_internal": "测试继续采集",
+            },
+        ]
+        collector, repo, rednote, _evidence, _personas, _model = build_collector(
+            [page([post("post-1", "account-1", "咖啡订阅体验稳定。")])],
+            pipeline_config=local,
+            query_plan_value=plan,
+            search_failures={
+                "失效方向": ProviderError(
+                    "invalid_response", False, "invalid_response"
+                )
+            },
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(len(checkpoint.valid_persona_ids), 1)
+        self.assertEqual(
+            [call[1] for call in rednote.calls if call[0] == "search"],
+            ["失效方向", "咖啡订阅用户体验"],
+        )
+
+    def test_repeated_invalid_search_shapes_escalate_provider_failure(self):
+        plan = query_plan()
+        plan["search_directions"] = [
+            {
+                "direction_id": f"direction-{index}",
+                "query_zh": query,
+                "rationale_internal": "测试连续契约错误",
+            }
+            for index, query in enumerate(("失效方向一", "失效方向二"), start=1)
+        ]
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        collector, repo, _rednote, _evidence, _personas, _model = build_collector(
+            [],
+            query_plan_value=plan,
+            search_failures={"失效方向一": failure, "失效方向二": failure},
+        )
+
+        checkpoint = collector.collect(context(repo, config()))
+
+        self.assertEqual(checkpoint.stop_reason, "provider_unavailable")
+
+    def test_invalid_post_and_comment_shapes_do_not_share_an_error_streak(self):
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=1,
+            )
+        )
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        collector, repo, _rednote, _evidence, _personas, _model = build_collector(
+            [
+                page(
+                    [
+                        post("post-bad-detail", "account-bad", "咖啡订阅体验。"),
+                        post("post-bad-comments", "account-good", "咖啡订阅体验稳定。"),
+                    ]
+                )
+            ],
+            pipeline_config=local,
+            post_failures={"post-bad-detail": failure},
+            comment_failures={"post-bad-comments": failure},
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(len(checkpoint.valid_persona_ids), 1)
+
+    def test_one_unknown_comment_failure_isolated_and_later_post_fills_target(self):
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=2,
+            )
+        )
+        failure = ProviderError("unknown", False, "unknown")
+        collector, repo, _rednote, _evidence, _personas, _model = build_collector(
+            [
+                page(
+                    [
+                        post("post-comments-unavailable", "account-1", "咖啡订阅体验稳定。"),
+                        post("post-comments-good", "account-2", "咖啡订阅体验方便。"),
+                    ]
+                )
+            ],
+            pipeline_config=local,
+            comment_failures={"post-comments-unavailable": failure},
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(len(checkpoint.valid_persona_ids), 2)
+
+    def test_repeated_unknown_comment_failures_escalate_after_preserving_first_author(self):
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=2,
+            )
+        )
+        failure = ProviderError("unknown", False, "unknown")
+        collector, repo, _rednote, _evidence, _personas, _model = build_collector(
+            [
+                page(
+                    [
+                        post("post-comments-unknown-1", "account-1", "咖啡订阅体验稳定。"),
+                        post("post-comments-unknown-2", "account-2", "咖啡订阅体验方便。"),
+                    ]
+                )
+            ],
+            pipeline_config=local,
+            comment_failures={
+                "post-comments-unknown-1": failure,
+                "post-comments-unknown-2": failure,
+            },
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "provider_unavailable")
+        self.assertEqual(checkpoint.valid_persona_ids, ("persona:account-1",))
+
+    def test_recoverable_failure_syncs_durable_usage_into_checkpoint(self):
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        collector, repo, _rednote, _evidence, _personas, _model = build_collector(
+            [], fail=failure, bill_failures=True
+        )
+
+        checkpoint = collector.collect(context(repo, config()))
+
+        self.assertEqual(checkpoint.provider_calls_made, 1)
 
     def test_checkpoint_round_trips_exactly_and_accepts_only_seven_stop_reasons(self):
         for reason in (
@@ -935,6 +1320,30 @@ class RealtimeCollectorContractTests(unittest.TestCase):
         self.assertGreater(len(evidence.observations), 0)
         self.assertGreaterEqual(len(repo.checkpoints), 1)
         self.assertEqual(len(repo.budget_checks), len(rednote.calls))
+
+    def test_local_valid_persona_limit_stops_at_ten(self):
+        candidates = [
+            post(f"post-{index}", f"account-{index}", "咖啡订阅体验")
+            for index in range(11)
+        ]
+        local = config(
+            collection=SimpleNamespace(
+                time_limit_seconds=1800,
+                minimum_new_personas_per_round=1,
+                relevance_max_tokens=160,
+                valid_persona_limit=10,
+            )
+        )
+        collector, repo, rednote, _evidence, personas, _model = build_collector(
+            [page(candidates)], pipeline_config=local
+        )
+
+        checkpoint = collector.collect(context(repo, local))
+
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(len(checkpoint.valid_persona_ids), 10)
+        self.assertEqual(len(personas.personas), 10)
+        self.assertEqual(sum(call[0] == "post" for call in rednote.calls), 10)
 
     def test_insufficient_results_return_actual_37_without_mock(self):
         candidates = [

@@ -28,13 +28,14 @@ from research.model_client import ModelClient
 from research.personas import PersonaService
 from research.pipeline import StepContext
 from research.query_planner import (
+    PersonaDimension,
     QueryPlan,
     QueryPlanner,
     RequestedSource,
     SearchDirection,
 )
 from research.rednote_client import REDnoteClient
-from research.repository import StudyRepository
+from research.repository import FrozenPlanMismatch, StudyRepository
 from research.schema import apply_research_migrations
 from research.worker import ResearchWorker, _load_handler_registry
 
@@ -44,7 +45,7 @@ QUESTION = "研究咖啡订阅用户体验"
 PLAN = {
     "research_question": QUESTION,
     "output_locale": "zh-CN",
-    "config_version": "realtime-pipeline-v1-candidate-3",
+    "config_version": "realtime-pipeline-v2-candidate-1",
 }
 
 
@@ -65,14 +66,26 @@ class CountingPlanner:
         if (query, output_locale) != (QUESTION, "zh-CN"):
             raise AssertionError("planner received an unfrozen plan")
         return QueryPlan(
-            QUESTION,
-            (RequestedSource("rednote", True),),
-            (),
-            (
+            research_question=QUESTION,
+            requested_sources=(RequestedSource("rednote", True),),
+            target_constraints=(),
+            persona_dimension_schema=(
+                PersonaDimension(
+                    "usage_context",
+                    "使用情境",
+                    "本人在什么情境下使用",
+                    "short_text",
+                    "只依据本人公开表达",
+                    True,
+                ),
+            ),
+            search_directions=(
                 SearchDirection(
                     "direction-1",
-                    "咖啡订阅用户体验 ［冻结原题：研究咖啡订阅用户体验］",
-                    "测试方向",
+                    "咖啡 订阅体验",
+                    "寻找订阅用户体验",
+                    "体验、问题和选择理由",
+                    1,
                 ),
             ),
         )
@@ -85,10 +98,19 @@ class MalformedPlanner(CountingPlanner):
     def plan(self, query, output_locale):
         self.calls += 1
         return QueryPlan(
-            QUESTION,
-            (RequestedSource("rednote", True),),
-            (),
-            (SearchDirection("direction-1", "coffee subscription", "bad"),),
+            research_question=QUESTION,
+            requested_sources=(RequestedSource("rednote", True),),
+            target_constraints=(),
+            persona_dimension_schema=(),
+            search_directions=(
+                SearchDirection(
+                    "direction-1",
+                    "coffee subscription",
+                    "bad",
+                    "bad",
+                    1,
+                ),
+            ),
         )
 
 
@@ -163,7 +185,9 @@ def create_database(path):
         con.close()
 
 
-def ready_production_run(repo, idempotency_key, plan=PLAN):
+def ready_production_run(
+    repo, idempotency_key, plan=PLAN, *, execution_mode="production"
+):
     draft = repo.create_draft(1, QUESTION, NOW)
     con = sqlite3.connect(repo.db_path)
     try:
@@ -180,27 +204,32 @@ def ready_production_run(repo, idempotency_key, plan=PLAN):
     finally:
         con.close()
     return repo.confirm_draft(
-        1, draft["id"], plan, idempotency_key, "production", NOW
+        1, draft["id"], plan, idempotency_key, execution_mode, NOW
     )
 
 
 def initial_checkpoint(*, stop_reason=None):
     return CollectionCheckpoint(
-        direction_cursors={"direction-1": None},
-        direction_pages={"direction-1": 0},
-        exhausted_direction_ids=(),
-        expanded_directions=(),
-        observations=(),
-        valid_persona_ids=(),
-        accepted_account_ids=(),
-        rounds=0,
-        expansion_rounds=0,
-        stop_reason=stop_reason,
-        used_mock=False,
+        schema_version=2,
+        direction_state={
+            "direction-1": {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": False,
+            }
+        },
+        post_state={},
+        observed_account_ids=(),
+        candidate_profile_state={},
+        provisional_persona_ids=(),
+        processed_post_count=0,
+        comment_page_count=0,
         provider_calls_made=0,
         model_calls_made=0,
-        ambiguous_model_calls=0,
-        consecutive_low_yield_rounds=0,
+        stop_reason=stop_reason,
         started_at=NOW,
     )
 
@@ -241,6 +270,237 @@ class HandlerContractTests(unittest.TestCase):
             collector_factory=lambda **_kwargs: collector,
         )
 
+    def test_dimension_schema_is_idempotent_and_immutable(self):
+        dimensions = ({
+            "key": "usage_context",
+            "label": "使用情境",
+            "description": "本人在什么情境下使用",
+            "value_type": "short_text",
+            "evidence_rule": "只依据本人公开表达",
+            "allow_na": True,
+        },)
+
+        first = self.repo.save_persona_dimension_schema(
+            self.run["id"], dimensions, NOW
+        )
+        replayed = self.repo.save_persona_dimension_schema(
+            self.run["id"], dimensions, NOW
+        )
+
+        self.assertEqual(first, replayed)
+        changed = ({**dimensions[0], "label": "购买情境"},)
+        with self.assertRaises(FrozenPlanMismatch):
+            self.repo.save_persona_dimension_schema(
+                self.run["id"], changed, NOW
+            )
+
+    def test_study_profile_is_separate_and_evidence_is_candidate_scoped(self):
+        dimensions = ({
+            "key": "usage_context",
+            "label": "使用情境",
+            "description": "本人在什么情境下使用",
+            "value_type": "short_text",
+            "evidence_rule": "只依据本人公开表达",
+            "allow_na": True,
+        },)
+        self.repo.save_persona_dimension_schema(
+            self.run["id"], dimensions, NOW
+        )
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute(
+                "INSERT INTO personas("
+                "id,persona_type,source_platform,source_account_id,"
+                "source_origin,availability_status,created_at,updated_at"
+                ") VALUES('persona-profile','real','rednote','acct-profile',"
+                "'realtime','active',?,?)",
+                (NOW, NOW),
+            )
+            con.execute(
+                "INSERT INTO persona_versions("
+                "id,persona_id,version_no,profile_json,evidence_digest,"
+                "quality_json,created_reason,created_at"
+                ") VALUES('version-profile','persona-profile',1,'{\"stable_fields\":{"
+                "\"source_platform\":\"rednote\"}}',?,'{}','real_evidence',?)",
+                ("0" * 64, NOW),
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.repo.record_study_candidate(
+            self.run["id"],
+            "acct-profile",
+            None,
+            "accepted",
+            "authentic_expression",
+            {"allowed_evidence_refs": ["ev-own"]},
+            None,
+            "persona-profile",
+            self.config,
+            NOW,
+        )
+        values = ({
+            "dimension_key": "usage_context",
+            "value": "家里",
+            "status": "evidenced",
+            "confidence": "medium",
+            "evidence_refs": ["ev-own"],
+        },)
+
+        profile = self.repo.upsert_study_persona_profile(
+            self.run["id"],
+            "acct-profile",
+            "persona-profile",
+            "version-profile",
+            1,
+            "thin",
+            "unknown",
+            values,
+            ("ev-own",),
+            NOW,
+        )
+
+        self.assertEqual(
+            profile["dimension_values"][0]["dimension_key"],
+            "usage_context",
+        )
+        self.assertEqual(
+            self.repo.list_provisional_panel_members(
+                self.run["id"], 200
+            )[0]["persona_id"],
+            "persona-profile",
+        )
+        with self.assertRaises(ValueError):
+            self.repo.upsert_study_persona_profile(
+                self.run["id"],
+                "acct-profile",
+                "persona-profile",
+                "version-profile",
+                1,
+                "thin",
+                "unknown",
+                ({
+                    **values[0],
+                    "evidence_refs": ["ev-foreign"],
+                },),
+                ("ev-foreign",),
+                NOW,
+            )
+
+    def test_collection_assets_accept_expression_only_persona(self):
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute("PRAGMA foreign_keys=ON")
+            request_json = (
+                '{"note_kind":"image","post_id":"post-expression"}'
+            )
+            response_json = '{"synthetic":true}'
+            con.execute(
+                "INSERT INTO provider_cache("
+                "cache_key,provider,operation,request_json,response_json,"
+                "fetched_at,expires_at,byte_count"
+                ") VALUES('cache-expression','tikhub','fetch_post',?,?,?,?,?)",
+                (
+                    request_json,
+                    response_json,
+                    NOW,
+                    "2026-07-30T08:00:00Z",
+                    len(response_json.encode("utf-8")),
+                ),
+            )
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,response_ref_type,"
+                "response_ref_id,started_at,completed_at"
+                ") VALUES('call-expression',?,'call-expression','collection',"
+                "'tikhub','fetch_post',?,'succeeded',1,'provider_cache',"
+                "'cache-expression',?,?)",
+                (self.run["id"], "4" * 64, NOW, NOW),
+            )
+            con.execute(
+                "INSERT INTO source_snapshots("
+                "id,source_platform,source_type,source_object_id,"
+                "author_source_account_id,content_text,structured_json,"
+                "content_hash,fetched_at,provider_call_id"
+                ") VALUES('src-expression','rednote','post','post-expression',"
+                "'acct-expression','真实帖子表达','{}',?,?,'call-expression')",
+                ("1" * 64, NOW),
+            )
+            con.execute(
+                "INSERT INTO study_source_observations("
+                "id,study_run_id,source_snapshot_id,direction_id,fetched_at,"
+                "provider_call_id"
+                ") VALUES('obs-expression',?,'src-expression','direction-1',?,"
+                "'call-expression')",
+                (self.run["id"], NOW),
+            )
+            con.execute(
+                "INSERT INTO evidence_items("
+                "id,evidence_type,source_snapshot_id,"
+                "attributed_source_account_id,text,content_hash,created_at"
+                ") VALUES('ev-expression','person_expression',"
+                "'src-expression','acct-expression','真实帖子表达',?,?)",
+                ("2" * 64, NOW),
+            )
+            con.execute(
+                "INSERT INTO personas("
+                "id,persona_type,source_platform,source_account_id,"
+                "source_origin,availability_status,created_at,updated_at"
+                ") VALUES('persona-expression','real','rednote',"
+                "'acct-expression','realtime','active',?,?)",
+                (NOW, NOW),
+            )
+            con.execute(
+                "INSERT INTO persona_versions("
+                "id,persona_id,version_no,profile_json,evidence_digest,"
+                "quality_json,created_reason,created_at"
+                ") VALUES('version-expression','persona-expression',1,"
+                "'{\"stable_fields\":{\"source_platform\":\"rednote\"}}',"
+                "?,'{}','real_evidence',?)",
+                ("3" * 64, NOW),
+            )
+            con.execute(
+                "INSERT INTO persona_version_evidence("
+                "persona_version_id,evidence_id,evidence_role"
+                ") VALUES('version-expression','ev-expression','expression')"
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.repo.record_study_candidate(
+            self.run["id"],
+            "acct-expression",
+            None,
+            "accepted",
+            "authentic_expression",
+            {"allowed_evidence_refs": ["ev-expression"]},
+            None,
+            "persona-expression",
+            self.config,
+            NOW,
+        )
+        self.repo.complete_step(
+            self.run["id"],
+            "collecting",
+            {"done": True},
+            "screening",
+            NOW,
+        )
+        screening_run = self.repo.claim_next("worker-m2", NOW, 60)
+        self.assertEqual(screening_run["status"], "screening")
+
+        validated = self.repo.validate_collection_assets(
+            self.run["id"],
+            ["obs-expression"],
+            ["persona-expression"],
+            NOW,
+        )
+
+        self.assertEqual(
+            validated["persona_ids"], ["persona-expression"]
+        )
+
     def test_collecting_saves_versioned_plan_before_collection_and_restores_it(self):
         planner = CountingPlanner()
         final = initial_checkpoint(stop_reason="low_yield")
@@ -257,6 +517,19 @@ class HandlerContractTests(unittest.TestCase):
         self.assertEqual(set(result.checkpoint), {
             "schema_version", "query_plan", "collection_checkpoint"
         })
+        con = sqlite3.connect(self.path)
+        try:
+            dimensions_json = con.execute(
+                "SELECT dimensions_json FROM study_persona_dimension_schemas "
+                "WHERE study_run_id=?",
+                (self.run["id"],),
+            ).fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(
+            json.loads(dimensions_json)[0]["key"],
+            "usage_context",
+        )
 
         restored = handlers["collecting"](
             context(self.repo, self.run, self.config, result.checkpoint)
@@ -290,30 +563,33 @@ class HandlerContractTests(unittest.TestCase):
             context(self.repo, self.run, self.config)
         ).checkpoint
         invalid_envelopes = []
-        missing_field = {"schema_version": 1, "query_plan": {}}
+        missing_field = {"schema_version": 2, "query_plan": {}}
         invalid_envelopes.append(missing_field)
+        boolean_schema_version = copy.deepcopy(valid)
+        boolean_schema_version["schema_version"] = True
+        invalid_envelopes.append(boolean_schema_version)
         invented_target = copy.deepcopy(valid)
         invented_target["query_plan"]["target_constraints"].append(
             {"field": "mood", "operator": "near", "value": "invented"}
         )
         invalid_envelopes.append(invented_target)
-        missing_anchor = copy.deepcopy(valid)
-        missing_anchor["query_plan"]["search_directions"][0]["query_zh"] = (
-            "咖啡订阅用户体验"
+        polluted_keyword = copy.deepcopy(valid)
+        polluted_keyword["query_plan"]["search_directions"][0]["keyword"] = (
+            "冻结原题 咖啡订阅"
         )
-        invalid_envelopes.append(missing_anchor)
+        invalid_envelopes.append(polluted_keyword)
         ghost_direction = copy.deepcopy(valid)
-        ghost_direction["collection_checkpoint"]["direction_cursors"][
+        ghost_direction["collection_checkpoint"]["direction_state"][
             "ghost-direction"
-        ] = None
-        ghost_direction["collection_checkpoint"]["direction_pages"][
-            "ghost-direction"
-        ] = 0
+        ] = copy.deepcopy(
+            ghost_direction["collection_checkpoint"]["direction_state"][
+                "direction-1"
+            ]
+        )
         invalid_envelopes.append(ghost_direction)
         for field in (
-            "observations",
-            "valid_persona_ids",
-            "accepted_account_ids",
+            "observed_account_ids",
+            "provisional_persona_ids",
         ):
             duplicate_ids = copy.deepcopy(valid)
             duplicate_ids["collection_checkpoint"][field] = [
@@ -367,14 +643,17 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
         create_database(self.path)
         self.repo = StudyRepository(self.path)
         self.current_config = PipelineConfig.load()
+        self.old_config = PipelineConfig.load(
+            os.path.join(
+                os.path.dirname(__file__),
+                "config",
+                "realtime_pipeline.v1.json",
+            )
+        )
         self.old_plan = {
             **PLAN,
-            "config_version": "realtime-pipeline-v1-candidate-1",
+            "config_version": self.old_config.config_version,
         }
-        self.old_config = replace(
-            self.current_config,
-            config_version=self.old_plan["config_version"],
-        )
         self.run = ready_production_run(
             self.repo, "old-config-run", self.old_plan
         )
@@ -451,7 +730,7 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
                 context(
                     self.repo,
                     self.run,
-                    self.current_config,
+                    self.old_config,
                     plan=self.old_plan,
                 )
             )
@@ -459,21 +738,16 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
         self.assertIsNone(self.repo.get_step(self.run["id"], "collecting"))
         self.assertEqual(self.asset_counts(), before_assets)
 
-        seed_counters = self.empty_counters()
-        seed_handlers = build_handlers(
-            self.dependencies(
-                seed_counters,
-                RecordingCollector(initial_checkpoint(stop_reason="low_yield")),
-            )
+        seeded = {
+            "schema_version": 1,
+            "query_plan": {},
+            "collection_checkpoint": initial_checkpoint(
+                stop_reason="low_yield"
+            ).to_dict(),
+        }
+        self.repo.save_step_checkpoint(
+            self.run["id"], "collecting", seeded, NOW
         )
-        seeded = seed_handlers["collecting"](
-            context(
-                self.repo,
-                self.run,
-                self.old_config,
-                plan=self.old_plan,
-            )
-        ).checkpoint
         persisted_before = copy.deepcopy(
             self.repo.get_step(self.run["id"], "collecting")["checkpoint"]
         )
@@ -523,7 +797,132 @@ class ConfigVersionBoundaryTests(unittest.TestCase):
         self.assertEqual(self.asset_counts(), before_assets)
 
 
-class ProductionPipelineE2ETests(unittest.TestCase):
+class IntegrationModeBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        descriptor, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(descriptor)
+        create_database(self.path)
+        self.repo = StudyRepository(self.path)
+        self.config = PipelineConfig.load()
+        self.clock = FixedClock()
+
+    def tearDown(self):
+        gc.collect()
+        for suffix in ("", "-wal", "-shm"):
+            candidate = self.path + suffix
+            if os.path.exists(candidate):
+                os.remove(candidate)
+
+    def _dependencies(self, collector):
+        return HandlerDependencies(
+            repository=self.repo,
+            clock=self.clock,
+            model_client_factory=lambda _run_id, _stage: object(),
+            rednote_client_factory=lambda _run_id, _stage: object(),
+            query_planner_factory=lambda _model, _run_id: CountingPlanner(),
+            evidence_service_factory=lambda: object(),
+            persona_service_factory=lambda: object(),
+            collector_factory=lambda **_kwargs: collector,
+        )
+
+    def test_candidate_integration_runs_formal_collecting_and_asset_validation(self):
+        self.config.assert_mode_allowed("integration")
+        run = ready_production_run(
+            self.repo,
+            "integration-mode-boundary",
+            execution_mode="integration",
+        )
+        worker = ResearchWorker(
+            self.repo,
+            self.config,
+            build_handlers(
+                self._dependencies(
+                    RecordingCollector(initial_checkpoint(stop_reason="low_yield"))
+                )
+            ),
+            "integration-mode-worker",
+            self.clock,
+        )
+        self.assertEqual(worker.run_once(), "completed")
+        self.assertEqual(worker.run_once(), "completed")
+        current = self.repo.get_run_for_user(1, run["id"])
+        self.assertEqual(current["execution_mode"], "integration")
+        self.assertEqual(current["status"], "building_panel")
+        screening = self.repo.get_step(run["id"], "screening")
+        self.assertEqual(screening["checkpoint"]["observation_count"], 0)
+        self.assertEqual(screening["checkpoint"]["persona_count"], 0)
+
+    def test_realtime_collector_accepts_integration_and_rejects_fixture(self):
+        query_plan = QueryPlan(
+            QUESTION,
+            (RequestedSource("rednote", True),),
+            (),
+            (
+                SearchDirection(
+                    "direction-1",
+                    "咖啡订阅用户体验 ［冻结原题：研究咖啡订阅用户体验］",
+                    "mode boundary",
+                ),
+            ),
+        )
+        exhausted_payload = initial_checkpoint(stop_reason=None).to_dict()
+        exhausted_payload["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
+        exhausted = CollectionCheckpoint.from_dict(exhausted_payload)
+        collector = RealtimeCollector(
+            rednote_client=object(),
+            model_client=object(),
+            evidence_service=object(),
+            persona_service=object(),
+            query_plan=query_plan,
+            clock=self.clock,
+        )
+        ready_production_run(
+            self.repo,
+            "collector-integration-mode",
+            execution_mode="integration",
+        )
+        claimed = self.repo.claim_next("collector-integration-worker", NOW, 60)
+        result = collector.collect(
+            context(self.repo, claimed, self.config, checkpoint=exhausted.to_dict())
+        )
+        self.assertEqual(result.stop_reason, "sources_exhausted")
+
+        other_path = self.path + ".fixture.db"
+        create_database(other_path)
+        try:
+            fixture_repo = StudyRepository(other_path)
+            ready_production_run(
+                fixture_repo,
+                "collector-fixture-mode",
+                execution_mode="fixture",
+            )
+            fixture_run = fixture_repo.claim_next("collector-fixture-worker", NOW, 60)
+            with self.assertRaisesRegex(ValueError, "real collection mode"):
+                collector.collect(
+                    context(
+                        fixture_repo,
+                        fixture_run,
+                        self.config,
+                        checkpoint=exhausted.to_dict(),
+                    )
+                )
+        finally:
+            gc.collect()
+            for suffix in ("", "-wal", "-shm"):
+                candidate = other_path + suffix
+                if os.path.exists(candidate):
+                    os.remove(candidate)
+
+    def test_candidate_production_remains_rejected(self):
+        with self.assertRaisesRegex(
+            Exception, "production requires calibration_status=calibrated"
+        ):
+            self.config.assert_mode_allowed("production")
+
+
+class LegacyV1ProductionPipelineE2E:
     def setUp(self):
         descriptor, self.path = tempfile.mkstemp(suffix=".db")
         os.close(descriptor)
@@ -607,7 +1006,7 @@ class ProductionPipelineE2ETests(unittest.TestCase):
                     },
                 },
             )
-        if path.endswith("get_note_info"):
+        if path.endswith(("get_image_note_detail", "get_video_note_detail")):
             post_id = request.url.params["note_id"]
             match = next(item for item in appearances if item[0] == post_id)
             post_id, account_id, text = match

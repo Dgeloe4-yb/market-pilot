@@ -5,21 +5,23 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
 
 class PipelineConfigError(ValueError):
-    """Raised when a pipeline configuration does not match the v1 schema."""
+    """Raised when a pipeline configuration does not match a supported schema."""
 
 
 class ConfigNotCalibrated(PipelineConfigError):
     """Raised when production is requested with a non-calibrated configuration."""
 
 
-_DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "realtime_pipeline.v1.json"
+_DEFAULT_PATH = Path(__file__).resolve().parents[1] / "config" / "realtime_pipeline.v2.json"
 _ALLOWED_STATUSES = (
     "queued",
     "collecting",
@@ -32,7 +34,7 @@ _ALLOWED_STATUSES = (
     "cancelled",
     "failed",
 )
-_SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] = {
+_V1_SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] = {
     "panel": {"target_size": int},
     "worker": {"lease_seconds": int, "heartbeat_seconds": int, "poll_seconds": int},
     "query_planner": {
@@ -63,7 +65,86 @@ _SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] = {
     "retrieval": {"fts_tokenizer": str, "candidate_limit": int, "ambiguous_llm_limit": int},
     "presentation": {"representative_response_count": int, "response_page_size": int},
 }
-_TOP_LEVEL_KEYS = frozenset({"schema_version", "config_version", "calibration_status", "allowed_statuses", *_SECTION_SCHEMAS})
+_V2_SECTION_SCHEMAS: dict[str, dict[str, type[int] | type[float] | type[str]]] = {
+    "panel": {"target_size": int},
+    "worker": {"lease_seconds": int, "heartbeat_seconds": int, "poll_seconds": int},
+    "query_planner": {
+        "max_directions": int,
+        "max_persona_dimensions": int,
+        "max_tokens": int,
+    },
+    "candidate_profile": {
+        "max_candidates_per_batch": int,
+        "max_input_tokens": int,
+        "max_output_tokens": int,
+    },
+    "scheduler": {
+        "initial_posts_per_direction": int,
+        "post_probe_target": int,
+        "max_initial_comment_pages_per_post": int,
+        "max_comment_pages_per_post": int,
+        "max_posts_per_run": int,
+    },
+    "collection": {
+        "time_limit_seconds": int,
+        "valid_persona_limit": int,
+    },
+    "rednote": {
+        "max_concurrency": int,
+        "timeout_seconds": int,
+        "max_retries": int,
+    },
+    "model": {
+        "max_concurrency": int,
+        "timeout_seconds": int,
+        "max_retries": int,
+        "response_max_tokens": int,
+        "response_temperature": float,
+        "report_max_tokens": int,
+        "report_temperature": float,
+    },
+    "budget": {
+        "soft_provider_calls": int,
+        "hard_provider_calls": int,
+        "soft_model_calls": int,
+        "hard_model_calls": int,
+        "hard_input_tokens": int,
+        "hard_output_tokens": int,
+    },
+    "retention": {
+        "candidate_days": int,
+        "raw_response_days": int,
+        "temporary_file_days": int,
+        "ephemeral_byte_budget": int,
+    },
+    "quality": {
+        "minimum_score": float,
+        "richness_weight": float,
+        "expression_weight": float,
+        "identity_weight": float,
+        "attribution_weight": float,
+    },
+    "retrieval": {
+        "fts_tokenizer": str,
+        "candidate_limit": int,
+        "ambiguous_llm_limit": int,
+    },
+    "presentation": {
+        "representative_response_count": int,
+        "response_page_size": int,
+    },
+}
+_SECTION_SCHEMAS_BY_VERSION = {
+    1: _V1_SECTION_SCHEMAS,
+    2: _V2_SECTION_SCHEMAS,
+}
+_CALIBRATION_AUDIT_KEYS = frozenset(
+    {"calibrated_from_run_id", "metrics_sha256", "labels_sha256", "generated_at"}
+)
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_UTC_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"
+)
 
 
 @dataclass(frozen=True)
@@ -84,6 +165,10 @@ class PipelineConfig:
     schema_version: int
     config_version: str
     calibration_status: Literal["candidate", "calibrated"]
+    calibrated_from_run_id: str | None
+    metrics_sha256: str | None
+    labels_sha256: str | None
+    generated_at: str | None
     allowed_statuses: tuple[str, ...]
     panel: ConfigSection
     worker: ConfigSection
@@ -96,6 +181,8 @@ class PipelineConfig:
     quality: ConfigSection
     retrieval: ConfigSection
     presentation: ConfigSection
+    candidate_profile: ConfigSection | None
+    scheduler: ConfigSection | None
 
     @classmethod
     def load(cls, path: str | None = None) -> PipelineConfig:
@@ -118,16 +205,55 @@ class PipelineConfig:
     def _from_payload(cls, payload: Any) -> PipelineConfig:
         if not isinstance(payload, dict):
             raise PipelineConfigError("pipeline config must be a JSON object")
-        if set(payload) != _TOP_LEVEL_KEYS:
-            unexpected = sorted(set(payload) - _TOP_LEVEL_KEYS)
-            missing = sorted(_TOP_LEVEL_KEYS - set(payload))
+        calibration_status = payload.get("calibration_status")
+        if calibration_status not in {"candidate", "calibrated"}:
+            raise PipelineConfigError("calibration_status must be candidate or calibrated")
+
+        schema_version = payload.get("schema_version")
+        if type(schema_version) is not int or schema_version not in _SECTION_SCHEMAS_BY_VERSION:
+            raise PipelineConfigError("schema_version must be 1 or 2")
+        section_schemas = _SECTION_SCHEMAS_BY_VERSION[schema_version]
+        expected_keys = frozenset(
+            {
+                "schema_version",
+                "config_version",
+                "calibration_status",
+                "allowed_statuses",
+                *section_schemas,
+            }
+        )
+        if calibration_status == "calibrated":
+            expected_keys |= _CALIBRATION_AUDIT_KEYS
+        if set(payload) != expected_keys:
+            unexpected = sorted(set(payload) - expected_keys)
+            missing = sorted(expected_keys - set(payload))
             raise PipelineConfigError(f"pipeline config keys mismatch; unexpected={unexpected}, missing={missing}")
-        if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
-            raise PipelineConfigError("schema_version must be 1")
         if not isinstance(payload["config_version"], str) or not payload["config_version"]:
             raise PipelineConfigError("config_version must be a non-empty string")
-        if payload["calibration_status"] not in {"candidate", "calibrated"}:
-            raise PipelineConfigError("calibration_status must be candidate or calibrated")
+
+        audit = {
+            "calibrated_from_run_id": None,
+            "metrics_sha256": None,
+            "labels_sha256": None,
+            "generated_at": None,
+        }
+        if calibration_status == "calibrated":
+            run_id = payload["calibrated_from_run_id"]
+            if not isinstance(run_id, str) or not run_id.strip():
+                raise PipelineConfigError("calibrated_from_run_id must be a non-empty string")
+            for field in ("metrics_sha256", "labels_sha256"):
+                if not isinstance(payload[field], str) or not _SHA256_RE.fullmatch(payload[field]):
+                    raise PipelineConfigError(f"{field} must be a lowercase SHA-256 hex digest")
+            generated_at = payload["generated_at"]
+            if not isinstance(generated_at, str) or not _UTC_TIMESTAMP_RE.fullmatch(generated_at):
+                raise PipelineConfigError("generated_at must be a strict UTC ISO-8601 timestamp")
+            try:
+                parsed_generated_at = datetime.fromisoformat(generated_at[:-1] + "+00:00")
+            except ValueError as exc:
+                raise PipelineConfigError("generated_at must be a strict UTC ISO-8601 timestamp") from exc
+            if parsed_generated_at.tzinfo != timezone.utc:
+                raise PipelineConfigError("generated_at must be UTC")
+            audit = {field: payload[field] for field in _CALIBRATION_AUDIT_KEYS}
 
         statuses = payload["allowed_statuses"]
         if not isinstance(statuses, list) or not all(isinstance(status, str) for status in statuses):
@@ -137,17 +263,23 @@ class PipelineConfig:
         if "paused" in statuses or set(statuses) != set(_ALLOWED_STATUSES):
             raise PipelineConfigError("allowed_statuses must contain only the v1 pipeline states")
 
-        sections = {name: _parse_section(name, payload[name], schema) for name, schema in _SECTION_SCHEMAS.items()}
+        sections = {
+            name: _parse_section(name, payload[name], schema)
+            for name, schema in section_schemas.items()
+        }
         if sections["panel"].target_size != 200:
             raise PipelineConfigError("panel.target_size must be 200")
         if sections["collection"].valid_persona_limit > sections["panel"].target_size:
             raise PipelineConfigError(
                 "collection.valid_persona_limit must not exceed panel.target_size"
             )
+        sections.setdefault("candidate_profile", None)
+        sections.setdefault("scheduler", None)
         return cls(
             schema_version=payload["schema_version"],
             config_version=payload["config_version"],
             calibration_status=payload["calibration_status"],
+            **audit,
             allowed_statuses=tuple(statuses),
             **sections,
         )
@@ -166,13 +298,13 @@ class PipelineConfig:
             raise ConfigNotCalibrated("production requires calibration_status=calibrated")
 
     def raw_magic_number_paths(self) -> list[str]:
-        """All v1 tunables are sourced from this configuration file."""
+        """All supported tunables are sourced from one versioned configuration."""
         return []
 
 
 def _parse_section(name: str, value: Any, schema: dict[str, type[int] | type[float] | type[str]]) -> ConfigSection:
     if not isinstance(value, dict) or set(value) != set(schema):
-        raise PipelineConfigError(f"{name} must contain exactly its v1 fields")
+        raise PipelineConfigError(f"{name} must contain exactly its versioned fields")
     parsed: dict[str, int | float | str] = {}
     for field, expected_type in schema.items():
         field_value = value[field]
@@ -182,7 +314,8 @@ def _parse_section(name: str, value: Any, schema: dict[str, type[int] | type[flo
             valid = type(field_value) is expected_type
         if not valid:
             raise PipelineConfigError(f"{name}.{field} has the wrong type")
-        if isinstance(field_value, (int, float)) and field_value <= 0:
+        zero_allowed = name == "quality" and field == "richness_weight" and field_value == 0
+        if isinstance(field_value, (int, float)) and field_value <= 0 and not zero_allowed:
             raise PipelineConfigError(f"{name}.{field} must be positive")
         if isinstance(field_value, str) and not field_value:
             raise PipelineConfigError(f"{name}.{field} must be non-empty")

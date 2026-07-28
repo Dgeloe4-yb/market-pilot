@@ -22,6 +22,29 @@ PUBLIC_STEP_IDS = (
 PUBLIC_STEP_STATUSES = frozenset(
     {"waiting", "running", "completed", "limited", "failed", "cancelled"}
 )
+PUBLIC_METRIC_KEYS = frozenset(
+    {
+        "direction_count",
+        "probed_direction_count",
+        "active_direction_index",
+        "content_count",
+        "comment_page_count",
+        "evidence_count",
+        "candidate_count",
+        "usable_candidate_count",
+        "accepted_count",
+        "ambiguous_count",
+        "rejected_count",
+        "panel_actual",
+        "response_count",
+        "response_success_count",
+        "response_failure_count",
+        "finding_count",
+        "finding_link_count",
+        "source_call_count",
+        "model_call_count",
+    }
+)
 
 _TERMINAL_RUN_STATUSES = frozenset({"report_ready", "cancelled", "failed"})
 _RUN_TO_PUBLIC_STEP = {
@@ -57,6 +80,7 @@ _PRIVATE_KEYS = frozenset(
 _PROVIDER_NAMES = ("tikhub", "deepseek")
 _PUBLIC_STOP_REASONS = {
     "target_reached": "target_reached",
+    "post_cap": "collection_limit_reached",
     "soft_budget": "collection_limit_reached",
     "hard_budget": "collection_limit_reached",
     "time_limit": "time_limit_reached",
@@ -279,6 +303,26 @@ def project_public_progress(
     if not isinstance(directions, list) and isinstance(query_plan, Mapping):
         directions = query_plan.get("search_directions")
     direction_count = len(directions) if isinstance(directions, list) else 0
+    collecting = _collection_payload(collecting_checkpoint)
+    direction_state = collecting.get("direction_state")
+    if isinstance(direction_state, Mapping):
+        probed_direction_count = sum(
+            isinstance(state, Mapping)
+            and (
+                int(state.get("search_pages") or 0) > 0
+                or bool(state.get("processed_post_ids"))
+            )
+            for state in direction_state.values()
+        )
+    else:
+        observed_direction_count = _counts(
+            con,
+            "SELECT COUNT(DISTINCT direction_id) AS value "
+            "FROM study_source_observations WHERE study_run_id=?",
+            (run_id,),
+        )
+        probed_direction_count = int(observed_direction_count.get("value") or 0)
+    active_direction_index = int(probed_direction_count)
 
     source_counts = _counts(
         con,
@@ -347,12 +391,54 @@ def project_public_progress(
         """,
         (run_id,),
     )
+    table_names = {
+        row[0]
+        for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+    usable_candidate_count = int(candidate_counts.get("accepted_count") or 0)
+    if "study_persona_profiles" in table_names:
+        usable_candidate_count = int(
+            _counts(
+                con,
+                "SELECT COUNT(*) AS value FROM study_persona_profiles "
+                "WHERE study_run_id=?",
+                (run_id,),
+            ).get("value")
+            or 0
+        )
+    source_call_count = 0
+    model_call_count = 0
+    if "provider_calls" in table_names:
+        call_counts = _counts(
+            con,
+            """
+            SELECT
+              SUM(CASE WHEN operation IN (
+                'search_posts','fetch_post','fetch_comments','fetch_account'
+              ) THEN 1 ELSE 0 END) AS source_call_count,
+              SUM(CASE WHEN operation IN (
+                'query_plan','candidate_profile_batch',
+                'persona_response','report_compose'
+              ) THEN 1 ELSE 0 END) AS model_call_count
+            FROM provider_calls
+            WHERE study_run_id=?
+            """,
+            (run_id,),
+        )
+        source_call_count = int(call_counts.get("source_call_count") or 0)
+        model_call_count = int(call_counts.get("model_call_count") or 0)
 
     metrics = {
         "direction_count": int(direction_count),
+        "probed_direction_count": int(probed_direction_count),
+        "active_direction_index": active_direction_index,
         "content_count": int(source_counts.get("content_count") or 0),
+        "comment_page_count": int(collecting.get("comment_page_count") or 0),
         "evidence_count": int(source_counts.get("evidence_count") or 0),
         "candidate_count": int(candidate_counts.get("candidate_count") or 0),
+        "usable_candidate_count": usable_candidate_count,
         "accepted_count": int(candidate_counts.get("accepted_count") or 0),
         "ambiguous_count": int(candidate_counts.get("ambiguous_count") or 0),
         "rejected_count": int(candidate_counts.get("rejected_count") or 0),
@@ -365,6 +451,8 @@ def project_public_progress(
         ),
         "finding_count": int(finding_counts.get("finding_count") or 0),
         "finding_link_count": int(finding_counts.get("finding_link_count") or 0),
+        "source_call_count": source_call_count,
+        "model_call_count": model_call_count,
     }
 
     product_target = int(panel.get("target_size") or 200)
@@ -374,11 +462,11 @@ def project_public_progress(
         else product_target
     )
     actual_size = int(panel.get("actual_size") or metrics["accepted_count"])
+    metrics["panel_actual"] = actual_size
     target_met = actual_size >= run_target
     report_available = run.get("report_id") is not None
     panel_available = bool(panel)
 
-    collecting = _collection_payload(collecting_checkpoint)
     internal_stop_reason = collecting.get("stop_reason")
     public_stop_reason = _PUBLIC_STOP_REASONS.get(str(internal_stop_reason))
 
@@ -539,6 +627,15 @@ def project_public_progress(
             "target_met": target_met,
         },
         "metrics": metrics,
+        "coverage": {
+            "image_posts_only": collecting.get("schema_version") == 2,
+            "comment_sort": (
+                "like_count"
+                if collecting.get("schema_version") == 2
+                else "unknown"
+            ),
+            "independent_reply_pagination": False,
+        },
         "collection_stop_reason": public_stop_reason,
         "recent_items": _recent_items(con, run_id),
     }
@@ -583,6 +680,21 @@ def validate_public_progress(snapshot: Any) -> dict[str, Any]:
         raise ValueError("public progress must be an object")
     value = dict(snapshot)
     _validate_no_private_values(value)
+    if set(value) != {
+        "study_run_id",
+        "revision",
+        "mode",
+        "current_step_id",
+        "updated_at",
+        "steps",
+        "tabs",
+        "sample",
+        "metrics",
+        "coverage",
+        "collection_stop_reason",
+        "recent_items",
+    }:
+        raise ValueError("public progress contains unknown fields")
 
     revision = value.get("revision")
     if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
@@ -611,6 +723,23 @@ def validate_public_progress(snapshot: Any) -> dict[str, Any]:
         _validate_metrics(step["metrics"], f"step {step['id']}")
 
     _validate_metrics(value.get("metrics"), "metrics")
+    if set(value["metrics"]) != PUBLIC_METRIC_KEYS:
+        raise ValueError("public progress metrics do not match the contract")
+    coverage = value.get("coverage")
+    if not isinstance(coverage, Mapping) or set(coverage) != {
+        "image_posts_only",
+        "comment_sort",
+        "independent_reply_pagination",
+    }:
+        raise ValueError("invalid collection coverage")
+    if not isinstance(coverage["image_posts_only"], bool):
+        raise ValueError("coverage.image_posts_only must be boolean")
+    if coverage["comment_sort"] not in {"like_count", "unknown"}:
+        raise ValueError("coverage.comment_sort is invalid")
+    if not isinstance(coverage["independent_reply_pagination"], bool):
+        raise ValueError(
+            "coverage.independent_reply_pagination must be boolean"
+        )
     sample = value.get("sample")
     if not isinstance(sample, Mapping) or set(sample) != {
         "product_target",

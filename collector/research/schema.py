@@ -685,6 +685,293 @@ _MIGRATION_004 = (
 )
 
 
+_MIGRATION_005 = (
+    "ALTER TABLE persona_library_memberships ADD COLUMN archived_at TEXT",
+    "DROP TRIGGER IF EXISTS personas_identity_no_update",
+    """
+    CREATE TRIGGER personas_identity_no_update
+    BEFORE UPDATE ON personas
+    WHEN old.id IS NOT new.id
+      OR old.persona_type IS NOT new.persona_type
+      OR old.owner_user_id IS NOT new.owner_user_id
+      OR old.source_platform IS NOT new.source_platform
+      OR old.source_account_id IS NOT new.source_account_id
+      OR (
+        old.source_origin IS NOT new.source_origin
+        AND NOT (
+          old.persona_type='real'
+          AND new.persona_type='real'
+          AND old.source_origin='historical_import'
+          AND new.source_origin='realtime'
+        )
+      )
+      OR old.created_at IS NOT new.created_at
+    BEGIN
+      SELECT RAISE(ABORT,'persona identity is immutable');
+    END
+    """,
+    """
+    CREATE TABLE legacy_import_batches(
+      id TEXT PRIMARY KEY,
+      source_path_hash TEXT NOT NULL CHECK(length(source_path_hash)=64),
+      source_db_hash TEXT NOT NULL CHECK(length(source_db_hash)=64),
+      status TEXT NOT NULL CHECK(status IN ('draft','validated','approved','imported','withdrawn')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      imported_at TEXT,
+      withdrawn_at TEXT,
+      UNIQUE(source_db_hash)
+    )
+    """,
+    """
+    CREATE TABLE legacy_import_items(
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      source_ref_hash TEXT NOT NULL CHECK(length(source_ref_hash)=64),
+      revalidation_status TEXT NOT NULL CHECK(revalidation_status IN ('pending','valid','rejected')),
+      rejection_reason_code TEXT,
+      proposed_profile_json TEXT NOT NULL CHECK(json_valid(proposed_profile_json)),
+      proposed_evidence_json TEXT NOT NULL CHECK(json_valid(proposed_evidence_json)),
+      revalidated_source_account_id TEXT,
+      revalidated_account_snapshot_id TEXT,
+      revalidated_evidence_ids_json TEXT NOT NULL DEFAULT '[]'
+        CHECK(json_valid(revalidated_evidence_ids_json)
+              AND json_type(revalidated_evidence_ids_json)='array'),
+      imported_persona_id TEXT,
+      imported_persona_version_id TEXT,
+      UNIQUE(batch_id,source_ref_hash),
+      CHECK(
+        (revalidation_status='pending'
+          AND rejection_reason_code IS NULL
+          AND revalidated_source_account_id IS NULL
+          AND revalidated_account_snapshot_id IS NULL
+          AND json_array_length(revalidated_evidence_ids_json)=0)
+        OR (revalidation_status='rejected'
+          AND rejection_reason_code IS NOT NULL
+          AND revalidated_source_account_id IS NULL
+          AND revalidated_account_snapshot_id IS NULL
+          AND json_array_length(revalidated_evidence_ids_json)=0)
+        OR (revalidation_status='valid'
+          AND rejection_reason_code IS NULL
+          AND revalidated_source_account_id IS NOT NULL
+          AND revalidated_account_snapshot_id IS NOT NULL
+          AND json_array_length(revalidated_evidence_ids_json)>=2)
+      ),
+      FOREIGN KEY(batch_id) REFERENCES legacy_import_batches(id),
+      FOREIGN KEY(revalidated_account_snapshot_id) REFERENCES source_snapshots(id),
+      FOREIGN KEY(imported_persona_id) REFERENCES personas(id),
+      FOREIGN KEY(imported_persona_version_id) REFERENCES persona_versions(id)
+    )
+    """,
+    """
+    CREATE TABLE legacy_import_reviews(
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      reviewer_user_id INTEGER NOT NULL,
+      decision TEXT NOT NULL CHECK(decision IN ('approve','withdraw')),
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(batch_id) REFERENCES legacy_import_batches(id),
+      FOREIGN KEY(reviewer_user_id) REFERENCES app_users(id)
+    )
+    """,
+    """
+    CREATE TABLE legacy_persona_provenance(
+      batch_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      persona_id TEXT NOT NULL,
+      persona_version_id TEXT NOT NULL,
+      active INTEGER NOT NULL CHECK(active IN (0,1)),
+      PRIMARY KEY(batch_id,item_id),
+      FOREIGN KEY(batch_id) REFERENCES legacy_import_batches(id),
+      FOREIGN KEY(item_id) REFERENCES legacy_import_items(id),
+      FOREIGN KEY(persona_id) REFERENCES personas(id),
+      FOREIGN KEY(persona_version_id) REFERENCES persona_versions(id)
+    )
+    """,
+    """
+    CREATE TRIGGER legacy_import_reviews_no_update
+    BEFORE UPDATE ON legacy_import_reviews
+    BEGIN
+      SELECT RAISE(ABORT,'legacy import reviews are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_import_reviews_no_delete
+    BEFORE DELETE ON legacy_import_reviews
+    BEGIN
+      SELECT RAISE(ABORT,'legacy import reviews are immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_provenance_requires_approved_batch
+    BEFORE INSERT ON legacy_persona_provenance
+    WHEN NOT EXISTS(
+      SELECT 1
+      FROM legacy_import_batches batch
+      JOIN legacy_import_items item ON item.batch_id=batch.id
+      WHERE batch.id=new.batch_id
+        AND item.id=new.item_id
+        AND item.revalidation_status='valid'
+        AND item.imported_persona_id=new.persona_id
+        AND item.imported_persona_version_id=new.persona_version_id
+        AND batch.status IN ('approved','imported')
+        AND EXISTS(
+          SELECT 1 FROM personas persona
+          WHERE persona.id=new.persona_id
+            AND persona.source_platform='rednote'
+            AND persona.source_account_id=item.revalidated_source_account_id
+        )
+        AND EXISTS(
+          SELECT 1 FROM persona_versions version
+          WHERE version.id=new.persona_version_id
+            AND version.persona_id=new.persona_id
+        )
+        AND NOT EXISTS(
+          SELECT 1 FROM json_each(item.revalidated_evidence_ids_json) selected
+          WHERE NOT EXISTS(
+            SELECT 1 FROM persona_version_evidence link
+            WHERE link.persona_version_id=new.persona_version_id
+              AND link.evidence_id=selected.value
+          )
+        )
+        AND NOT EXISTS(
+          SELECT 1 FROM persona_version_evidence link
+          WHERE link.persona_version_id=new.persona_version_id
+            AND NOT EXISTS(
+              SELECT 1 FROM json_each(item.revalidated_evidence_ids_json) selected
+              WHERE selected.value=link.evidence_id
+            )
+        )
+        AND (
+          SELECT COUNT(*) FROM persona_version_evidence link
+          WHERE link.persona_version_id=new.persona_version_id
+        )=json_array_length(item.revalidated_evidence_ids_json)
+        AND EXISTS(
+          SELECT 1 FROM legacy_import_reviews review
+          WHERE review.batch_id=batch.id AND review.decision='approve'
+        )
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'legacy provenance requires an approved valid item');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_import_item_revalidation_immutable
+    BEFORE UPDATE OF revalidated_source_account_id,
+      revalidated_account_snapshot_id,revalidated_evidence_ids_json
+    ON legacy_import_items
+    WHEN old.revalidation_status!='pending'
+      AND (
+        new.revalidated_source_account_id IS NOT old.revalidated_source_account_id
+        OR new.revalidated_account_snapshot_id IS NOT old.revalidated_account_snapshot_id
+        OR new.revalidated_evidence_ids_json IS NOT old.revalidated_evidence_ids_json
+      )
+    BEGIN
+      SELECT RAISE(ABORT,'legacy revalidation evidence is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_import_item_binding_valid
+    BEFORE UPDATE OF imported_persona_id,imported_persona_version_id
+    ON legacy_import_items
+    WHEN (new.imported_persona_id IS NULL) !=
+        (new.imported_persona_version_id IS NULL)
+      OR (
+        new.imported_persona_id IS NOT NULL
+        AND (
+          new.imported_persona_version_id IS NULL
+          OR NOT EXISTS(
+            SELECT 1 FROM persona_versions version
+            WHERE version.id=new.imported_persona_version_id
+              AND version.persona_id=new.imported_persona_id
+          )
+        )
+      )
+    BEGIN
+      SELECT RAISE(ABORT,'legacy import item binding is invalid');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_import_item_valid_evidence
+    BEFORE UPDATE OF revalidation_status,revalidated_source_account_id,
+      revalidated_account_snapshot_id,revalidated_evidence_ids_json
+    ON legacy_import_items
+    WHEN new.revalidation_status='valid'
+      AND (
+        NOT EXISTS(
+          SELECT 1 FROM source_snapshots snapshot
+          WHERE snapshot.id=new.revalidated_account_snapshot_id
+            AND snapshot.source_platform='rednote'
+            AND snapshot.source_type='account'
+            AND snapshot.source_object_id=new.revalidated_source_account_id
+        )
+        OR NOT EXISTS(
+          SELECT 1 FROM json_each(new.revalidated_evidence_ids_json) selected
+          JOIN evidence_items evidence ON evidence.id=selected.value
+          WHERE evidence.evidence_type='account_metadata'
+            AND evidence.source_snapshot_id=new.revalidated_account_snapshot_id
+            AND evidence.attributed_source_account_id=new.revalidated_source_account_id
+        )
+        OR NOT EXISTS(
+          SELECT 1 FROM json_each(new.revalidated_evidence_ids_json) selected
+          JOIN evidence_items evidence ON evidence.id=selected.value
+          JOIN source_snapshots snapshot ON snapshot.id=evidence.source_snapshot_id
+          WHERE evidence.evidence_type='person_expression'
+            AND evidence.attributed_source_account_id=new.revalidated_source_account_id
+            AND snapshot.source_type IN ('post','comment','reply')
+            AND snapshot.author_source_account_id=new.revalidated_source_account_id
+            AND evidence.text=snapshot.content_text
+            AND length(trim(evidence.text))>0
+        )
+        OR EXISTS(
+          SELECT 1 FROM json_each(new.revalidated_evidence_ids_json) selected
+          LEFT JOIN evidence_items evidence ON evidence.id=selected.value
+          WHERE selected.type!='text'
+            OR evidence.id IS NULL
+            OR evidence.attributed_source_account_id!=new.revalidated_source_account_id
+            OR evidence.evidence_type NOT IN ('account_metadata','person_expression')
+        )
+      )
+    BEGIN
+      SELECT RAISE(ABORT,'valid legacy item requires current attributable evidence');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_import_item_binding_immutable
+    BEFORE UPDATE OF imported_persona_id,imported_persona_version_id
+    ON legacy_import_items
+    WHEN old.imported_persona_id IS NOT NULL
+      AND (
+        new.imported_persona_id IS NOT old.imported_persona_id
+        OR new.imported_persona_version_id IS NOT old.imported_persona_version_id
+      )
+    BEGIN
+      SELECT RAISE(ABORT,'legacy import item binding is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_provenance_identity_immutable
+    BEFORE UPDATE ON legacy_persona_provenance
+    WHEN new.batch_id IS NOT old.batch_id
+      OR new.item_id IS NOT old.item_id
+      OR new.persona_id IS NOT old.persona_id
+      OR new.persona_version_id IS NOT old.persona_version_id
+      OR NOT (old.active=1 AND new.active=0)
+    BEGIN
+      SELECT RAISE(ABORT,'legacy provenance identity is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER legacy_provenance_no_delete
+    BEFORE DELETE ON legacy_persona_provenance
+    BEGIN
+      SELECT RAISE(ABORT,'legacy provenance is immutable');
+    END
+    """,
+)
+
+
 _MIGRATION_006 = (
     """
     ALTER TABLE study_runs ADD COLUMN run_target_size INTEGER
@@ -700,6 +987,54 @@ _MIGRATION_006 = (
       updated_at TEXT NOT NULL,
       FOREIGN KEY(study_run_id) REFERENCES study_runs(id)
     )
+    """,
+)
+
+
+_MIGRATION_007 = (
+    """
+    CREATE TABLE study_persona_dimension_schemas(
+      study_run_id TEXT PRIMARY KEY,
+      schema_version INTEGER NOT NULL CHECK(schema_version=1),
+      dimensions_json TEXT NOT NULL CHECK(
+        json_valid(dimensions_json) AND json_type(dimensions_json)='array'
+      ),
+      schema_hash TEXT NOT NULL CHECK(length(schema_hash)=64),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id)
+    )
+    """,
+    """
+    CREATE TABLE study_persona_profiles(
+      id TEXT PRIMARY KEY,
+      study_run_id TEXT NOT NULL,
+      source_account_id TEXT NOT NULL,
+      persona_id TEXT NOT NULL,
+      persona_version_id TEXT NOT NULL,
+      discovered_sequence INTEGER NOT NULL CHECK(discovered_sequence > 0),
+      evidence_depth TEXT NOT NULL CHECK(evidence_depth IN ('thin','moderate','rich')),
+      cohort_eligibility TEXT NOT NULL CHECK(
+        cohort_eligibility IN ('evidenced','unknown','contradicted')
+      ),
+      dimension_values_json TEXT NOT NULL CHECK(
+        json_valid(dimension_values_json) AND json_type(dimension_values_json)='array'
+      ),
+      allowed_evidence_refs_json TEXT NOT NULL CHECK(
+        json_valid(allowed_evidence_refs_json)
+        AND json_type(allowed_evidence_refs_json)='array'
+      ),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(study_run_id,source_account_id),
+      UNIQUE(study_run_id,discovered_sequence),
+      FOREIGN KEY(study_run_id) REFERENCES study_runs(id),
+      FOREIGN KEY(persona_id) REFERENCES personas(id),
+      FOREIGN KEY(persona_version_id) REFERENCES persona_versions(id)
+    )
+    """,
+    """
+    CREATE INDEX idx_study_persona_profiles_run_sequence
+    ON study_persona_profiles(study_run_id,discovered_sequence)
     """,
 )
 
@@ -727,7 +1062,9 @@ def apply_research_migrations(con: sqlite3.Connection) -> None:
             (2, "research_evidence_personas", _MIGRATION_002),
             (3, "research_panel_responses_reports", _MIGRATION_003),
             (4, "research_report_localization_jobs", _MIGRATION_004),
+            (5, "research_legacy_persona_import", _MIGRATION_005),
             (6, "research_public_progress_snapshots", _MIGRATION_006),
+            (7, "research_study_persona_profiles", _MIGRATION_007),
         )
         for version, name, statements in migrations:
             applied = con.execute(

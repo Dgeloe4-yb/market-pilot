@@ -15,7 +15,7 @@ from .dto import (
     CommentDTO,
     PostDTO,
     ReplyDTO,
-    normalize_account,
+    normalize_account_lookup,
     normalize_comment_page,
     normalize_post_detail,
     normalize_search_page,
@@ -175,7 +175,7 @@ def _canonical_time(value: Any) -> str:
         raise EvidenceValidationError("fetched_at must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise EvidenceValidationError("fetched_at must include a timezone")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace(
+    return parsed.astimezone(timezone.utc).isoformat(timespec="auto").replace(
         "+00:00", "Z"
     )
 
@@ -203,6 +203,20 @@ def _required_text(value: Any, field_name: str) -> str:
     return value.strip()
 
 
+def account_metadata_text(account: AccountDTO) -> str:
+    """Project explicit public account fields into deterministic Evidence text."""
+
+    if not isinstance(account, AccountDTO):
+        raise TypeError("account must be an AccountDTO")
+    parts = []
+    if account.bio_text.strip():
+        parts.append(account.bio_text.strip())
+    if account.ip_location and account.ip_location.strip():
+        parts.append(f"I live in {account.ip_location.strip()}.")
+    parts.append(f"Public nickname: {account.nickname.strip()}.")
+    return "\n".join(parts)
+
+
 def snapshot_record(dto: Any) -> SnapshotRecord:
     """Build the canonical snapshot representation shared by both services."""
 
@@ -222,7 +236,7 @@ def snapshot_record(dto: Any) -> SnapshotRecord:
         source_object_id = dto.source_account_id
         parent_source_object_id = None
         author_source_account_id = dto.source_account_id
-        content_text = dto.bio_text
+        content_text = account_metadata_text(dto)
         internal_url = None
     elif isinstance(dto, PostDTO):
         structured = {
@@ -246,6 +260,7 @@ def snapshot_record(dto: Any) -> SnapshotRecord:
         internal_url = dto.internal_url
     elif isinstance(dto, CommentDTO):
         structured = {
+            "author_nickname": dto.author_nickname,
             "author_source_account_id": dto.source_account_id,
             "published_at": dto.published_at,
             "source_object_id": dto.source_comment_id,
@@ -262,6 +277,7 @@ def snapshot_record(dto: Any) -> SnapshotRecord:
         internal_url = None
     elif isinstance(dto, ReplyDTO):
         structured = {
+            "author_nickname": dto.author_nickname,
             "author_source_account_id": dto.source_account_id,
             "published_at": dto.published_at,
             "source_comment_id": dto.source_comment_id,
@@ -305,7 +321,11 @@ def _provider_candidates(operation: str, request: dict, response: Any, fetched_a
             raise EvidenceValidationError("search cursor is invalid")
         return tuple(normalize_search_page(response, fetched_at).posts)
     if operation == "fetch_post":
-        if set(request) != {"post_id"} or not isinstance(request["post_id"], str):
+        if (
+            set(request) != {"post_id", "note_kind"}
+            or not isinstance(request["post_id"], str)
+            or request["note_kind"] not in {"image", "video"}
+        ):
             raise EvidenceValidationError("post request fields are invalid")
         post, account = normalize_post_detail(response, fetched_at)
         if post.source_post_id != request["post_id"]:
@@ -328,9 +348,9 @@ def _provider_candidates(operation: str, request: dict, response: Any, fetched_a
             request["account_id"], str
         ):
             raise EvidenceValidationError("account request fields are invalid")
-        account = normalize_account(response, fetched_at)
-        if account.source_account_id != request["account_id"]:
-            raise EvidenceValidationError("account response does not match its request")
+        account = normalize_account_lookup(
+            response, request["account_id"], fetched_at
+        )
         return (account,)
     raise EvidenceValidationError("provider operation is not supported")
 
@@ -414,6 +434,36 @@ class EvidenceService:
         con.execute("PRAGMA busy_timeout=5000")
         con.execute("PRAGMA foreign_keys=ON")
         return con
+
+    def snapshot_for_post(
+        self, run_id: str, post_id: str
+    ) -> tuple[str, str]:
+        """Restore same-run post context for checkpointed comment pagination."""
+
+        run_id = _required_text(run_id, "run_id")
+        post_id = _required_text(post_id, "post_id")
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT snapshot.id,snapshot.content_text "
+                "FROM study_source_observations observation "
+                "JOIN source_snapshots snapshot "
+                "ON snapshot.id=observation.source_snapshot_id "
+                "WHERE observation.study_run_id=? "
+                "AND snapshot.source_platform='rednote' "
+                "AND snapshot.source_type='post' "
+                "AND snapshot.source_object_id=? "
+                "ORDER BY observation.fetched_at DESC,observation.id DESC "
+                "LIMIT 1",
+                (run_id, post_id),
+            ).fetchone()
+            if row is None:
+                raise EvidenceValidationError(
+                    "checkpointed post context is unavailable"
+                )
+            return row["id"], row["content_text"]
+        finally:
+            con.close()
 
     @staticmethod
     def _id(prefix: str) -> str:

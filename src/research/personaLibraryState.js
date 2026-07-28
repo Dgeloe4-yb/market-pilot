@@ -108,13 +108,53 @@ export function toggleRequiredPersona(requiredPersonaIds, persona, onChange) {
   return next
 }
 
-export function panelMemberModel(member = {}, locale = 'en') {
+function studyDimensions(studyProfile, schema) {
+  if (!studyProfile || typeof studyProfile !== 'object' || !Array.isArray(schema)) {
+    return []
+  }
+  const byKey = new Map(
+    (Array.isArray(studyProfile.dimension_values)
+      ? studyProfile.dimension_values
+      : [])
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => [safeText(item.dimension_key), item]),
+  )
+  return schema
+    .filter((dimension) => dimension && typeof dimension === 'object')
+    .map((dimension) => {
+      const key = safeText(dimension.key)
+      const value = byKey.get(key)
+      const status = value?.status === 'evidenced' ? 'evidenced' : 'NA'
+      const rawValue = value?.value
+      const displayValue = status === 'NA'
+        ? 'NA'
+        : Array.isArray(rawValue)
+          ? safeTexts(rawValue).join(' / ')
+          : safeText(rawValue)
+      return {
+        key,
+        label: safeText(dimension.label) || key,
+        status: displayValue ? status : 'NA',
+        displayValue: displayValue || 'NA',
+        confidence: ['low', 'medium', 'high'].includes(value?.confidence)
+          ? value.confidence
+          : 'low',
+      }
+    })
+    .filter((dimension) => dimension.key)
+}
+
+export function panelMemberModel(member = {}, locale = 'en', dimensionSchema = []) {
   const custom = member.persona_type === 'custom'
   const profile = member.profile && typeof member.profile === 'object' ? member.profile : {}
   const panelMemberId = safeText(member.panel_member_id)
   const signals = custom
     ? safeTexts([...(profile.facts || []), ...(profile.traits || [])])
     : realSignals(profile)
+  const dimensions = studyDimensions(member.study_profile, dimensionSchema)
+  const dimensionChips = dimensions
+    .filter((dimension) => dimension.status !== 'NA')
+    .map((dimension) => `${dimension.label}: ${dimension.displayValue}`)
   return {
     panelMemberId,
     panelMemberLabel: localeIsChinese(locale)
@@ -125,6 +165,8 @@ export function panelMemberModel(member = {}, locale = 'en') {
     title: custom ? (safeText(profile.name) || typeLabel('custom', locale)) : typeLabel('real', locale),
     summary: custom ? safeText(profile.description) : (signals[0] || ''),
     signals,
+    dimensions,
+    dimensionChips,
     membership: custom ? null : safeMembership(member.membership),
     canFavorite: !custom
       && member.availability_status === ACTIVE

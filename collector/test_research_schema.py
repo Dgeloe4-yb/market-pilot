@@ -17,6 +17,10 @@ EXPECTED_TABLES = [
     "evidence_items",
     "finding_links",
     "findings",
+    "legacy_import_batches",
+    "legacy_import_items",
+    "legacy_import_reviews",
+    "legacy_persona_provenance",
     "persona_library_memberships",
     "persona_responses",
     "persona_search",
@@ -40,6 +44,8 @@ EXPECTED_TABLES = [
     "study_drafts",
     "study_panel_members",
     "study_panel_snapshots",
+    "study_persona_dimension_schemas",
+    "study_persona_profiles",
     "study_progress_snapshots",
     "study_runs",
     "study_source_observations",
@@ -67,12 +73,18 @@ RESEARCH_TABLES = [
     "custom_persona_drafts",
     "study_panel_snapshots",
     "study_panel_members",
+    "study_persona_dimension_schemas",
+    "study_persona_profiles",
     "study_progress_snapshots",
     "persona_responses",
     "findings",
     "finding_links",
     "report_versions",
     "report_localization_jobs",
+    "legacy_import_batches",
+    "legacy_import_items",
+    "legacy_import_reviews",
+    "legacy_persona_provenance",
 ]
 
 EXPECTED_COLUMNS = {
@@ -143,7 +155,7 @@ EXPECTED_COLUMNS = {
     "persona_search": ["persona_version_id", "body"],
     "persona_library_memberships": [
         "owner_user_id", "persona_id", "private_tags_json", "private_note",
-        "private_group", "created_at", "updated_at",
+        "private_group", "created_at", "updated_at", "archived_at",
     ],
     "custom_persona_drafts": [
         "id", "owner_user_id", "source_prompt", "provided_facts_json",
@@ -158,6 +170,16 @@ EXPECTED_COLUMNS = {
         "id", "panel_snapshot_id", "panel_member_id", "persona_id",
         "persona_version_id", "persona_type", "source_origin",
         "selection_reason", "rank_json",
+    ],
+    "study_persona_dimension_schemas": [
+        "study_run_id", "schema_version", "dimensions_json", "schema_hash",
+        "created_at",
+    ],
+    "study_persona_profiles": [
+        "id", "study_run_id", "source_account_id", "persona_id",
+        "persona_version_id", "discovered_sequence", "evidence_depth",
+        "cohort_eligibility", "dimension_values_json",
+        "allowed_evidence_refs_json", "created_at", "updated_at",
     ],
     "study_progress_snapshots": [
         "study_run_id", "revision", "snapshot_json", "updated_at",
@@ -185,6 +207,25 @@ EXPECTED_COLUMNS = {
         "localization_id", "study_run_id", "report_version_id",
         "version_source_hash", "job_key", "lease_owner",
         "lease_expires_at", "heartbeat_at",
+    ],
+    "legacy_import_batches": [
+        "id", "source_path_hash", "source_db_hash", "status", "created_at",
+        "updated_at", "imported_at", "withdrawn_at",
+    ],
+    "legacy_import_items": [
+        "id", "batch_id", "source_ref_hash", "revalidation_status",
+        "rejection_reason_code", "proposed_profile_json",
+        "proposed_evidence_json", "revalidated_source_account_id",
+        "revalidated_account_snapshot_id", "revalidated_evidence_ids_json",
+        "imported_persona_id",
+        "imported_persona_version_id",
+    ],
+    "legacy_import_reviews": [
+        "id", "batch_id", "reviewer_user_id", "decision", "reason",
+        "created_at",
+    ],
+    "legacy_persona_provenance": [
+        "batch_id", "item_id", "persona_id", "persona_version_id", "active",
     ],
 }
 
@@ -215,6 +256,7 @@ EXPECTED_INDEXES = {
             "persona_version_id", "persona_type",
         ),
     ),
+    ("study_persona_profiles", ("study_run_id", "discovered_sequence")),
 }
 
 EXPECTED_FOREIGN_KEYS = {
@@ -259,6 +301,12 @@ EXPECTED_FOREIGN_KEYS = {
         ("confirmed_persona_id", "personas", "id"),
     },
     "study_panel_snapshots": {("study_run_id", "study_runs", "id")},
+    "study_persona_dimension_schemas": {("study_run_id", "study_runs", "id")},
+    "study_persona_profiles": {
+        ("study_run_id", "study_runs", "id"),
+        ("persona_id", "personas", "id"),
+        ("persona_version_id", "persona_versions", "id"),
+    },
     "study_progress_snapshots": {("study_run_id", "study_runs", "id")},
     "study_panel_members": {
         ("panel_snapshot_id", "study_panel_snapshots", "id"),
@@ -297,6 +345,22 @@ EXPECTED_FOREIGN_KEYS = {
         ("study_run_id", "study_runs", "id"),
         ("report_version_id", "report_versions", "id"),
     },
+    "legacy_import_items": {
+        ("batch_id", "legacy_import_batches", "id"),
+        ("revalidated_account_snapshot_id", "source_snapshots", "id"),
+        ("imported_persona_id", "personas", "id"),
+        ("imported_persona_version_id", "persona_versions", "id"),
+    },
+    "legacy_import_reviews": {
+        ("batch_id", "legacy_import_batches", "id"),
+        ("reviewer_user_id", "app_users", "id"),
+    },
+    "legacy_persona_provenance": {
+        ("batch_id", "legacy_import_batches", "id"),
+        ("item_id", "legacy_import_items", "id"),
+        ("persona_id", "personas", "id"),
+        ("persona_version_id", "persona_versions", "id"),
+    },
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -322,11 +386,17 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
         ("panel_snapshot_id", "panel_member_id"),
         ("panel_snapshot_id", "persona_id"),
     },
+    "study_persona_profiles": {
+        ("study_run_id", "source_account_id"),
+        ("study_run_id", "discovered_sequence"),
+    },
     "persona_responses": {("study_run_id", "panel_member_id")},
     "report_versions": {
         ("report_id", "version_no"),
         ("study_run_id",),
     },
+    "legacy_import_batches": {("source_db_hash",)},
+    "legacy_import_items": {("batch_id", "source_ref_hash")},
 }
 
 LEGACY_SCHEMA = """
@@ -473,7 +543,7 @@ def run_tests():
             check("wal", con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             check("foreign keys", con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             check("busy timeout", con.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
-            check("migration versions", migration_versions(con), [1, 2, 3, 4, 6])
+            check("migration versions", migration_versions(con), [1, 2, 3, 4, 5, 6, 7])
             check("idempotent schema", table_names(con), EXPECTED_TABLES)
 
             legacy_user = con.execute(
@@ -624,6 +694,70 @@ def run_tests():
 
         from research import schema as research_schema
 
+        # Migration 006 must preserve Runs created under the complete 005 schema.
+        upgrade_path = os.path.join(tmp_dir, "upgrade-from-005.db")
+        create_legacy_fixture(upgrade_path)
+        upgrade_con = sqlite3.connect(upgrade_path)
+        try:
+            upgrade_con.execute(
+                """
+                CREATE TABLE schema_migrations(
+                  version INTEGER PRIMARY KEY,
+                  name TEXT NOT NULL,
+                  applied_at TEXT NOT NULL
+                )
+                """
+            )
+            migrations_through_005 = (
+                (1, "research_persistence_core", research_schema._MIGRATION_001),
+                (2, "research_evidence_personas", research_schema._MIGRATION_002),
+                (3, "research_panel_responses_reports", research_schema._MIGRATION_003),
+                (4, "research_report_localization_jobs", research_schema._MIGRATION_004),
+                (5, "research_legacy_persona_import", research_schema._MIGRATION_005),
+            )
+            for version, name, statements in migrations_through_005:
+                for statement in statements:
+                    upgrade_con.execute(statement)
+                upgrade_con.execute(
+                    "INSERT INTO schema_migrations VALUES(?,?,?)",
+                    (version, name, "2026-07-27T00:00:00Z"),
+                )
+            upgrade_con.execute(
+                """
+                INSERT INTO study_drafts(
+                  id,user_id,status,query,plan_json,created_at,updated_at
+                ) VALUES('draft-before-006',1,'confirmed','fixture',
+                  '{"config_version":"fixture-v1"}','t','t')
+                """
+            )
+            upgrade_con.execute(
+                """
+                INSERT INTO study_runs(
+                  id,user_id,draft_id,idempotency_key,status,plan_json,
+                  config_version,execution_mode,created_at,updated_at
+                ) VALUES('run-before-006',1,'draft-before-006','key-before-006',
+                  'queued','{"config_version":"fixture-v1"}','fixture-v1',
+                  'integration','t','t')
+                """
+            )
+            upgrade_con.commit()
+            research_schema.apply_research_migrations(upgrade_con)
+            preserved = upgrade_con.execute(
+                "SELECT id,run_target_size FROM study_runs WHERE id='run-before-006'"
+            ).fetchone()
+            check(
+                "migration 006 preserves existing run",
+                tuple(preserved) if preserved else None,
+                ("run-before-006", None),
+            )
+            check(
+                "migration 006 applies after 005",
+                migration_versions(upgrade_con),
+                [1, 2, 3, 4, 5, 6, 7],
+            )
+        finally:
+            upgrade_con.close()
+
         # A failure after tables and indexes have been created must roll back
         # the registry and every migration artifact, not leave a half schema.
         atomic_path = os.path.join(tmp_dir, "atomic-failure.db")
@@ -721,7 +855,7 @@ def run_tests():
                 check(
                     "concurrent initialization records version once",
                     migration_versions(concurrent_con),
-                    [1, 2, 3, 4, 6],
+                    [1, 2, 3, 4, 5, 6, 7],
                 )
                 check(
                     "concurrent initialization schema complete",

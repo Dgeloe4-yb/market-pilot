@@ -17,6 +17,32 @@ const STEP_STATUSES = new Set([
   'failed',
   'cancelled',
 ])
+const REQUIRED_METRICS = Object.freeze([
+  'direction_count',
+  'probed_direction_count',
+  'active_direction_index',
+  'content_count',
+  'comment_page_count',
+  'candidate_count',
+  'usable_candidate_count',
+  'panel_actual',
+  'source_call_count',
+  'model_call_count',
+])
+const PROGRESS_KEYS = new Set([
+  'study_run_id',
+  'revision',
+  'mode',
+  'current_step_id',
+  'updated_at',
+  'steps',
+  'tabs',
+  'sample',
+  'metrics',
+  'coverage',
+  'collection_stop_reason',
+  'recent_items',
+])
 
 function object(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -43,6 +69,12 @@ function metrics(value, label) {
 
 export function normalizeProgress(value) {
   const progress = object(value, 'progress')
+  if (
+    Object.keys(progress).length !== PROGRESS_KEYS.size
+    || Object.keys(progress).some((key) => !PROGRESS_KEYS.has(key))
+  ) {
+    throw new TypeError('progress contains unknown fields')
+  }
   if (typeof progress.study_run_id !== 'string' || !progress.study_run_id) {
     throw new TypeError('study_run_id must be a non-empty string')
   }
@@ -81,6 +113,20 @@ export function normalizeProgress(value) {
   }
 
   metrics(progress.metrics, 'progress')
+  for (const key of REQUIRED_METRICS) {
+    if (!Object.hasOwn(progress.metrics, key)) {
+      throw new TypeError(`progress metric ${key} is required`)
+    }
+  }
+  const coverage = object(progress.coverage, 'coverage')
+  if (
+    Object.keys(coverage).length !== 3
+    || typeof coverage.image_posts_only !== 'boolean'
+    || !['like_count', 'unknown'].includes(coverage.comment_sort)
+    || typeof coverage.independent_reply_pagination !== 'boolean'
+  ) {
+    throw new TypeError('coverage is invalid')
+  }
   const sample = object(progress.sample, 'sample')
   for (const key of ['product_target', 'run_target', 'actual']) {
     nonNegativeInteger(sample[key], `sample.${key}`)

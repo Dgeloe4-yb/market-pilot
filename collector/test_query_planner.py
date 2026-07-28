@@ -1,0 +1,262 @@
+# -*- coding: utf-8 -*-
+"""V2 Query Planner contract tests."""
+
+from __future__ import annotations
+
+import copy
+import unittest
+from types import SimpleNamespace
+
+from research.errors import ProviderError
+from research.query_planner import QueryPlanner, restore_query_plan
+
+
+QUESTION = (
+    "我们是一家国内宠物食品品牌，想研究养猫人群对肠胃敏感功能性零食的"
+    "真实痛点、未满足需求和购买判断。"
+)
+
+
+def valid_payload():
+    return {
+        "research_question": QUESTION,
+        "requested_sources": [
+            {"platform": "rednote", "is_evidence_source": True},
+        ],
+        "target_constraints": [
+            {
+                "field": "experience",
+                "operator": "contains",
+                "value": "养猫人群",
+            },
+        ],
+        "persona_dimension_schema": [
+            {
+                "key": "stance",
+                "label": "观点立场",
+                "description": "本人对相关问题的核心态度",
+                "value_type": "single_label",
+                "evidence_rule": "只依据本人公开表达",
+                "allow_na": True,
+            },
+            {
+                "key": "decision_factors",
+                "label": "判断因素",
+                "description": "本人明确提到的选择或判断因素",
+                "value_type": "multi_label",
+                "evidence_rule": "只保留本人明确提到的因素",
+                "allow_na": True,
+            },
+            {
+                "key": "usage_context",
+                "label": "使用情境",
+                "description": "本人在什么情境下使用或讨论",
+                "value_type": "short_text",
+                "evidence_rule": "不根据账号资料推测",
+                "allow_na": True,
+            },
+        ],
+        "search_directions": [
+            {
+                "direction_id": "d01",
+                "keyword": "猫咪 肠胃敏感",
+                "intent_internal": "寻找养猫人的真实问题表达",
+                "expected_signal_internal": "症状、困扰、应对方式",
+                "initial_priority": 1,
+            },
+            {
+                "direction_id": "d02",
+                "keyword": "猫咪 功能零食",
+                "intent_internal": "寻找功能性零食的购买讨论",
+                "expected_signal_internal": "购买理由、质疑、未满足需求",
+                "initial_priority": 2,
+            },
+        ],
+    }
+
+
+class RecordingModelClient:
+    def __init__(self, payload):
+        self.study_run_id = "run-v2-planner"
+        self.stage = "collecting"
+        self.payload = payload
+        self.requests = []
+
+    def assert_frozen_plan(self, query, output_locale):
+        if (query, output_locale) != (QUESTION, "zh-CN"):
+            raise AssertionError("planner changed the frozen plan")
+
+    def generate_json(self, request):
+        self.requests.append(request)
+        return SimpleNamespace(data=copy.deepcopy(self.payload))
+
+
+class QueryPlannerV2Tests(unittest.TestCase):
+    def planner(self, payload=None):
+        client = RecordingModelClient(payload or valid_payload())
+        return (
+            QueryPlanner(
+                client,
+                study_run_id=client.study_run_id,
+                max_directions=5,
+                max_persona_dimensions=8,
+                max_tokens=1800,
+            ),
+            client,
+        )
+
+    def test_planner_keeps_full_question_out_of_provider_keyword(self):
+        planner, _client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+
+        self.assertEqual(plan.research_question, QUESTION)
+        self.assertTrue(plan.search_directions)
+        for direction in plan.search_directions:
+            self.assertNotEqual(direction.keyword, QUESTION)
+            self.assertNotIn(QUESTION, direction.keyword)
+            self.assertLessEqual(len(direction.keyword), 20)
+            self.assertLessEqual(len(direction.keyword.split()), 4)
+
+    def test_planner_persists_generic_dynamic_dimensions(self):
+        planner, _client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+
+        self.assertLessEqual(len(plan.persona_dimension_schema), 8)
+        self.assertTrue(
+            all(item.allow_na is True for item in plan.persona_dimension_schema)
+        )
+        self.assertEqual(
+            {item.value_type for item in plan.persona_dimension_schema},
+            {"single_label", "multi_label", "short_text"},
+        )
+
+    def test_prompt_explains_keyword_and_persona_evidence_roles(self):
+        planner, client = self.planner()
+        planner.plan(QUESTION, "zh-CN")
+
+        self.assertEqual(len(client.requests), 1)
+        prompt = "\n".join(
+            message["content"] for message in client.requests[0].messages
+        )
+        self.assertIn(QUESTION, prompt)
+        self.assertIn("search_notes.keyword", prompt)
+        self.assertIn("image-post text", prompt)
+        self.assertIn("same post context", prompt)
+        self.assertIn("maximum_search_directions=5", prompt)
+        self.assertIn("maximum_persona_dimensions=8", prompt)
+
+    def test_keyword_contract_rejects_polluted_search_text(self):
+        cases = {
+            "too_long": "猫咪肠胃敏感功能性零食真实痛点购买决策包装建议超长关键词",
+            "sentence": "猫咪软便时应该买什么零食？",
+            "frozen_marker": "冻结原题 猫咪零食",
+        }
+        for name, keyword in cases.items():
+            with self.subTest(name=name):
+                payload = valid_payload()
+                payload["search_directions"][0]["keyword"] = keyword
+                with self.assertRaises(ProviderError) as raised:
+                    self.planner(payload)[0].plan(QUESTION, "zh-CN")
+                self.assertEqual(raised.exception.code, "invalid_response")
+
+    def test_plan_limits_and_dimension_contract_are_strict(self):
+        cases = []
+
+        duplicate = valid_payload()
+        duplicate["search_directions"][1]["keyword"] = "  猫咪   肠胃敏感  "
+        cases.append(duplicate)
+
+        six_directions = valid_payload()
+        six_directions["search_directions"] = [
+            {
+                "direction_id": f"d{index:02d}",
+                "keyword": f"猫咪 信号{index}",
+                "intent_internal": "测试方向",
+                "expected_signal_internal": "真实表达",
+                "initial_priority": index,
+            }
+            for index in range(1, 7)
+        ]
+        cases.append(six_directions)
+
+        nine_dimensions = valid_payload()
+        nine_dimensions["persona_dimension_schema"] = [
+            {
+                "key": f"dimension_{index}",
+                "label": f"维度{index}",
+                "description": "通用画像维度",
+                "value_type": "short_text",
+                "evidence_rule": "只依据本人表达",
+                "allow_na": True,
+            }
+            for index in range(9)
+        ]
+        cases.append(nine_dimensions)
+
+        allow_na_false = valid_payload()
+        allow_na_false["persona_dimension_schema"][0]["allow_na"] = False
+        cases.append(allow_na_false)
+
+        unsafe_key = valid_payload()
+        unsafe_key["persona_dimension_schema"][0]["key"] = "购买-偏好"
+        cases.append(unsafe_key)
+
+        unsupported_type = valid_payload()
+        unsupported_type["persona_dimension_schema"][0]["value_type"] = "number"
+        cases.append(unsupported_type)
+
+        for index, payload in enumerate(cases):
+            with self.subTest(index=index):
+                with self.assertRaises(ProviderError) as raised:
+                    self.planner(payload)[0].plan(QUESTION, "zh-CN")
+                self.assertEqual(raised.exception.code, "invalid_response")
+
+    def test_restore_requires_the_exact_canonical_v2_payload(self):
+        planner, _client = self.planner()
+        plan = planner.plan(QUESTION, "zh-CN")
+        payload = {
+            "research_question": plan.research_question,
+            "requested_sources": [
+                {
+                    "platform": item.platform,
+                    "is_evidence_source": item.is_evidence_source,
+                }
+                for item in plan.requested_sources
+            ],
+            "target_constraints": [
+                {
+                    "field": item.field,
+                    "operator": item.operator,
+                    "value": item.value,
+                }
+                for item in plan.target_constraints
+            ],
+            "persona_dimension_schema": [
+                {
+                    "key": item.key,
+                    "label": item.label,
+                    "description": item.description,
+                    "value_type": item.value_type,
+                    "evidence_rule": item.evidence_rule,
+                    "allow_na": item.allow_na,
+                }
+                for item in plan.persona_dimension_schema
+            ],
+            "search_directions": [
+                {
+                    "direction_id": item.direction_id,
+                    "keyword": item.keyword,
+                    "intent_internal": item.intent_internal,
+                    "expected_signal_internal": item.expected_signal_internal,
+                    "initial_priority": item.initial_priority,
+                }
+                for item in plan.search_directions
+            ],
+        }
+
+        restored = restore_query_plan(payload, QUESTION, 5, 8)
+        self.assertEqual(restored, plan)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -75,6 +75,8 @@ class ResearchReadApiTests(unittest.TestCase):
         first_profile_value=None,
         structured_value=None,
         identity_snapshot_sensitive: bool = False,
+        expression_link_indices: set[int] | None = None,
+        expression_matches_first_persona: bool = False,
     ) -> dict:
         suffix = uuid.uuid4().hex[:12]
         draft_id = f"draft-{suffix}"
@@ -84,6 +86,11 @@ class ResearchReadApiTests(unittest.TestCase):
         source_snapshot_id = f"source-{suffix}"
         evidence_id = f"ev-{suffix}"
         source_account_id = f"rnsensitive{suffix}"
+        expression_account_id = (
+            f"{source_account_id}-000"
+            if identity_snapshot_sensitive or expression_matches_first_persona
+            else source_account_id
+        )
         plan = {
             "research_question": "How do buyers evaluate the offer?",
             "output_locale": "en",
@@ -166,7 +173,7 @@ class ResearchReadApiTests(unittest.TestCase):
                 (
                     source_snapshot_id,
                     f"post-{suffix}",
-                    source_account_id,
+                    expression_account_id,
                     "洋子来自广东，主页 https://www.xiaohongshu.com/user/profile/secret；月供2691。",
                     json.dumps(source_context, ensure_ascii=False, separators=(",", ":")),
                     _digest(f"source-{suffix}"),
@@ -196,7 +203,7 @@ class ResearchReadApiTests(unittest.TestCase):
                 (
                     evidence_id,
                     source_snapshot_id,
-                    source_account_id,
+                    expression_account_id,
                     "洋子来自广东，主页 https://www.xiaohongshu.com/user/profile/secret；月供2691。",
                     _digest(f"evidence-{suffix}"),
                     NOW,
@@ -305,7 +312,10 @@ class ResearchReadApiTests(unittest.TestCase):
                         NOW,
                     ),
                 )
-                if not is_foreign_custom:
+                if not is_foreign_custom and (
+                    expression_link_indices is None
+                    or index in expression_link_indices
+                ):
                     con.execute(
                         "INSERT INTO persona_version_evidence("
                         "persona_version_id,evidence_id,evidence_role"
@@ -520,6 +530,90 @@ class ResearchReadApiTests(unittest.TestCase):
         self.assertEqual([other.get(path).status_code for path in paths], [404] * 4)
         anonymous = TestClient(app_mod.app)
         self.assertEqual([anonymous.get(path).status_code for path in paths], [401] * 4)
+
+    def test_panel_exposes_frozen_dimension_schema_and_study_values(self):
+        owner_id, owner = self._user_client()
+        seeded = self._seed_run(owner_id)
+        dimensions = [
+            {
+                "key": "decision_trigger",
+                "label": "Decision trigger",
+                "description": "What changes the decision",
+                "value_type": "short_text",
+                "evidence_rule": "Direct expression only",
+                "allow_na": True,
+            }
+        ]
+        con = db.connect()
+        try:
+            con.execute(
+                "INSERT INTO study_persona_dimension_schemas("
+                "study_run_id,schema_version,dimensions_json,schema_hash,created_at"
+                ") VALUES(?,1,?,?,?)",
+                (
+                    seeded["run_id"],
+                    json.dumps(dimensions),
+                    "a" * 64,
+                    NOW,
+                ),
+            )
+            rows = con.execute(
+                "SELECT pm.persona_id,pm.persona_version_id,p.source_account_id "
+                "FROM study_panel_members pm JOIN personas p ON p.id=pm.persona_id "
+                "WHERE pm.panel_snapshot_id=? AND pm.persona_type='real' "
+                "ORDER BY pm.panel_member_id",
+                (seeded["panel_id"],),
+            ).fetchall()
+            for sequence, row in enumerate(rows, start=1):
+                values = [
+                    {
+                        "dimension_key": "decision_trigger",
+                        "value": (
+                            "needs verifiable proof" if sequence == 1 else None
+                        ),
+                        "status": "evidenced" if sequence == 1 else "NA",
+                        "confidence": "medium" if sequence == 1 else "low",
+                        "evidence_refs": (
+                            [seeded["evidence_id"]] if sequence == 1 else []
+                        ),
+                    }
+                ]
+                con.execute(
+                    "INSERT INTO study_persona_profiles("
+                    "id,study_run_id,source_account_id,persona_id,persona_version_id,"
+                    "discovered_sequence,evidence_depth,cohort_eligibility,"
+                    "dimension_values_json,allowed_evidence_refs_json,created_at,updated_at"
+                    ") VALUES(?,?,?,?,?,?,'thin','unknown',?,?,?,?)",
+                    (
+                        f"study-profile-{seeded['run_id']}-{sequence}",
+                        seeded["run_id"],
+                        row["source_account_id"],
+                        row["persona_id"],
+                        row["persona_version_id"],
+                        sequence,
+                        json.dumps(values),
+                        json.dumps([seeded["evidence_id"]]),
+                        NOW,
+                        NOW,
+                    ),
+                )
+            con.commit()
+        finally:
+            con.close()
+
+        response = owner.get(f"/api/studies/{seeded['run_id']}/panel")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["persona_dimension_schema"], dimensions)
+        first = payload["members"][0]["study_profile"]
+        self.assertEqual(first["evidence_depth"], "thin")
+        self.assertEqual(first["cohort_eligibility"], "unknown")
+        self.assertEqual(
+            first["dimension_values"][0]["value"],
+            "needs verifiable proof",
+        )
+        self.assertNotIn("allowed_evidence_refs", first)
 
     def test_real_panel_member_can_be_favorited_without_exposing_stable_persona_id(self):
         user_id, client = self._user_client()
@@ -921,7 +1015,7 @@ class ResearchReadApiTests(unittest.TestCase):
 
     def test_evidence_is_strictly_projected_and_masks_identity_but_keeps_money(self):
         user_id, client = self._user_client()
-        seeded = self._seed_run(user_id)
+        seeded = self._seed_run(user_id, identity_snapshot_sensitive=True)
 
         response = client.get(
             f"/api/studies/{seeded['run_id']}/evidence/{seeded['evidence_id']}"
@@ -947,6 +1041,111 @@ class ResearchReadApiTests(unittest.TestCase):
             "xiaohongshu.com",
             "internal_url",
             "source_account_id",
+        ):
+            self.assertNotIn(forbidden, serialized)
+        self.assertIn("月供2691", serialized)
+
+    def test_observation_only_evidence_is_not_visible_without_frozen_panel_version_link(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(
+            user_id,
+            identity_snapshot_sensitive=True,
+            expression_link_indices=set(),
+        )
+
+        response = client.get(
+            f"/api/studies/{seeded['run_id']}/evidence/{seeded['evidence_id']}"
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("月供2691", response.text)
+
+    def test_cross_persona_attribution_and_pve_pair_is_not_visible(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(
+            user_id,
+            identity_snapshot_sensitive=True,
+            expression_link_indices={1},
+        )
+
+        response = client.get(
+            f"/api/studies/{seeded['run_id']}/evidence/{seeded['evidence_id']}"
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("月供2691", response.text)
+
+    def test_real_evidence_without_frozen_identity_context_fails_closed(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(
+            user_id,
+            expression_link_indices={0},
+            expression_matches_first_persona=True,
+        )
+
+        response = client.get(
+            f"/api/studies/{seeded['run_id']}/evidence/{seeded['evidence_id']}"
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("月供2691", response.text)
+
+    def test_custom_persona_evidence_uses_closed_version_without_real_identity_context(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(user_id, foreign_custom_owner_id=user_id)
+        con = db.connect()
+        try:
+            con.execute(
+                "INSERT INTO persona_version_evidence("
+                "persona_version_id,evidence_id,evidence_role) "
+                "VALUES(?,?,'expression')",
+                (seeded["first_version_id"], seeded["evidence_id"]),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        response = client.get(
+            f"/api/studies/{seeded['run_id']}/evidence/{seeded['evidence_id']}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        serialized = json.dumps(response.json(), ensure_ascii=False)
+        for forbidden in (
+            "rnsensitive",
+            "洋子",
+            "广东",
+            "xiaohongshu.com",
+            "source_account_id",
+            "persona_id",
+            "persona_version_id",
+        ):
+            self.assertNotIn(forbidden, serialized)
+        self.assertIn("月供2691", serialized)
+
+    def test_evidence_masks_frozen_identity_when_post_snapshot_omits_identity_fields(self):
+        user_id, client = self._user_client()
+        seeded = self._seed_run(
+            user_id,
+            structured_value={
+                "published_at": "2026-07-01T12:00:00+00:00",
+                "media_count": 0,
+            },
+            identity_snapshot_sensitive=True,
+        )
+        response = client.get(
+            f"/api/studies/{seeded['run_id']}/evidence/{seeded['evidence_id']}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        serialized = json.dumps(response.json(), ensure_ascii=False)
+        for forbidden in (
+            IDENTITY_NICKNAME,
+            IDENTITY_IP_REGION,
+            "xiaohongshu.com",
+            "source_account_id",
+            "persona_id",
+            "persona_version_id",
         ):
             self.assertNotIn(forbidden, serialized)
         self.assertIn("月供2691", serialized)

@@ -29,13 +29,36 @@ export default function ProgressArtifacts({ progress, onOpenEvidence }) {
         </h2>
         <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
           <Stat label={studyCopy(locale, 'process.metrics.content_count')} value={metrics.content_count} />
-          <Stat label={studyCopy(locale, 'process.metrics.evidence_count')} value={metrics.evidence_count} />
+          <Stat label={studyCopy(locale, 'process.metrics.comment_page_count')} value={metrics.comment_page_count} />
           <Stat label={studyCopy(locale, 'process.metrics.candidate_count')} value={metrics.candidate_count} />
           <Stat
-            label={studyCopy(locale, 'process.metrics.accepted_count')}
-            value={metrics.accepted_count}
+            label={studyCopy(locale, 'process.metrics.usable_candidate_count')}
+            value={metrics.usable_candidate_count}
             tone={sample.target_met ? 'default' : 'warning'}
           />
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
+          <Stat label={studyCopy(locale, 'process.metrics.probed_direction_count')} value={metrics.probed_direction_count} />
+          <Stat label={studyCopy(locale, 'process.metrics.panel_actual')} value={metrics.panel_actual} />
+          <Stat label={studyCopy(locale, 'process.metrics.source_call_count')} value={metrics.source_call_count} />
+          <Stat label={studyCopy(locale, 'process.metrics.model_call_count')} value={metrics.model_call_count} />
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-ink-200 bg-surface p-4">
+        <div className="text-[12px] font-700 text-ink-800">
+          {studyCopy(locale, 'artifacts.coverageTitle')}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2 text-[11px] text-ink-600">
+          <span className="rounded-full border border-ink-200 bg-ink-50 px-2.5 py-1">
+            {studyCopy(locale, progress.coverage.image_posts_only ? 'artifacts.imageOnly' : 'artifacts.mediaUnknown')}
+          </span>
+          <span className="rounded-full border border-ink-200 bg-ink-50 px-2.5 py-1">
+            {studyCopy(locale, progress.coverage.comment_sort === 'like_count' ? 'artifacts.commentsByLikes' : 'artifacts.commentSortUnknown')}
+          </span>
+          <span className="rounded-full border border-ink-200 bg-ink-50 px-2.5 py-1">
+            {studyCopy(locale, progress.coverage.independent_reply_pagination ? 'artifacts.replyPaginationUsed' : 'artifacts.replyPaginationNotUsed')}
+          </span>
         </div>
       </section>
 

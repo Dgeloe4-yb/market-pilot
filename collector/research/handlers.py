@@ -21,6 +21,7 @@ from .query_planner import (
     restore_query_plan,
 )
 from .rednote_client import REDnoteClient
+from .repository import FrozenPlanMismatch
 from .reporting import (
     ReportComposer,
     _synthesis_checkpoint,
@@ -38,6 +39,7 @@ _PLAN_FIELDS = {
     "research_question",
     "requested_sources",
     "target_constraints",
+    "persona_dimension_schema",
     "search_directions",
 }
 
@@ -97,6 +99,9 @@ def build_default_dependencies(repo, config, clock) -> HandlerDependencies:
             model,
             study_run_id=run_id,
             max_directions=config.query_planner.max_directions,
+            max_persona_dimensions=(
+                config.query_planner.max_persona_dimensions
+            ),
             max_tokens=config.query_planner.max_tokens,
         )
 
@@ -151,11 +156,26 @@ def _serialize_plan(plan: QueryPlan) -> dict[str, Any]:
             }
             for constraint in plan.target_constraints
         ],
+        "persona_dimension_schema": [
+            {
+                "key": dimension.key,
+                "label": dimension.label,
+                "description": dimension.description,
+                "value_type": dimension.value_type,
+                "evidence_rule": dimension.evidence_rule,
+                "allow_na": dimension.allow_na,
+            }
+            for dimension in plan.persona_dimension_schema
+        ],
         "search_directions": [
             {
                 "direction_id": direction.direction_id,
-                "query_zh": direction.query_zh,
-                "rationale_internal": direction.rationale_internal,
+                "keyword": direction.keyword,
+                "intent_internal": direction.intent_internal,
+                "expected_signal_internal": (
+                    direction.expected_signal_internal
+                ),
+                "initial_priority": direction.initial_priority,
             }
             for direction in plan.search_directions
         ],
@@ -163,68 +183,51 @@ def _serialize_plan(plan: QueryPlan) -> dict[str, Any]:
 
 
 def _deserialize_plan(
-    payload: Any, frozen_plan: dict, max_directions: int
+    payload: Any,
+    frozen_plan: dict,
+    max_directions: int,
+    max_persona_dimensions: int,
 ) -> QueryPlan:
     if not isinstance(payload, dict) or set(payload) != _PLAN_FIELDS:
-        raise ValueError("query plan fields do not match the v1 contract")
+        raise ValueError("query plan fields do not match the v2 contract")
     return restore_query_plan(
         payload,
         _required_text(
             frozen_plan.get("research_question"), "frozen research question"
         ),
         max_directions,
+        max_persona_dimensions,
     )
 
 
 def _envelope(plan: QueryPlan, checkpoint: CollectionCheckpoint) -> dict:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "query_plan": _serialize_plan(plan),
         "collection_checkpoint": checkpoint.to_dict(),
     }
 
 
-def _restore_envelope(payload: Any, frozen_plan: dict, max_directions: int):
+def _restore_envelope(
+    payload: Any,
+    frozen_plan: dict,
+    max_directions: int,
+    max_persona_dimensions: int,
+):
     if not isinstance(payload, dict) or set(payload) != _ENVELOPE_FIELDS:
-        raise ValueError("collecting checkpoint envelope fields do not match v1")
-    if payload["schema_version"] != 1:
+        raise ValueError("collecting checkpoint envelope fields do not match v2")
+    if type(payload["schema_version"]) is not int or payload["schema_version"] != 2:
         raise ValueError("unsupported collecting checkpoint schema version")
     plan = _deserialize_plan(
-        payload["query_plan"], frozen_plan, max_directions
-    )
-    checkpoint = CollectionCheckpoint.from_dict(payload["collection_checkpoint"])
-    for field_name, identifiers in (
-        ("observations", checkpoint.observations),
-        ("valid_persona_ids", checkpoint.valid_persona_ids),
-        ("accepted_account_ids", checkpoint.accepted_account_ids),
-    ):
-        if len(identifiers) != len(set(identifiers)):
-            raise ValueError(f"collection checkpoint {field_name} must be unique")
-    planned_ids = {direction.direction_id for direction in plan.search_directions}
-    expanded_ids = {
-        direction_id
-        for direction_id, _query, _rationale in checkpoint.expanded_directions
-    }
-    if len(expanded_ids) != len(checkpoint.expanded_directions):
-        raise ValueError("expanded direction ids must be unique")
-    if planned_ids & expanded_ids:
-        raise ValueError("expanded direction ids must not replace base directions")
-    all_ids = planned_ids | expanded_ids
-    if set(checkpoint.direction_cursors) != all_ids:
-        raise ValueError("collection checkpoint direction maps are not exact")
-    combined_payload = _serialize_plan(plan)
-    combined_payload["search_directions"].extend(
-        {
-            "direction_id": direction_id,
-            "query_zh": query_zh,
-            "rationale_internal": rationale,
-        }
-        for direction_id, query_zh, rationale in checkpoint.expanded_directions
-    )
-    restore_query_plan(
-        combined_payload,
-        plan.research_question,
+        payload["query_plan"],
+        frozen_plan,
         max_directions,
+        max_persona_dimensions,
+    )
+    planned_ids = {direction.direction_id for direction in plan.search_directions}
+    checkpoint = CollectionCheckpoint.from_dict(
+        payload["collection_checkpoint"],
+        expected_direction_ids=tuple(planned_ids),
     )
     return plan, checkpoint
 
@@ -232,21 +235,27 @@ def _restore_envelope(payload: Any, frozen_plan: dict, max_directions: int):
 def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
     direction_ids = [direction.direction_id for direction in plan.search_directions]
     return CollectionCheckpoint(
-        direction_cursors={direction_id: None for direction_id in direction_ids},
-        direction_pages={direction_id: 0 for direction_id in direction_ids},
-        exhausted_direction_ids=(),
-        expanded_directions=(),
-        observations=(),
-        valid_persona_ids=(),
-        accepted_account_ids=(),
-        rounds=0,
-        expansion_rounds=0,
-        stop_reason=None,
-        used_mock=False,
+        schema_version=2,
+        direction_state={
+            direction_id: {
+                "search_cursor": None,
+                "search_pages": 0,
+                "processed_post_ids": [],
+                "provider_calls": 0,
+                "usable_unique_personas": 0,
+                "source_exhausted": False,
+            }
+            for direction_id in direction_ids
+        },
+        post_state={},
+        observed_account_ids=(),
+        candidate_profile_state={},
+        provisional_persona_ids=(),
+        processed_post_count=0,
+        comment_page_count=0,
         provider_calls_made=0,
         model_calls_made=0,
-        ambiguous_model_calls=0,
-        consecutive_low_yield_rounds=0,
+        stop_reason=None,
         started_at=_canonical_time(now),
     )
 
@@ -375,21 +384,31 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         raise TypeError("deps must be HandlerDependencies")
 
     def collecting(ctx: StepContext) -> StepResult:
+        if ctx.config.schema_version != 2:
+            raise FrozenPlanMismatch(
+                "legacy realtime runs are read-only and cannot use the v2 scheduler"
+            )
         _assert_config_version(ctx)
         if ctx.repo is not deps.repository:
             raise ValueError("handler repository differs from worker repository")
         if (
             ctx.run.get("status") != "collecting"
             or ctx.run.get("current_step") != "collecting"
-            or ctx.run.get("execution_mode") != "production"
+            or ctx.run.get("execution_mode") not in {"production", "integration"}
         ):
-            raise ValueError("collecting handler requires a production collecting run")
+            raise ValueError("collecting handler requires a real collecting run")
         raw_checkpoint = ((ctx.run.get("step") or {}).get("checkpoint"))
         if raw_checkpoint:
             plan, checkpoint = _restore_envelope(
                 raw_checkpoint,
                 ctx.plan,
                 ctx.config.query_planner.max_directions,
+                ctx.config.query_planner.max_persona_dimensions,
+            )
+            deps.repository.save_persona_dimension_schema(
+                ctx.run["id"],
+                _serialize_plan(plan)["persona_dimension_schema"],
+                deps.clock.now(),
             )
             model = None
         else:
@@ -402,8 +421,14 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
                 _serialize_plan(plan),
                 ctx.plan,
                 ctx.config.query_planner.max_directions,
+                ctx.config.query_planner.max_persona_dimensions,
             )
             checkpoint = _initial_checkpoint(plan, deps.clock.now())
+            deps.repository.save_persona_dimension_schema(
+                ctx.run["id"],
+                _serialize_plan(plan)["persona_dimension_schema"],
+                deps.clock.now(),
+            )
             deps.repository.save_step_checkpoint(
                 ctx.run["id"],
                 "collecting",
@@ -444,15 +469,19 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         return StepResult(_envelope(plan, final_checkpoint), "screening")
 
     def screening(ctx: StepContext) -> StepResult:
+        if ctx.config.schema_version != 2:
+            raise FrozenPlanMismatch(
+                "legacy realtime runs are read-only and cannot use the v2 scheduler"
+            )
         _assert_config_version(ctx)
         if ctx.repo is not deps.repository:
             raise ValueError("handler repository differs from worker repository")
         if (
             ctx.run.get("status") != "screening"
             or ctx.run.get("current_step") != "screening"
-            or ctx.run.get("execution_mode") != "production"
+            or ctx.run.get("execution_mode") not in {"production", "integration"}
         ):
-            raise ValueError("screening handler requires a production screening run")
+            raise ValueError("screening handler requires a real screening run")
         collecting_step = deps.repository.get_step(ctx.run["id"], "collecting")
         if collecting_step is None or collecting_step.get("status") != "completed":
             raise ValueError("screening requires completed collecting assets")
@@ -460,13 +489,17 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
             collecting_step.get("checkpoint"),
             ctx.plan,
             ctx.config.query_planner.max_directions,
+            ctx.config.query_planner.max_persona_dimensions,
         )
         if checkpoint.stop_reason is None:
             raise ValueError("screening requires a completed collection checkpoint")
+        durable_assets = deps.repository.list_collection_asset_ids(
+            ctx.run["id"]
+        )
         validated = deps.repository.validate_collection_assets(
             ctx.run["id"],
-            list(checkpoint.observations),
-            list(checkpoint.valid_persona_ids),
+            durable_assets["observation_ids"],
+            durable_assets["persona_ids"],
             deps.clock.now(),
         )
         return StepResult(
@@ -498,10 +531,10 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         if (
             ctx.run.get("status") != "building_panel"
             or ctx.run.get("current_step") != "building_panel"
-            or ctx.run.get("execution_mode") != "production"
+            or ctx.run.get("execution_mode") not in {"production", "integration"}
         ):
             raise ValueError(
-                "building_panel handler requires a production building_panel run"
+                "building_panel handler requires a real building_panel run"
             )
         screening_checkpoint = _completed_checkpoint(
             deps.repository, ctx.run["id"], "screening"
@@ -536,9 +569,9 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         if (
             ctx.run.get("status") != "answering"
             or ctx.run.get("current_step") != "answering"
-            or ctx.run.get("execution_mode") != "production"
+            or ctx.run.get("execution_mode") not in {"production", "integration"}
         ):
-            raise ValueError("answering handler requires a production answering run")
+            raise ValueError("answering handler requires a real answering run")
         panel_checkpoint = _completed_checkpoint(
             deps.repository, ctx.run["id"], "building_panel"
         )
@@ -566,10 +599,10 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         if (
             ctx.run.get("status") != "synthesizing"
             or ctx.run.get("current_step") != "synthesizing"
-            or ctx.run.get("execution_mode") != "production"
+            or ctx.run.get("execution_mode") not in {"production", "integration"}
         ):
             raise ValueError(
-                "synthesizing handler requires a production synthesizing run"
+                "synthesizing handler requires a real synthesizing run"
             )
         response_checkpoint = _completed_checkpoint(
             deps.repository, ctx.run["id"], "answering"

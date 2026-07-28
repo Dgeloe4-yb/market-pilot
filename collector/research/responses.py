@@ -38,6 +38,8 @@ class _Member:
     persona_version_id: str
     persona_type: str
     profile_json: str
+    dimension_schema: tuple[dict[str, Any], ...]
+    dimension_values: tuple[dict[str, Any], ...]
     evidence: tuple[dict[str, str], ...]
 
 
@@ -89,25 +91,73 @@ class ResponseService:
             raise ValueError("panel snapshot does not belong to the study run")
         if snapshot["config_version"] != config_version:
             raise ValueError("panel snapshot config differs from the frozen run")
+        schema_row = con.execute(
+            "SELECT dimensions_json FROM study_persona_dimension_schemas "
+            "WHERE study_run_id=?",
+            (run_id,),
+        ).fetchone()
+        dimension_schema = (
+            json.loads(schema_row["dimensions_json"]) if schema_row is not None else []
+        )
+        if not isinstance(dimension_schema, list):
+            raise ValueError("frozen Persona dimension schema must be an array")
         rows = con.execute(
             "SELECT m.panel_member_id,m.persona_id,m.persona_version_id,"
-            "m.persona_type,v.profile_json "
+            "m.persona_type,v.profile_json,sp.dimension_values_json,"
+            "sp.allowed_evidence_refs_json "
             "FROM study_panel_members m "
             "JOIN persona_versions v ON v.id=m.persona_version_id "
+            "LEFT JOIN study_persona_profiles sp ON sp.study_run_id=? "
+            "AND sp.persona_id=m.persona_id "
+            "AND sp.persona_version_id=m.persona_version_id "
             "WHERE m.panel_snapshot_id=? ORDER BY m.panel_member_id",
-            (panel_snapshot_id,),
+            (run_id, panel_snapshot_id),
         ).fetchall()
         if len(rows) != snapshot["actual_size"]:
             raise ValueError("panel snapshot member count differs from actual_size")
         members = []
         for row in rows:
+            if row["dimension_values_json"] is not None:
+                dimension_values = json.loads(row["dimension_values_json"])
+                allowed_refs = json.loads(row["allowed_evidence_refs_json"])
+            elif dimension_schema and row["persona_type"] == "custom":
+                dimension_values = [
+                    {
+                        "dimension_key": dimension["key"],
+                        "value": None,
+                        "status": "NA",
+                        "confidence": "low",
+                        "evidence_refs": [],
+                    }
+                    for dimension in dimension_schema
+                ]
+                allowed_refs = []
+            elif dimension_schema:
+                raise ValueError(
+                    "real panel member has no Study Persona profile"
+                )
+            else:
+                dimension_values = []
+                allowed_refs = None
+            if not isinstance(dimension_values, list):
+                raise ValueError("Study Persona dimension values must be an array")
+            if allowed_refs is not None and (
+                not isinstance(allowed_refs, list)
+                or any(not isinstance(ref, str) or not ref for ref in allowed_refs)
+            ):
+                raise ValueError("Study Persona evidence boundary is invalid")
             evidence = con.execute(
                 "SELECT e.id AS evidence_id,e.text "
                 "FROM persona_version_evidence link "
                 "JOIN evidence_items e ON e.id=link.evidence_id "
-                "WHERE link.persona_version_id=? ORDER BY e.id",
+                "WHERE link.persona_version_id=? AND trim(e.text)<>'' ORDER BY e.id",
                 (row["persona_version_id"],),
             ).fetchall()
+            if allowed_refs is not None:
+                allowed_ref_set = set(allowed_refs)
+                evidence = [
+                    item for item in evidence if item["evidence_id"] in allowed_ref_set
+                ]
             members.append(
                 _Member(
                     panel_member_id=row["panel_member_id"],
@@ -115,6 +165,8 @@ class ResponseService:
                     persona_version_id=row["persona_version_id"],
                     persona_type=row["persona_type"],
                     profile_json=row["profile_json"],
+                    dimension_schema=tuple(dimension_schema),
+                    dimension_values=tuple(dimension_values),
                     evidence=tuple(
                         {"evidence_id": item["evidence_id"], "text": item["text"]}
                         for item in evidence
@@ -165,12 +217,24 @@ class ResponseService:
 
     @staticmethod
     def _request_for_member(ctx, member: _Member) -> ModelRequest:
+        profile = json.loads(member.profile_json)
+        if not isinstance(profile, dict):
+            raise ValueError("persona profile must be a JSON object")
+        evidence_ids = {item["evidence_id"] for item in member.evidence}
+        profile_refs = profile.get("evidence_refs")
+        if isinstance(profile_refs, list):
+            profile = dict(profile)
+            profile["evidence_refs"] = [
+                ref for ref in profile_refs if ref in evidence_ids
+            ]
         messages = build_response_messages(
-            {"id": member.persona_version_id, "profile_json": member.profile_json},
+            {"id": member.persona_version_id, "profile_json": profile},
             list(member.evidence),
             ctx.plan["research_question"],
             member.persona_type,
             ctx.plan["output_locale"],
+            persona_dimension_schema=member.dimension_schema,
+            persona_dimension_values=member.dimension_values,
         )
         return ModelRequest(
             call_key=(

@@ -321,6 +321,12 @@ def _project_real_profile(value: Any) -> dict[str, Any]:
             stable_fields[field] = number
     if stable_source.get("source_platform") == "rednote":
         stable_fields["source_platform"] = "rednote"
+    display_identity = stable_source.get("display_identity")
+    if (
+        isinstance(display_identity, str)
+        and re.fullmatch(r"rednote_[0-9a-f]{12}", display_identity)
+    ):
+        stable_fields["display_identity"] = display_identity
 
     return {
         "evidence_refs": text_list("evidence_refs", evidence_ids=True),
@@ -359,6 +365,228 @@ class PersonaService:
         quality: dict[str, Any],
         now: str,
     ) -> tuple[str, str]:
+        return self._upsert_real(
+            account,
+            evidence_ids,
+            quality,
+            now,
+            source_origin="realtime",
+            con=None,
+        )
+
+    def upsert_real_from_evidence(
+        self,
+        *,
+        source_account_id: str,
+        display_name: str,
+        evidence_ids,
+        quality,
+        now: str,
+        account: AccountDTO | None = None,
+    ) -> tuple[str, str]:
+        """Create a realtime Persona from attributable expression Evidence.
+
+        Account hydration is optional. When supplied, the historical strict
+        account-snapshot path remains authoritative.
+        """
+
+        if account is not None:
+            if (
+                not isinstance(account, AccountDTO)
+                or account.source_account_id != source_account_id
+            ):
+                raise PersonaValidationError(
+                    "account does not match source_account_id"
+                )
+            return self.upsert_real(account, evidence_ids, quality, now)
+        source_account_id = _bounded_text(
+            source_account_id, "source_account_id", maximum=256
+        )
+        _bounded_text(display_name, "display_name", maximum=256)
+        if not isinstance(evidence_ids, (list, tuple)) or not evidence_ids:
+            raise InsufficientEvidence(
+                "at least one person expression is required"
+            )
+        if any(not isinstance(item, str) or not item for item in evidence_ids):
+            raise PersonaValidationError(
+                "evidence ids must be non-empty strings"
+            )
+        canonical_evidence_ids = sorted(set(evidence_ids))
+        quality_json = _canonical_json(quality, "quality")
+        now = _canonical_time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            placeholders = ",".join("?" for _ in canonical_evidence_ids)
+            evidence_rows = con.execute(
+                "SELECT e.*,s.source_platform,s.source_type,"
+                "s.author_source_account_id,"
+                "s.content_text AS source_content_text "
+                "FROM evidence_items e JOIN source_snapshots s "
+                "ON s.id=e.source_snapshot_id "
+                f"WHERE e.id IN ({placeholders})",
+                canonical_evidence_ids,
+            ).fetchall()
+            if len(evidence_rows) != len(canonical_evidence_ids):
+                raise InsufficientEvidence(
+                    "one or more evidence items do not exist"
+                )
+            evidence_hashes = []
+            evidence_roles = []
+            for row in evidence_rows:
+                if (
+                    row["evidence_type"] != "person_expression"
+                    or row["attributed_source_account_id"]
+                    != source_account_id
+                    or row["source_platform"] != "rednote"
+                    or row["source_type"] not in ("post", "comment", "reply")
+                    or row["author_source_account_id"]
+                    != source_account_id
+                    or row["text"] != row["source_content_text"]
+                    or not row["text"].strip()
+                ):
+                    raise InsufficientEvidence(
+                        "evidence is not an attributable REDnote expression"
+                    )
+                evidence_hashes.append((row["id"], row["content_hash"]))
+                evidence_roles.append((row["id"], "expression"))
+
+            evidence_digest = _digest(sorted(evidence_hashes))
+            masked_identity = hashlib.sha256(
+                f"rednote:{source_account_id}".encode("utf-8")
+            ).hexdigest()[:12]
+            profile = {
+                "evidence_refs": canonical_evidence_ids,
+                "experience_signals": [],
+                "expression_style": [],
+                "interest_signals": [],
+                "stable_fields": {
+                    "display_identity": f"rednote_{masked_identity}",
+                    "source_platform": "rednote",
+                },
+            }
+            profile_json = _canonical_json(profile, "profile")
+
+            persona = con.execute(
+                "SELECT * FROM personas WHERE source_platform='rednote' "
+                "AND source_account_id=?",
+                (source_account_id,),
+            ).fetchone()
+            if persona is None:
+                persona_id = self._persona_id()
+                con.execute(
+                    "INSERT INTO personas("
+                    "id,persona_type,owner_user_id,source_platform,"
+                    "source_account_id,source_origin,availability_status,"
+                    "created_at,updated_at"
+                    ") VALUES(?,'real',NULL,'rednote',?,'realtime',"
+                    "'active',?,?)",
+                    (persona_id, source_account_id, now, now),
+                )
+            else:
+                if (
+                    persona["persona_type"] != "real"
+                    or persona["owner_user_id"] is not None
+                ):
+                    raise PersonaValidationError(
+                        "source identity conflicts with a non-real persona"
+                    )
+                persona_id = persona["id"]
+                if (
+                    persona["source_origin"] != "realtime"
+                    or persona["availability_status"] != "active"
+                ):
+                    con.execute(
+                        "UPDATE personas SET source_origin='realtime',"
+                        "availability_status='active',updated_at=? WHERE id=?",
+                        (now, persona_id),
+                    )
+
+            existing = con.execute(
+                "SELECT id FROM persona_versions WHERE persona_id=? "
+                "AND evidence_digest=?",
+                (persona_id, evidence_digest),
+            ).fetchone()
+            if existing is not None:
+                con.commit()
+                return persona_id, existing["id"]
+            version_no = con.execute(
+                "SELECT COALESCE(MAX(version_no),0)+1 "
+                "FROM persona_versions WHERE persona_id=?",
+                (persona_id,),
+            ).fetchone()[0]
+            version_id = self._version_id()
+            con.execute(
+                "INSERT INTO persona_versions("
+                "id,persona_id,version_no,profile_json,evidence_digest,"
+                "quality_json,created_reason,created_at"
+                ") VALUES(?,?,?,?,?,?,'real_evidence',?)",
+                (
+                    version_id,
+                    persona_id,
+                    version_no,
+                    profile_json,
+                    evidence_digest,
+                    quality_json,
+                    now,
+                ),
+            )
+            con.executemany(
+                "INSERT INTO persona_version_evidence("
+                "persona_version_id,evidence_id,evidence_role"
+                ") VALUES(?,?,?)",
+                [
+                    (version_id, evidence_id, role)
+                    for evidence_id, role in evidence_roles
+                ],
+            )
+            con.execute(
+                "UPDATE personas SET updated_at=? WHERE id=?",
+                (now, persona_id),
+            )
+            con.commit()
+            return persona_id, version_id
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def upsert_real_in_transaction(
+        self,
+        con: sqlite3.Connection,
+        account: AccountDTO,
+        evidence_ids: list[str] | tuple[str, ...],
+        quality: dict[str, Any],
+        now: str,
+        *,
+        source_origin: str,
+    ) -> tuple[str, str]:
+        """Run the formal real-Persona invariant path in the caller transaction."""
+
+        if not isinstance(con, sqlite3.Connection) or not con.in_transaction:
+            raise PersonaValidationError("an active SQLite transaction is required")
+        return self._upsert_real(
+            account,
+            evidence_ids,
+            quality,
+            now,
+            source_origin=source_origin,
+            con=con,
+        )
+
+    def _upsert_real(
+        self,
+        account: AccountDTO,
+        evidence_ids: list[str] | tuple[str, ...],
+        quality: dict[str, Any],
+        now: str,
+        *,
+        source_origin: str,
+        con: sqlite3.Connection | None,
+    ) -> tuple[str, str]:
+        if source_origin not in {"realtime", "historical_import"}:
+            raise PersonaValidationError("real persona source origin is invalid")
         if not isinstance(account, AccountDTO):
             raise PersonaValidationError("account must be an AccountDTO")
         if not isinstance(evidence_ids, (list, tuple)) or not evidence_ids:
@@ -370,9 +598,12 @@ class PersonaService:
         now = _canonical_time(now)
         account_record = snapshot_record(account)
 
-        con = self._connect()
+        owns_connection = con is None
+        if con is None:
+            con = self._connect()
         try:
-            con.execute("BEGIN IMMEDIATE")
+            if owns_connection:
+                con.execute("BEGIN IMMEDIATE")
             account_snapshot = con.execute(
                 "SELECT id FROM source_snapshots WHERE source_platform=? "
                 "AND source_type='account' AND source_object_id=? AND content_hash=?",
@@ -465,11 +696,12 @@ class PersonaService:
                     "INSERT INTO personas("
                     "id,persona_type,owner_user_id,source_platform,source_account_id,"
                     "source_origin,availability_status,created_at,updated_at) "
-                    "VALUES(?,'real',NULL,?,?,'realtime','active',?,?)",
+                    "VALUES(?,'real',NULL,?,?,?,'active',?,?)",
                     (
                         persona_id,
                         account.source_platform,
                         account.source_account_id,
+                        source_origin,
                         now,
                         now,
                     ),
@@ -478,13 +710,23 @@ class PersonaService:
                 if persona["persona_type"] != "real" or persona["owner_user_id"] is not None:
                     raise PersonaValidationError("source identity conflicts with a non-real persona")
                 persona_id = persona["id"]
+                if source_origin == "realtime" and (
+                    persona["source_origin"] != "realtime"
+                    or persona["availability_status"] != "active"
+                ):
+                    con.execute(
+                        "UPDATE personas SET source_origin='realtime',"
+                        "availability_status='active',updated_at=? WHERE id=?",
+                        (now, persona_id),
+                    )
 
             existing_version = con.execute(
                 "SELECT id FROM persona_versions WHERE persona_id=? AND evidence_digest=?",
                 (persona_id, evidence_digest),
             ).fetchone()
             if existing_version is not None:
-                con.commit()
+                if owns_connection:
+                    con.commit()
                 return persona_id, existing_version["id"]
 
             version_no = con.execute(
@@ -492,10 +734,13 @@ class PersonaService:
                 (persona_id,),
             ).fetchone()[0]
             version_id = self._version_id()
+            created_reason = (
+                "historical_import" if source_origin == "historical_import" else "real_evidence"
+            )
             con.execute(
                 "INSERT INTO persona_versions("
                 "id,persona_id,version_no,profile_json,evidence_digest,quality_json,"
-                "created_reason,created_at) VALUES(?,?,?,?,?,?,'real_evidence',?)",
+                "created_reason,created_at) VALUES(?,?,?,?,?,?,?,?)",
                 (
                     version_id,
                     persona_id,
@@ -503,6 +748,7 @@ class PersonaService:
                     profile_json,
                     evidence_digest,
                     quality_json,
+                    created_reason,
                     now,
                 ),
             )
@@ -514,13 +760,16 @@ class PersonaService:
             con.execute(
                 "UPDATE personas SET updated_at=? WHERE id=?", (now, persona_id)
             )
-            con.commit()
+            if owns_connection:
+                con.commit()
             return persona_id, version_id
         except Exception:
-            con.rollback()
+            if owns_connection:
+                con.rollback()
             raise
         finally:
-            con.close()
+            if owns_connection:
+                con.close()
 
     def favorite_real(
         self, owner_user_id: int, persona_id: str, now: str
@@ -537,12 +786,20 @@ class PersonaService:
             ).fetchone()
             if persona is None:
                 raise PersonaNotFound("persona not found")
-            cursor = con.execute(
+            existing_membership = con.execute(
+                "SELECT archived_at FROM persona_library_memberships "
+                "WHERE owner_user_id=? AND persona_id=?",
+                (owner_user_id, persona_id),
+            ).fetchone()
+            con.execute(
                 "INSERT INTO persona_library_memberships(owner_user_id,persona_id,created_at,updated_at) "
-                "VALUES(?,?,?,?) ON CONFLICT(owner_user_id,persona_id) DO NOTHING",
+                "VALUES(?,?,?,?) ON CONFLICT(owner_user_id,persona_id) DO UPDATE SET "
+                "archived_at=NULL,updated_at=CASE "
+                "WHEN persona_library_memberships.archived_at IS NOT NULL "
+                "THEN excluded.updated_at ELSE persona_library_memberships.updated_at END",
                 (owner_user_id, persona_id, now, now),
             )
-            created = cursor.rowcount == 1
+            created = existing_membership is None
             row = self._library_row(con, owner_user_id, persona_id)
             con.commit()
             return row, created
@@ -576,7 +833,7 @@ class PersonaService:
             cursor = con.execute(
                 "UPDATE persona_library_memberships SET private_tags_json=?,"
                 "private_note=?,private_group=?,updated_at=? "
-                "WHERE owner_user_id=? AND persona_id=? AND EXISTS("
+                "WHERE owner_user_id=? AND persona_id=? AND archived_at IS NULL AND EXISTS("
                 "SELECT 1 FROM personas p WHERE p.id=persona_id AND p.persona_type='real')",
                 (tags_json, note, group, now, owner_user_id, persona_id),
             )
@@ -597,7 +854,7 @@ class PersonaService:
             con.execute("BEGIN IMMEDIATE")
             cursor = con.execute(
                 "DELETE FROM persona_library_memberships WHERE owner_user_id=? "
-                "AND persona_id=? AND EXISTS(SELECT 1 FROM personas p "
+                "AND persona_id=? AND archived_at IS NULL AND EXISTS(SELECT 1 FROM personas p "
                 "WHERE p.id=persona_id AND p.persona_type='real')",
                 (owner_user_id, persona_id),
             )
@@ -841,8 +1098,9 @@ class PersonaService:
                 "latest.profile_json,m.private_tags_json,m.private_note,m.private_group "
                 "FROM personas p JOIN latest ON latest.persona_id=p.id "
                 "LEFT JOIN persona_library_memberships m ON m.persona_id=p.id "
-                "AND m.owner_user_id=? WHERE "
-                "(p.persona_type='real' AND m.owner_user_id IS NOT NULL) OR "
+                "AND m.owner_user_id=? AND m.archived_at IS NULL WHERE "
+                "(p.persona_type='real' AND p.availability_status='active' "
+                "AND m.owner_user_id IS NOT NULL) OR "
                 "(p.persona_type='custom' AND p.owner_user_id=? "
                 "AND p.availability_status='active') "
                 "ORDER BY p.updated_at DESC,p.id",
@@ -868,8 +1126,9 @@ class PersonaService:
             "SELECT MAX(newer.version_no) FROM persona_versions newer "
             "WHERE newer.persona_id=p.id) "
             "LEFT JOIN persona_library_memberships m ON m.persona_id=p.id "
-            "AND m.owner_user_id=? WHERE p.id=? AND ("
-            "(p.persona_type='real' AND m.owner_user_id IS NOT NULL) OR "
+            "AND m.owner_user_id=? AND m.archived_at IS NULL WHERE p.id=? AND ("
+            "(p.persona_type='real' AND p.availability_status='active' "
+            "AND m.owner_user_id IS NOT NULL) OR "
             "(p.persona_type='custom' AND p.owner_user_id=?))",
             (owner_user_id, persona_id, owner_user_id),
         ).fetchone()

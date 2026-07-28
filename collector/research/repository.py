@@ -235,7 +235,7 @@ class StudyRepository:
         rows = con.execute(
             "SELECT DISTINCT p.id FROM personas p "
             "LEFT JOIN persona_library_memberships m ON m.persona_id=p.id "
-            "AND m.owner_user_id=? "
+            "AND m.owner_user_id=? AND m.archived_at IS NULL "
             f"WHERE p.id IN ({placeholders}) AND p.availability_status='active' "
             "AND ((p.persona_type='custom' AND p.owner_user_id=?) "
             "OR (p.persona_type='real' AND m.owner_user_id=?))",
@@ -759,21 +759,25 @@ class StudyRepository:
             (run_id,),
         ).fetchone()
         if existing is not None:
-            persisted = validate_public_progress(
-                json.loads(existing["snapshot_json"])
-            )
-            persisted_comparable = dict(persisted)
-            persisted_comparable.pop("revision", None)
-            persisted_comparable.pop("updated_at", None)
-            persisted_json = json.dumps(
-                persisted_comparable,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            )
-            if persisted_json == comparable_json:
-                return persisted
+            try:
+                persisted = validate_public_progress(
+                    json.loads(existing["snapshot_json"])
+                )
+            except (TypeError, ValueError, json.JSONDecodeError):
+                persisted = None
+            if persisted is not None:
+                persisted_comparable = dict(persisted)
+                persisted_comparable.pop("revision", None)
+                persisted_comparable.pop("updated_at", None)
+                persisted_json = json.dumps(
+                    persisted_comparable,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                if persisted_json == comparable_json:
+                    return persisted
 
         revision = 1 if existing is None else int(existing["revision"]) + 1
         projected["revision"] = revision
@@ -1481,6 +1485,417 @@ class StudyRepository:
         )
 
     @staticmethod
+    def _persona_dimensions_json(dimensions) -> str:
+        if not isinstance(dimensions, (list, tuple)):
+            raise TypeError("persona dimensions must be a list or tuple")
+        if len(dimensions) > 8:
+            raise ValueError("persona dimensions must contain at most 8 items")
+        required = {
+            "key",
+            "label",
+            "description",
+            "value_type",
+            "evidence_rule",
+            "allow_na",
+        }
+        normalized = []
+        seen_keys = set()
+        for item in dimensions:
+            if not isinstance(item, dict) or set(item) != required:
+                raise ValueError("persona dimension has invalid fields")
+            key = item["key"]
+            if (
+                not isinstance(key, str)
+                or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) is None
+                or key in seen_keys
+            ):
+                raise ValueError("persona dimension key is unsafe or duplicated")
+            seen_keys.add(key)
+            for field in ("label", "description", "evidence_rule"):
+                if not isinstance(item[field], str) or not item[field].strip():
+                    raise ValueError(f"persona dimension {field} must be non-empty")
+            if item["value_type"] not in {
+                "single_label",
+                "multi_label",
+                "short_text",
+            }:
+                raise ValueError("persona dimension value_type is unsupported")
+            if item["allow_na"] is not True:
+                raise ValueError("persona dimensions must allow NA")
+            normalized.append(dict(item))
+        return json.dumps(
+            normalized,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+    @_claim_locked
+    def save_persona_dimension_schema(
+        self, run_id, dimensions, now
+    ) -> dict:
+        """Freeze one canonical dynamic Persona schema for a collecting Run."""
+
+        now = self._time(now)
+        dimensions_json = self._persona_dimensions_json(dimensions)
+        schema_hash = hashlib.sha256(
+            dimensions_json.encode("utf-8")
+        ).hexdigest()
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            worker_id = self._claim_tokens.get(run_id, (None,))[0]
+            run, _claim_token = self._require_live_claim(
+                con,
+                run_id,
+                worker_id,
+                now,
+                LEASED_STATUSES,
+                current_step="collecting",
+            )
+            if run["status"] != "collecting":
+                raise InvalidTransition(
+                    "persona dimension schema requires collecting status"
+                )
+            existing = con.execute(
+                "SELECT * FROM study_persona_dimension_schemas "
+                "WHERE study_run_id=?",
+                (run_id,),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["schema_hash"] != schema_hash
+                    or existing["dimensions_json"] != dimensions_json
+                ):
+                    raise FrozenPlanMismatch(
+                        "persona dimension schema is already frozen"
+                    )
+                con.commit()
+                result = dict(existing)
+                result["dimensions"] = json.loads(result["dimensions_json"])
+                return result
+            con.execute(
+                "INSERT INTO study_persona_dimension_schemas("
+                "study_run_id,schema_version,dimensions_json,schema_hash,created_at"
+                ") VALUES(?,1,?,?,?)",
+                (run_id, dimensions_json, schema_hash, now),
+            )
+            row = con.execute(
+                "SELECT * FROM study_persona_dimension_schemas "
+                "WHERE study_run_id=?",
+                (run_id,),
+            ).fetchone()
+            con.commit()
+            result = dict(row)
+            result["dimensions"] = json.loads(result["dimensions_json"])
+            return result
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @staticmethod
+    def _study_profile_values(
+        dimension_values,
+        dimensions,
+        allowed_evidence_refs,
+    ) -> str:
+        if not isinstance(dimension_values, (list, tuple)):
+            raise TypeError("dimension_values must be a list or tuple")
+        if not isinstance(allowed_evidence_refs, tuple) or any(
+            not isinstance(ref, str) or not ref
+            for ref in allowed_evidence_refs
+        ):
+            raise TypeError(
+                "allowed_evidence_refs must be a tuple of non-empty strings"
+            )
+        if len(allowed_evidence_refs) != len(set(allowed_evidence_refs)):
+            raise ValueError("allowed_evidence_refs must be unique")
+        dimension_by_key = {
+            item["key"]: item
+            for item in dimensions
+            if isinstance(item, dict) and isinstance(item.get("key"), str)
+        }
+        if len(dimension_by_key) != len(dimensions):
+            raise ValueError("frozen persona dimensions are invalid")
+        values_by_key = {}
+        required = {
+            "dimension_key",
+            "value",
+            "status",
+            "confidence",
+            "evidence_refs",
+        }
+        allowed = set(allowed_evidence_refs)
+        for item in dimension_values:
+            if not isinstance(item, dict) or set(item) != required:
+                raise ValueError("dimension value fields are invalid")
+            key = item["dimension_key"]
+            if key not in dimension_by_key or key in values_by_key:
+                raise ValueError("dimension value key is invalid or duplicated")
+            status = item["status"]
+            confidence = item["confidence"]
+            refs = item["evidence_refs"]
+            if (
+                status not in {"evidenced", "NA"}
+                or confidence not in {"low", "medium", "high"}
+                or not isinstance(refs, (list, tuple))
+                or any(not isinstance(ref, str) or not ref for ref in refs)
+                or len(refs) != len(set(refs))
+            ):
+                raise ValueError("dimension evidence metadata is invalid")
+            value = item["value"]
+            value_type = dimension_by_key[key]["value_type"]
+            if status == "NA":
+                if value is not None or refs:
+                    raise ValueError("NA dimension cannot carry value or evidence")
+            else:
+                if not refs or not set(refs) <= allowed:
+                    raise ValueError("dimension cites evidence outside its candidate")
+                if value_type == "multi_label":
+                    if (
+                        not isinstance(value, (list, tuple))
+                        or not value
+                        or any(
+                            not isinstance(label, str) or not label.strip()
+                            for label in value
+                        )
+                    ):
+                        raise ValueError("multi-label dimension value is invalid")
+                    value = list(dict.fromkeys(label.strip() for label in value))
+                elif not isinstance(value, str) or not value.strip():
+                    raise ValueError("text dimension value is invalid")
+                else:
+                    value = value.strip()
+            values_by_key[key] = {
+                "dimension_key": key,
+                "value": value,
+                "status": status,
+                "confidence": confidence,
+                "evidence_refs": list(refs),
+            }
+        if set(values_by_key) != set(dimension_by_key):
+            raise ValueError("dimension values do not match the frozen schema")
+        ordered = [
+            values_by_key[dimension["key"]] for dimension in dimensions
+        ]
+        return json.dumps(
+            ordered,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+    @_claim_locked
+    def upsert_study_persona_profile(
+        self,
+        run_id,
+        source_account_id,
+        persona_id,
+        persona_version_id,
+        discovered_sequence,
+        evidence_depth,
+        cohort_eligibility,
+        dimension_values,
+        allowed_evidence_refs,
+        now,
+    ) -> dict:
+        """Persist Study-specific dimensions outside the global Persona."""
+
+        for field_name, value in (
+            ("source_account_id", source_account_id),
+            ("persona_id", persona_id),
+            ("persona_version_id", persona_version_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} must be non-empty")
+        if discovered_sequence is not None and (
+            type(discovered_sequence) is not int or discovered_sequence <= 0
+        ):
+            raise ValueError(
+                "discovered_sequence must be positive or omitted"
+            )
+        if evidence_depth not in {"thin", "moderate", "rich"}:
+            raise ValueError("evidence_depth is invalid")
+        if cohort_eligibility not in {
+            "evidenced",
+            "unknown",
+            "contradicted",
+        }:
+            raise ValueError("cohort_eligibility is invalid")
+        now = self._time(now)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            worker_id = self._claim_tokens.get(run_id, (None,))[0]
+            run, _claim_token = self._require_live_claim(
+                con,
+                run_id,
+                worker_id,
+                now,
+                LEASED_STATUSES,
+                current_step="collecting",
+            )
+            if run["status"] != "collecting":
+                raise InvalidTransition(
+                    "Study Persona profile requires collecting status"
+                )
+            schema = con.execute(
+                "SELECT dimensions_json FROM study_persona_dimension_schemas "
+                "WHERE study_run_id=?",
+                (run_id,),
+            ).fetchone()
+            if schema is None:
+                raise FrozenPlanMismatch(
+                    "Persona dimension schema is not frozen"
+                )
+            dimensions = json.loads(schema["dimensions_json"])
+            values_json = self._study_profile_values(
+                dimension_values,
+                dimensions,
+                allowed_evidence_refs,
+            )
+            allowed_json = json.dumps(
+                list(allowed_evidence_refs),
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            candidate = con.execute(
+                "SELECT accepted_persona_id,audit_json FROM study_candidates "
+                "WHERE study_run_id=? AND source_platform='rednote' "
+                "AND source_account_id=? AND filter_status='accepted'",
+                (run_id, source_account_id),
+            ).fetchone()
+            if candidate is None or candidate["accepted_persona_id"] != persona_id:
+                raise ValueError("Study profile does not match an accepted candidate")
+            try:
+                audit = json.loads(candidate["audit_json"])
+                audited_refs = audit["allowed_evidence_refs"]
+            except (TypeError, KeyError, json.JSONDecodeError):
+                raise ValueError(
+                    "candidate audit has no Evidence boundary"
+                ) from None
+            if (
+                not isinstance(audited_refs, list)
+                or not set(allowed_evidence_refs) <= set(audited_refs)
+            ):
+                raise ValueError("Study profile Evidence is outside candidate audit")
+            version = con.execute(
+                "SELECT v.persona_id,p.source_platform,p.source_account_id,"
+                "p.source_origin FROM persona_versions v "
+                "JOIN personas p ON p.id=v.persona_id WHERE v.id=?",
+                (persona_version_id,),
+            ).fetchone()
+            if (
+                version is None
+                or version["persona_id"] != persona_id
+                or version["source_platform"] != "rednote"
+                or version["source_account_id"] != source_account_id
+                or version["source_origin"] != "realtime"
+            ):
+                raise ValueError("Persona Version does not match this candidate")
+            existing = con.execute(
+                "SELECT * FROM study_persona_profiles WHERE study_run_id=? "
+                "AND source_account_id=?",
+                (run_id, source_account_id),
+            ).fetchone()
+            if existing is not None:
+                if discovered_sequence is None:
+                    discovered_sequence = existing["discovered_sequence"]
+            elif discovered_sequence is None:
+                discovered_sequence = con.execute(
+                    "SELECT COALESCE(MAX(discovered_sequence),0)+1 "
+                    "FROM study_persona_profiles WHERE study_run_id=?",
+                    (run_id,),
+                ).fetchone()[0]
+            if (
+                existing is not None
+                and existing["discovered_sequence"] != discovered_sequence
+            ):
+                raise ValueError("discovered_sequence is immutable")
+            profile_id = existing["id"] if existing is not None else self._id()
+            con.execute(
+                "INSERT INTO study_persona_profiles("
+                "id,study_run_id,source_account_id,persona_id,"
+                "persona_version_id,discovered_sequence,evidence_depth,"
+                "cohort_eligibility,dimension_values_json,"
+                "allowed_evidence_refs_json,created_at,updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(study_run_id,source_account_id) DO UPDATE SET "
+                "persona_id=excluded.persona_id,"
+                "persona_version_id=excluded.persona_version_id,"
+                "evidence_depth=excluded.evidence_depth,"
+                "cohort_eligibility=excluded.cohort_eligibility,"
+                "dimension_values_json=excluded.dimension_values_json,"
+                "allowed_evidence_refs_json=excluded.allowed_evidence_refs_json,"
+                "updated_at=excluded.updated_at",
+                (
+                    profile_id,
+                    run_id,
+                    source_account_id,
+                    persona_id,
+                    persona_version_id,
+                    discovered_sequence,
+                    evidence_depth,
+                    cohort_eligibility,
+                    values_json,
+                    allowed_json,
+                    now,
+                    now,
+                ),
+            )
+            row = con.execute(
+                "SELECT * FROM study_persona_profiles WHERE id=?",
+                (profile_id,),
+            ).fetchone()
+            con.commit()
+            result = dict(row)
+            result["dimension_values"] = json.loads(
+                result["dimension_values_json"]
+            )
+            result["allowed_evidence_refs"] = json.loads(
+                result["allowed_evidence_refs_json"]
+            )
+            return result
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def list_provisional_panel_members(
+        self, run_id: str, limit: int
+    ) -> list[dict]:
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ValueError("run_id must be non-empty")
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("limit must be between 1 and 200")
+        con = self._connect()
+        try:
+            rows = con.execute(
+                "SELECT * FROM study_persona_profiles "
+                "WHERE study_run_id=? ORDER BY discovered_sequence,id LIMIT ?",
+                (run_id, limit),
+            ).fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["dimension_values"] = json.loads(
+                    item["dimension_values_json"]
+                )
+                item["allowed_evidence_refs"] = json.loads(
+                    item["allowed_evidence_refs_json"]
+                )
+                result.append(item)
+            return result
+        finally:
+            con.close()
+
+    @staticmethod
     def _safe_error_code(error_code) -> str:
         if not isinstance(error_code, str) or re.fullmatch(
             r"[a-z][a-z0-9_]{0,63}", error_code
@@ -1754,9 +2169,9 @@ class StudyRepository:
                 raise InvalidTransition(
                     "candidate audit requires active collecting status"
                 )
-            if run["execution_mode"] != "production":
+            if run["execution_mode"] not in {"production", "integration"}:
                 raise InvalidTransition(
-                    "formal study candidates require production mode"
+                    "formal study candidates require a real collection mode"
                 )
             if account_snapshot_id is not None:
                 snapshot = con.execute(
@@ -1893,6 +2308,40 @@ class StudyRepository:
             con.close()
 
     @_claim_locked
+    def list_collection_asset_ids(self, run_id: str) -> dict[str, list[str]]:
+        """Project durable same-run assets for screening validation."""
+
+        con = self._connect()
+        try:
+            observations = [
+                row["id"]
+                for row in con.execute(
+                    "SELECT id FROM study_source_observations "
+                    "WHERE study_run_id=? ORDER BY id",
+                    (run_id,),
+                ).fetchall()
+            ]
+            personas = [
+                row["accepted_persona_id"]
+                for row in con.execute(
+                    "SELECT accepted_persona_id FROM study_candidates "
+                    "WHERE study_run_id=? AND filter_status='accepted' "
+                    "ORDER BY accepted_persona_id",
+                    (run_id,),
+                ).fetchall()
+            ]
+            if any(persona_id is None for persona_id in personas):
+                raise ValueError(
+                    "accepted candidate is missing its persona"
+                )
+            return {
+                "observation_ids": observations,
+                "persona_ids": personas,
+            }
+        finally:
+            con.close()
+
+    @_claim_locked
     def validate_collection_assets(
         self, run_id, observation_ids, persona_ids, now
     ) -> dict:
@@ -1938,9 +2387,9 @@ class StudyRepository:
                 raise LeaseOwnershipError(
                     "collection assets require a live screening claim"
                 )
-            if run["execution_mode"] != "production":
+            if run["execution_mode"] not in {"production", "integration"}:
                 raise ValueError(
-                    "formal collection assets require production mode"
+                    "formal collection assets require a real collection mode"
                 )
 
             observation_rows = con.execute(
@@ -1978,7 +2427,10 @@ class StudyRepository:
             }
             for persona_id in actual_personas:
                 candidate = candidate_by_persona[persona_id]
-                if candidate["account_snapshot_id"] not in observed_snapshots:
+                if (
+                    candidate["account_snapshot_id"] is not None
+                    and candidate["account_snapshot_id"] not in observed_snapshots
+                ):
                     raise ValueError(
                         "accepted candidate account snapshot is not observed by the run"
                     )
@@ -2004,12 +2456,22 @@ class StudyRepository:
                     "JOIN persona_version_evidence pve "
                     "ON pve.persona_version_id=version.id "
                     "JOIN evidence_items evidence ON evidence.id=pve.evidence_id "
+                    "JOIN source_snapshots source "
+                    "ON source.id=evidence.source_snapshot_id "
                     "JOIN study_source_observations observation "
                     "ON observation.source_snapshot_id=evidence.source_snapshot_id "
                     "WHERE version.persona_id=? "
+                    "AND evidence.evidence_type='person_expression' "
+                    "AND source.source_type IN ('post','comment','reply') "
+                    "AND source.author_source_account_id=? "
                     "AND evidence.attributed_source_account_id=? "
                     "AND observation.study_run_id=? LIMIT 1",
-                    (persona_id, persona["source_account_id"], run_id),
+                    (
+                        persona_id,
+                        persona["source_account_id"],
+                        persona["source_account_id"],
+                        run_id,
+                    ),
                 ).fetchone()
                 if attributed_evidence is None:
                     raise ValueError(

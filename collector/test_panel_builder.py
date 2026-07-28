@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import MappingProxyType
 
+from research.collector_service import CollectionCheckpoint
 from research.config import ConfigSection, PipelineConfig
 from research.model_client import ModelResult
 from research.panel import (
@@ -165,6 +166,52 @@ class PanelBuilderTests(unittest.TestCase):
             "config_version": self.config.config_version,
         }
 
+    @staticmethod
+    def _query_plan_payload(question, constraints):
+        return {
+            "research_question": question,
+            "requested_sources": [
+                {"platform": "rednote", "is_evidence_source": True}
+            ],
+            "target_constraints": list(constraints),
+            "search_directions": [
+                {
+                    "direction_id": "direction-1",
+                    "query_zh": f"养猫 功能性零食 ［冻结原题：{question}］",
+                    "rationale_internal": "覆盖冻结目标人群",
+                }
+            ],
+        }
+
+    @staticmethod
+    def _query_plan_payload(question, constraints):
+        return {
+            "research_question": question,
+            "requested_sources": [
+                {"platform": "rednote", "is_evidence_source": True}
+            ],
+            "target_constraints": list(constraints),
+            "persona_dimension_schema": [
+                {
+                    "key": "usage_context",
+                    "label": "使用情境",
+                    "description": "本人公开表达的使用情境",
+                    "value_type": "short_text",
+                    "evidence_rule": "只依据本人公开表达",
+                    "allow_na": True,
+                }
+            ],
+            "search_directions": [
+                {
+                    "direction_id": "direction-1",
+                    "keyword": "养猫 零食",
+                    "intent_internal": "覆盖目标人群",
+                    "expected_signal_internal": "本人使用与购买表达",
+                    "initial_priority": 1,
+                }
+            ],
+        }
+
     def _seed_persona(
         self,
         persona_id,
@@ -189,6 +236,11 @@ class PanelBuilderTests(unittest.TestCase):
         }
         con = self._connect()
         try:
+            original_execution_mode = None
+            if run_id is not None:
+                original_execution_mode = con.execute(
+                    "SELECT execution_mode FROM study_runs WHERE id=?", (run_id,)
+                ).fetchone()[0]
             if origin in {"mock", "dev_seed"}:
                 con.execute("PRAGMA ignore_check_constraints=ON")
             con.execute(
@@ -285,6 +337,11 @@ class PanelBuilderTests(unittest.TestCase):
                     "VALUES(?,?,?)",
                     (version_id, evidence_id, evidence_role),
                 )
+            if original_execution_mode == "fixture":
+                con.execute(
+                    "UPDATE study_runs SET execution_mode='fixture' WHERE id=?",
+                    (run_id,),
+                )
             con.commit()
         finally:
             con.close()
@@ -329,6 +386,14 @@ class PanelBuilderTests(unittest.TestCase):
         return replace(
             self.config,
             retrieval=ConfigSection(MappingProxyType(values)),
+        )
+
+    def _config_with_persona_limit(self, limit):
+        values = dict(self.config.collection.values)
+        values["valid_persona_limit"] = limit
+        return replace(
+            self.config,
+            collection=ConfigSection(MappingProxyType(values)),
         )
 
     def test_quote_fts_phrase_escapes_embedded_double_quotes(self):
@@ -376,6 +441,263 @@ class PanelBuilderTests(unittest.TestCase):
 
         self.assertEqual([member.persona_id for member in panel.members], [matching])
         self.assertEqual(panel.actual_size, 1)
+
+    def test_screening_constraints_use_run_scoped_qualification_for_discovered_only(self):
+        plan = self._plan(question="养猫人群的功能性零食研究")
+        run_id = self._create_run(plan=plan)
+        qualified = self._seed_persona(
+            "per_qualified",
+            profile={
+                "stable_fields": {},
+                "experience_signals": [],
+                "interest_signals": ["猫咪功能性零食"],
+                "evidence_refs": ["ev_per_qualified_1"],
+            },
+            evidence_texts=("我家猫会吃功能性零食。",),
+            evidence_role="expression",
+            run_id=run_id,
+        )
+        tampered = self._seed_persona(
+            "per_tampered",
+            profile={
+                "stable_fields": {},
+                "experience_signals": [],
+                "interest_signals": ["猫咪功能性零食"],
+                "evidence_refs": ["ev_per_tampered_1"],
+            },
+            evidence_texts=("我家猫会吃功能性零食。",),
+            evidence_role="expression",
+            run_id=run_id,
+        )
+        malformed = self._seed_persona(
+            "per_malformed",
+            profile={
+                "stable_fields": {},
+                "experience_signals": [],
+                "interest_signals": ["猫咪功能性零食"],
+                "evidence_refs": ["ev_per_malformed_1"],
+            },
+            evidence_texts=("我家猫会吃功能性零食。",),
+            evidence_role="expression",
+            run_id=run_id,
+        )
+        self._seed_persona(
+            "per_unrelated_platform",
+            profile={
+                "stable_fields": {},
+                "experience_signals": [],
+                "interest_signals": ["猫咪功能性零食"],
+                "evidence_refs": [],
+            },
+        )
+        self._accept_discovered(run_id, qualified)
+        self._accept_discovered(run_id, tampered)
+        self._accept_discovered(run_id, malformed)
+        constraint = {
+            "field": "experience",
+            "operator": "contains",
+            "value": "养猫人群",
+        }
+        qualification = {
+            **constraint,
+            "evidence_refs": ["ev_per_qualified_1"],
+        }
+        query_plan = self._query_plan_payload(
+            plan["research_question"], [constraint]
+        )
+        collection_checkpoint = CollectionCheckpoint(
+            schema_version=2,
+            direction_state={
+                "direction-1": {
+                    "search_cursor": None,
+                    "search_pages": 1,
+                    "processed_post_ids": [],
+                    "provider_calls": 1,
+                    "usable_unique_personas": 3,
+                    "source_exhausted": True,
+                }
+            },
+            post_state={},
+            observed_account_ids=(
+                "acct_per_qualified",
+                "acct_per_tampered",
+                "acct_per_malformed",
+            ),
+            candidate_profile_state={},
+            provisional_persona_ids=(
+                qualified,
+                tampered,
+                malformed,
+            ),
+            processed_post_count=0,
+            comment_page_count=0,
+            provider_calls_made=1,
+            model_calls_made=0,
+            stop_reason="target_reached",
+            started_at=NOW,
+        ).to_dict()
+        screening_checkpoint = {
+            "schema_version": 1,
+            "source_step": "collecting",
+            "collection_stop_reason": "target_reached",
+            "query_plan": query_plan,
+            "observation_ids": ["obs-qualified"],
+            "persona_ids": [qualified, tampered, malformed],
+            "observation_count": 1,
+            "persona_count": 3,
+            "used_mock": False,
+        }
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET execution_mode='integration' WHERE id=?",
+                (run_id,),
+            )
+            con.execute(
+                "UPDATE study_candidates SET audit_json=? "
+                "WHERE study_run_id=? AND accepted_persona_id=?",
+                (
+                    json.dumps(
+                        {
+                            "accepted_persona_version_id": "ver_per_qualified",
+                            "verified_constraints": [qualification],
+                        }
+                    ),
+                    run_id,
+                    qualified,
+                ),
+            )
+            con.execute(
+                "UPDATE study_candidates SET audit_json=? "
+                "WHERE study_run_id=? AND accepted_persona_id=?",
+                (
+                    json.dumps(
+                        {
+                            "accepted_persona_version_id": "ver_per_malformed",
+                            "verified_constraints": [
+                                {
+                                    **qualification,
+                                    "field": ["experience"],
+                                    "evidence_refs": ["ev_per_malformed_1"],
+                                }
+                            ],
+                        }
+                    ),
+                    run_id,
+                    malformed,
+                ),
+            )
+            con.execute(
+                "UPDATE study_candidates SET audit_json=? "
+                "WHERE study_run_id=? AND accepted_persona_id=?",
+                (
+                    json.dumps(
+                        {
+                            "accepted_persona_version_id": "ver_per_tampered",
+                            "verified_constraints": [qualification],
+                        }
+                    ),
+                    run_id,
+                    tampered,
+                ),
+            )
+            con.execute(
+                "INSERT INTO study_steps(id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,attempt_count,created_at,updated_at) "
+                "VALUES(?,?, 'collecting','completed',?,?,1,?,?)",
+                (
+                    f"step-{run_id}-collecting",
+                    run_id,
+                    f"{run_id}:collecting",
+                    json.dumps(
+                        {
+                            "schema_version": 2,
+                            "query_plan": query_plan,
+                            "collection_checkpoint": collection_checkpoint,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ),
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO study_steps(id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,attempt_count,created_at,updated_at) "
+                "VALUES(?,?, 'screening','completed',?,?,1,?,?)",
+                (
+                    f"step-{run_id}-screening",
+                    run_id,
+                    f"{run_id}:screening",
+                    json.dumps(screening_checkpoint, ensure_ascii=False, sort_keys=True),
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO persona_versions(id,persona_id,version_no,profile_json,"
+                "evidence_digest,quality_json,created_reason,created_at) "
+                "VALUES('ver_per_qualified_new','per_qualified',2,'{}',"
+                "'0000000000000000000000000000000000000000000000000000000000000000',"
+                "'{\"score\":0.9}','later-study',?)",
+                (NOW,),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        panel = self.builder.build(
+            run_id, plan, [qualified, tampered, malformed]
+        )
+
+        self.assertEqual([member.persona_id for member in panel.members], [qualified])
+        self.assertEqual(panel.members[0].persona_version_id, "ver_per_qualified")
+
+    def test_completed_screening_without_canonical_collecting_plan_fails_closed(self):
+        plan = self._plan(question="养猫人群的功能性零食需求")
+        run_id = self._create_run(plan=plan)
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET execution_mode='integration' WHERE id=?",
+                (run_id,),
+            )
+            con.execute(
+                "INSERT INTO study_steps(id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,attempt_count,created_at,updated_at) "
+                "VALUES(?,?, 'screening','completed',?,?,1,?,?)",
+                (
+                    f"step-{run_id}-screening",
+                    run_id,
+                    f"{run_id}:screening",
+                    json.dumps({"schema_version": 1, "used_mock": False}),
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, [])
+
+    def test_real_panel_without_completed_screening_fails_closed(self):
+        plan = self._plan(question="养猫人群的功能性零食需求")
+        run_id = self._create_run(plan=plan)
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET execution_mode='integration' WHERE id=?",
+                (run_id,),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, [])
 
     def test_zero_candidates_freezes_empty_snapshot_then_signals_no_valid_persona(self):
         run_id = self._create_run()
@@ -434,6 +756,91 @@ class PanelBuilderTests(unittest.TestCase):
                 panel = self.builder.build(run_id, plan, ids)
                 self.assertEqual(panel.actual_size, expected)
                 self.assertEqual(len({member.persona_id for member in panel.members}), expected)
+
+    def test_local_valid_persona_limit_caps_frozen_membership(self):
+        plan = self._plan(question="local ten Persona study")
+        run_id = self._create_run(plan=plan)
+        ids = [
+            self._seed_persona(
+                f"per_local_{index:02d}",
+                profile={
+                    "stable_fields": {"nickname": f"fixture {index}"},
+                    "interest_signals": ["local ten Persona study"],
+                },
+            )
+            for index in range(12)
+        ]
+        builder = PanelBuilder(
+            self.repo,
+            self._config_with_persona_limit(10),
+            clock=FixedClock(),
+        )
+
+        panel = builder.build(run_id, plan, ids)
+
+        self.assertEqual(panel.target_size, 200)
+        self.assertEqual(panel.actual_size, 10)
+        self.assertEqual(len(panel.members), 10)
+
+    def test_v2_panel_uses_discovery_sequence_and_does_not_fill_from_library(self):
+        required = "per_required_v2"
+        discovered = ("per_v2_a", "per_v2_b", "per_v2_c")
+        unrelated = "per_unrelated_v2"
+        plan = self._plan(required=(required,))
+        run_id = self._create_run(plan=plan)
+        self._seed_persona(
+            required, origin="historical_import", quality=0.01
+        )
+        self._favorite(required)
+        for persona_id in (*discovered, unrelated):
+            self._seed_persona(persona_id, quality=0.99)
+        self._accept_discovered(run_id, *discovered)
+        con = self._connect()
+        try:
+            for sequence, persona_id in (
+                (2, "per_v2_a"),
+                (1, "per_v2_b"),
+                (3, "per_v2_c"),
+            ):
+                account_id = con.execute(
+                    "SELECT source_account_id FROM personas WHERE id=?",
+                    (persona_id,),
+                ).fetchone()[0]
+                con.execute(
+                    "INSERT INTO study_persona_profiles("
+                    "id,study_run_id,source_account_id,persona_id,"
+                    "persona_version_id,discovered_sequence,evidence_depth,"
+                    "cohort_eligibility,dimension_values_json,"
+                    "allowed_evidence_refs_json,created_at,updated_at"
+                    ") VALUES(?,?,?,?,?,?,'thin','evidenced','[]','[]',?,?)",
+                    (
+                        f"profile_{persona_id}",
+                        run_id,
+                        account_id,
+                        persona_id,
+                        f"ver_{persona_id}",
+                        sequence,
+                        NOW,
+                        NOW,
+                    ),
+                )
+            con.commit()
+        finally:
+            con.close()
+
+        panel = self.builder.build(
+            run_id,
+            plan,
+            ("per_v2_c", "per_v2_a", "per_v2_b"),
+        )
+
+        self.assertEqual(
+            [member.persona_id for member in panel.members],
+            [required, "per_v2_b", "per_v2_a", "per_v2_c"],
+        )
+        self.assertNotIn(
+            unrelated, [member.persona_id for member in panel.members]
+        )
 
     def test_required_persona_takes_a_slot_and_more_than_200_is_rejected(self):
         required = "per_required"
@@ -847,7 +1254,10 @@ class PanelBuilderTests(unittest.TestCase):
         self.assertEqual(len(model.requests), self.config.retrieval.ambiguous_llm_limit)
         self.assertTrue(all(request.operation == "panel_relevance" for request in model.requests))
         self.assertTrue(
-            all(request.max_tokens == self.config.collection.relevance_max_tokens for request in model.requests)
+            all(
+                request.max_tokens == self.config.model.response_max_tokens
+                for request in model.requests
+            )
         )
         self.assertEqual(
             {request.call_key for request in model.requests},

@@ -15,6 +15,25 @@ from .model_client import ModelRequest
 FilterStatus = Literal["accepted", "rejected", "ambiguous"]
 
 
+def should_fetch_account(
+    *,
+    has_explicit_hard_constraint: bool,
+    validity: str,
+    cohort_eligibility: str,
+    account_can_evidence_constraint: bool,
+    target_reached: bool,
+) -> bool:
+    """Use account enrichment only for an unresolved, evidenceable hard constraint."""
+
+    return (
+        has_explicit_hard_constraint
+        and validity == "usable"
+        and cohort_eligibility == "unknown"
+        and account_can_evidence_constraint
+        and not target_reached
+    )
+
+
 @dataclass(frozen=True)
 class FilterCandidate:
     source_account_id: str
@@ -246,6 +265,64 @@ def _constraint_evidence_state(item: Any, evidence: str) -> bool | None:
         numbers = re.findall(r"\d{1,3}", value)
         return bool(numbers) and any(age == int(numbers[0]) for age in age_values)
 
+    if field == "experience":
+        experience_cohort = re.sub(
+            r"\s*(?:人群|用户|人士|家庭)\s*$", "", value, flags=re.I
+        ).strip()
+        pet_care = re.fullmatch(r"(?:养|饲养)([^\s]{1,12})", experience_cohort)
+        if pet_care is not None:
+            pet = re.escape(pet_care.group(1))
+            pet_object = rf"{pet}(?:咪)?"
+            chinese_quantity = r"[零〇一二两三四五六七八九十百千万几]+"
+            care_predicate = (
+                r"(?:吃|喝|食用|挑选|选择|购买|使用|需要|喜欢|出现|患有|过敏|不耐受)"
+            )
+            hard_boundary = r"(?=$|[\s，。！？、；,;])"
+            temporal_boundary = (
+                r"(?=(?:已经|最近|每天|平时|经常|目前|现在|多年|很久|期间|以后|以来))"
+            )
+            duration_boundary = (
+                rf"(?=(?:{chinese_quantity}|\d+)年(?:了|多)?)"
+            )
+            stated_predicate_boundary = (
+                rf"(?=(?:(?:也)?会(?:认真)?)?{care_predicate})"
+            )
+            care_verb_boundary = (
+                rf"(?:{hard_boundary}|{temporal_boundary}|{duration_boundary}"
+                rf"|(?=(?:所以|但是|并且|而且))|(?=(?:也)?会(?:认真)?{care_predicate}))"
+            )
+            possession_boundary = (
+                rf"(?:{hard_boundary}|{temporal_boundary}|{duration_boundary})"
+            )
+            possessive_subject_boundary = (
+                rf"(?:{hard_boundary}|{temporal_boundary}|{duration_boundary}"
+                rf"|{stated_predicate_boundary})"
+            )
+            negative = (
+                rf"(?:我|本人).{{0,6}}(?:不|没|未|从不|从来不).{{0,4}}(?:养|饲养|照顾).{{0,8}}{pet}",
+                rf"(?:我|本人|自己).{{0,8}}(?:没有|没养|不养).{{0,4}}(?:宠物|{pet})",
+                rf"(?:我|本人)家(?:附近|旁边|楼下|小区).{{0,8}}{pet}",
+                rf"(?:我|本人).{{0,8}}(?:研究|调研|采访|观察|分析).{{0,12}}(?:养|饲养)?{pet}",
+                rf"(?:客户|顾客|朋友|同事|邻居|受访者|被访者).{{0,12}}(?:养|饲养|照顾|有).{{0,8}}{pet}",
+                rf"(?:我|本人)家(?:店|店里|店铺|公司|品牌|产品).{{0,12}}{pet}",
+                rf"(?:我的|我家).{{0,4}}{pet}(?:咪)?(?:玩偶|玩具|模型|公仔|摆件|图案)",
+                rf"{pet}(?:咪)?(?:玩偶|玩具|模型|公仔|摆件|图案)",
+                rf"(?:我家|我的).{{0,4}}{pet}(?:粮|砂|用品|品牌|店|店铺|产品)",
+                rf"(?:养|饲养){pet}(?:知识|话题|内容|社群|账号|业务)",
+            )
+            if any(re.search(pattern, evidence, re.I) for pattern in negative):
+                return False
+            positive = (
+                rf"(?:我|本人)(?:现在|一直|也|已经|正在|目前)?(?:在)?(?:养|饲养|照顾|照料)(?:着|了)?\s*(?:(?:{chinese_quantity}|\d+)\s*)?只?{pet_object}{care_verb_boundary}",
+                rf"(?:我|本人)(?:现在|一直|也|已经|目前)?\s*有\s*(?:(?:{chinese_quantity}|\d+)\s*)?只?{pet_object}{possession_boundary}",
+                rf"(?:我|本人)家(?:里)?\s*(?:有|养了|养着)\s*(?:(?:{chinese_quantity}|\d+)\s*)?只?{pet_object}{possession_boundary}",
+                rf"(?:我|本人)家\s*{pet_object}{possessive_subject_boundary}",
+                rf"(?:我的|我养的|本人养的)\s*{pet_object}{possessive_subject_boundary}",
+            )
+            if any(re.search(pattern, evidence, re.I) for pattern in positive):
+                return True
+            return None if re.search(pet, evidence, re.I) else False
+
     if re.search(literal, evidence, re.I) is None:
         return False
 
@@ -257,7 +334,7 @@ def _constraint_evidence_state(item: Any, evidence: str) -> bool | None:
         )
     elif field == "experience":
         cohort = re.sub(
-            r"\s*(?:owners?|users?|buyers?|车主|用户|买家)\s*$",
+            r"\s*(?:owners?|users?|buyers?|车主|用户|买家|人群|人士|家庭)\s*$",
             "",
             value,
             flags=re.I,
@@ -285,6 +362,14 @@ def _constraint_evidence_state(item: Any, evidence: str) -> bool | None:
     else:
         return False
     return True if any(re.search(pattern, evidence, re.I) for pattern in positive) else None
+
+
+def constraint_evidence_state(item: Any, evidence: str) -> bool | None:
+    """Return the strict, source-local evidence state for one hard constraint."""
+
+    if not isinstance(evidence, str):
+        raise TypeError("evidence must be text")
+    return _constraint_evidence_state(item, evidence.casefold())
 
 
 def _target_constraints_evidenced(

@@ -224,6 +224,53 @@ def _response_finding_ids(con, study_run_id: str, response_id: str) -> list[str]
     return list(dict.fromkeys(row["finding_id"] for row in rows))
 
 
+def _evidence_projection_context(
+    con, study_run_id: str, evidence_id: str
+) -> dict:
+    """Authorize evidence through the frozen panel and load masking context."""
+
+    rows = con.execute(
+        "SELECT DISTINCT pm.persona_version_id,pm.persona_type,"
+        "p.source_platform,p.source_account_id "
+        "FROM study_panel_snapshots ps "
+        "JOIN study_panel_members pm ON pm.panel_snapshot_id=ps.id "
+        "JOIN personas p ON p.id=pm.persona_id "
+        "AND p.persona_type=pm.persona_type "
+        "JOIN persona_versions pv ON pv.id=pm.persona_version_id "
+        "AND pv.persona_id=pm.persona_id "
+        "JOIN persona_version_evidence pve "
+        "ON pve.persona_version_id=pv.id "
+        "JOIN evidence_items ei ON ei.id=pve.evidence_id "
+        "WHERE ps.study_run_id=? AND pve.evidence_id=? "
+        "AND (pm.persona_type='custom' OR (pm.persona_type='real' "
+        "AND ei.attributed_source_account_id=p.source_account_id)) "
+        "ORDER BY pm.persona_version_id",
+        (study_run_id, evidence_id),
+    ).fetchall()
+    if not rows:
+        raise HTTPException(status_code=404, detail="evidence_not_found")
+
+    accounts = []
+    custom_closed = False
+    for row in rows:
+        if row["persona_type"] == "custom":
+            custom_closed = True
+            continue
+        context = load_identity_projection_context(
+            con,
+            persona_version_id=row["persona_version_id"],
+            persona_type=row["persona_type"],
+            source_platform=row["source_platform"],
+            source_account_id=row["source_account_id"],
+        )
+        for account in context.get("accounts", []):
+            if account not in accounts:
+                accounts.append(account)
+    if not accounts and not custom_closed:
+        raise HTTPException(status_code=404, detail="evidence_not_found")
+    return {"accounts": accounts} if accounts else {}
+
+
 def _load_panel_artifact(con, run: dict, user_id: int):
     _require_panel_ready(con, run)
     snapshot = con.execute(
@@ -238,15 +285,19 @@ def _load_panel_artifact(con, run: dict, user_id: int):
         "pm.persona_type,pm.source_origin,p.owner_user_id,p.availability_status,"
         "p.created_at,p.updated_at,p.source_platform,p.source_account_id,pv.version_no,"
         "pv.profile_json,m.private_tags_json,m.private_note,m.private_group,"
-        "m.owner_user_id AS membership_owner "
+        "m.owner_user_id AS membership_owner,sp.evidence_depth,"
+        "sp.cohort_eligibility,sp.dimension_values_json "
         "FROM study_panel_members pm "
         "JOIN persona_versions pv ON pv.id=pm.persona_version_id "
         "AND pv.persona_id=pm.persona_id "
         "JOIN personas p ON p.id=pm.persona_id "
         "LEFT JOIN persona_library_memberships m ON m.persona_id=pm.persona_id "
         "AND m.owner_user_id=? "
+        "LEFT JOIN study_persona_profiles sp ON sp.study_run_id=? "
+        "AND sp.persona_id=pm.persona_id "
+        "AND sp.persona_version_id=pm.persona_version_id "
         "WHERE pm.panel_snapshot_id=? ORDER BY pm.panel_member_id",
-        (user_id, snapshot["id"]),
+        (user_id, run["id"], snapshot["id"]),
     ).fetchall()
     if len(rows) != snapshot["actual_size"]:
         _invalid_artifact("panel_not_found")
@@ -349,11 +400,29 @@ def _confirmation_response(run: dict):
     return JSONResponse(project_study_run(run), status_code=status_code)
 
 
+def _public_research_question(run: dict) -> str | None:
+    raw_plan = run.get("plan_json")
+    if not isinstance(raw_plan, str):
+        return None
+    try:
+        plan = json.loads(raw_plan)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(plan, dict):
+        return None
+    for key in ("research_question", "question"):
+        value = plan.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def project_study_run(run: dict) -> dict:
     """Return the complete public study shape and no orchestration internals."""
     return {
         "id": run["id"],
         "draft_id": run["draft_id"],
+        "research_question": _public_research_question(run),
         "status": run["status"],
         "public_stage": PUBLIC_STAGE[run["status"]],
         "report_id": run.get("report_id"),
@@ -369,7 +438,7 @@ def preflight_study(
     body: models.PreflightIn,
     user=Depends(current_user),
 ):
-    config = PipelineConfig.load()
+    config = PipelineConfig.load_runtime()
     result = PreflightService(
         _repository(), config.config_version
     ).create(user["id"], body.query, body.output_locale, _now())
@@ -518,7 +587,10 @@ def study_progress(study_run_id: str, user=Depends(current_user)):
     run = repo.get_run_for_user(user["id"], study_run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="study_not_found")
-    snapshot = repo.get_progress_snapshot(study_run_id)
+    try:
+        snapshot = repo.get_progress_snapshot(study_run_id)
+    except ValueError:
+        snapshot = None
     if snapshot is not None:
         return snapshot
 
@@ -561,6 +633,16 @@ def study_panel(
     con = db.connect()
     try:
         snapshot, artifacts = _load_panel_artifact(con, run, user["id"])
+        schema_row = con.execute(
+            "SELECT dimensions_json FROM study_persona_dimension_schemas "
+            "WHERE study_run_id=?",
+            (run["id"],),
+        ).fetchone()
+        persona_dimension_schema = (
+            _json_array(schema_row["dimensions_json"], "panel_not_found")
+            if schema_row is not None
+            else []
+        )
         members = []
         for row, profile, membership in artifacts:
             projection_context = load_identity_projection_context(
@@ -587,6 +669,32 @@ def study_panel(
                 membership,
                 locale,
             )
+            study_profile = None
+            if row["dimension_values_json"] is not None:
+                study_profile = {
+                    "evidence_depth": row["evidence_depth"],
+                    "cohort_eligibility": row["cohort_eligibility"],
+                    "dimension_values": _json_array(
+                        row["dimension_values_json"], "panel_not_found"
+                    ),
+                }
+            elif persona_dimension_schema and row["persona_type"] == "custom":
+                study_profile = {
+                    "evidence_depth": "thin",
+                    "cohort_eligibility": "unknown",
+                    "dimension_values": [
+                        {
+                            "dimension_key": dimension.get("key"),
+                            "value": None,
+                            "status": "NA",
+                            "confidence": "low",
+                            "evidence_refs": [],
+                        }
+                        for dimension in persona_dimension_schema
+                    ],
+                }
+            elif persona_dimension_schema:
+                _invalid_artifact("panel_not_found")
             members.append(
                 {
                     "panel_member_id": row["panel_member_id"],
@@ -595,6 +703,7 @@ def study_panel(
                     "source_origin": persona.get("source_origin"),
                     "availability_status": row["availability_status"],
                     "profile": persona.get("profile", {}),
+                    "study_profile": study_profile,
                     "membership": persona.get("membership"),
                 }
             )
@@ -606,6 +715,7 @@ def study_panel(
         "actual_size": snapshot["actual_size"],
         "config_version": snapshot["config_version"],
         "frozen_at": snapshot["frozen_at"],
+        "persona_dimension_schema": persona_dimension_schema,
         "members": members,
     }
 
@@ -655,7 +765,9 @@ def study_responses(
     user=Depends(current_user),
 ):
     run = _owned_run(user["id"], study_run_id)
-    page_size = int(PipelineConfig.load().presentation.response_page_size)
+    page_size = int(
+        PipelineConfig.load_runtime().presentation.response_page_size
+    )
     effective_limit = page_size if limit is None else limit
     if effective_limit < 1 or effective_limit > page_size:
         raise HTTPException(status_code=422, detail="invalid_response_page_limit")
@@ -722,6 +834,9 @@ def study_evidence(
     con = db.connect()
     try:
         _load_panel_artifact(con, run, user["id"])
+        projection_context = _evidence_projection_context(
+            con, study_run_id, evidence_id
+        )
         row = con.execute(
             "SELECT ei.id,ei.evidence_type,ei.text,ei.attributed_source_account_id,"
             "ss.source_type,ss.source_object_id,ss.author_source_account_id,"
@@ -731,32 +846,8 @@ def study_evidence(
             "AND p.availability_status<>'active') AS source_unavailable "
             "FROM evidence_items ei "
             "JOIN source_snapshots ss ON ss.id=ei.source_snapshot_id "
-            "WHERE ei.id=? AND ("
-            "EXISTS(SELECT 1 FROM study_source_observations o "
-            "WHERE o.study_run_id=? AND o.source_snapshot_id=ei.source_snapshot_id) "
-            "OR EXISTS(SELECT 1 FROM persona_version_evidence pve "
-            "JOIN study_panel_members pm ON pm.persona_version_id=pve.persona_version_id "
-            "JOIN study_panel_snapshots ps ON ps.id=pm.panel_snapshot_id "
-            "WHERE ps.study_run_id=? AND pve.evidence_id=ei.id) "
-            "OR EXISTS(SELECT 1 FROM finding_links fle "
-            "JOIN findings f ON f.id=fle.finding_id "
-            "WHERE f.study_run_id=? AND fle.evidence_id=ei.id "
-            "AND EXISTS(SELECT 1 FROM finding_links flr "
-            "JOIN persona_responses pr ON pr.id=flr.response_id "
-            "JOIN study_panel_snapshots rps ON rps.id=pr.panel_snapshot_id "
-            "AND rps.study_run_id=pr.study_run_id "
-            "JOIN study_panel_members rpm ON rpm.panel_snapshot_id=pr.panel_snapshot_id "
-            "AND rpm.panel_member_id=pr.panel_member_id "
-            "AND rpm.persona_id=pr.persona_id "
-            "AND rpm.persona_version_id=pr.persona_version_id "
-            "WHERE flr.finding_id=f.id AND pr.study_run_id=f.study_run_id "
-            "AND pr.response_status='success' "
-            "AND EXISTS(SELECT 1 FROM persona_version_evidence rpve "
-            "WHERE rpve.persona_version_id=pr.persona_version_id "
-            "AND rpve.evidence_id=ei.id) "
-            "AND EXISTS(SELECT 1 FROM json_each(pr.evidence_refs_json) refs "
-            "WHERE refs.type='text' AND refs.value=ei.id))))",
-            (evidence_id, study_run_id, study_run_id, study_run_id),
+            "WHERE ei.id=?",
+            (evidence_id,),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="evidence_not_found")
@@ -775,6 +866,7 @@ def study_evidence(
             "author_source_account_id": row["author_source_account_id"],
             "source_context": structured,
             "internal_url": row["internal_url"],
+            "_projection_context": projection_context,
         }
         return project_evidence(raw, locale)
     finally:

@@ -117,9 +117,19 @@ def _build_case_connection() -> sqlite3.Connection:
                 ]
             },
             "collection_checkpoint": {
+                "schema_version": 2,
                 "stop_reason": "soft_budget",
                 "observation_count": 1005,
                 "persona_count": 1,
+                "direction_state": {
+                    f"direction-{index}": {
+                        "search_pages": 1,
+                        "processed_post_ids": [f"post-{index}"],
+                    }
+                    for index in range(5)
+                },
+                "processed_post_count": 12,
+                "comment_page_count": 21,
             }
         },
         "screening": {"persona_count": 1},
@@ -277,14 +287,29 @@ class PublicProgressContractTests(unittest.TestCase):
 
         metrics = snapshot["metrics"]
         self.assertEqual(metrics["direction_count"], 8)
+        self.assertEqual(metrics["probed_direction_count"], 5)
+        self.assertEqual(metrics["active_direction_index"], 5)
         self.assertEqual(metrics["content_count"], 32)
+        self.assertEqual(metrics["comment_page_count"], 21)
         self.assertEqual(metrics["evidence_count"], 954)
         self.assertEqual(metrics["candidate_count"], 421)
+        self.assertEqual(metrics["usable_candidate_count"], 1)
         self.assertEqual(metrics["accepted_count"], 1)
         self.assertEqual(metrics["ambiguous_count"], 333)
         self.assertEqual(metrics["response_success_count"], 1)
         self.assertEqual(metrics["finding_count"], 2)
         self.assertEqual(metrics["finding_link_count"], 4)
+        self.assertEqual(metrics["panel_actual"], 1)
+        self.assertEqual(metrics["source_call_count"], 0)
+        self.assertEqual(metrics["model_call_count"], 0)
+        self.assertEqual(
+            snapshot["coverage"],
+            {
+                "image_posts_only": True,
+                "comment_sort": "like_count",
+                "independent_reply_pagination": False,
+            },
+        )
 
     def test_public_projection_is_canonical_and_never_exposes_internals(self):
         con = _build_case_connection()
@@ -339,6 +364,26 @@ class PublicProgressContractTests(unittest.TestCase):
             runtime_target_size=10,
         )
         snapshot["recent_items"][0]["source_account_id"] = "private"
+        with self.assertRaises(ValueError):
+            validate_public_progress(snapshot)
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            NOW,
+            runtime_target_size=10,
+        )
+        snapshot["coverage"]["comment_sort"] = "secret_internal_sort"
+        with self.assertRaises(ValueError):
+            validate_public_progress(snapshot)
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            NOW,
+            runtime_target_size=10,
+        )
+        snapshot["scheduler_audit"] = {"selected_direction": "private"}
         with self.assertRaises(ValueError):
             validate_public_progress(snapshot)
 

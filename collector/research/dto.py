@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal, Mapping
 
@@ -76,7 +76,7 @@ def _normalize_timestamp(value: Any, *, optional: bool) -> str | None:
 
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("timestamp must include timezone")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="auto").replace("+00:00", "Z")
 
 
 def _validate_tuple_of_strings(value: Any, field_name: str) -> tuple[str, ...]:
@@ -209,6 +209,7 @@ class ReplyDTO:
     source_comment_id: str
     source_post_id: str
     source_account_id: str
+    author_nickname: str
     text: str
     published_at: str | None
     fetched_at: str
@@ -217,6 +218,11 @@ class ReplyDTO:
         _require_rednote(self.source_platform)
         for field_name in ("source_reply_id", "source_comment_id", "source_post_id", "source_account_id"):
             object.__setattr__(self, field_name, _require_id(getattr(self, field_name), field_name))
+        object.__setattr__(
+            self,
+            "author_nickname",
+            _require_id(self.author_nickname, "author_nickname"),
+        )
         _require_text(self.text, "text")
         object.__setattr__(self, "published_at", _normalize_timestamp(self.published_at, optional=True))
         object.__setattr__(self, "fetched_at", _normalize_timestamp(self.fetched_at, optional=False))
@@ -228,6 +234,7 @@ class CommentDTO:
     source_comment_id: str
     source_post_id: str
     source_account_id: str
+    author_nickname: str
     text: str
     published_at: str | None
     fetched_at: str
@@ -237,6 +244,11 @@ class CommentDTO:
         _require_rednote(self.source_platform)
         for field_name in ("source_comment_id", "source_post_id", "source_account_id"):
             object.__setattr__(self, field_name, _require_id(getattr(self, field_name), field_name))
+        object.__setattr__(
+            self,
+            "author_nickname",
+            _require_id(self.author_nickname, "author_nickname"),
+        )
         _require_text(self.text, "text")
         object.__setattr__(self, "published_at", _normalize_timestamp(self.published_at, optional=True))
         object.__setattr__(self, "fetched_at", _normalize_timestamp(self.fetched_at, optional=False))
@@ -428,7 +440,10 @@ def _canonical_json(value: Mapping[str, Any]) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _search_cursor(layer: Mapping[str, Any]) -> str | None:
+_REDNOTE_SEARCH_PAGE_SIZE = 20
+
+
+def _search_cursor(layer: Mapping[str, Any], next_page: int) -> str | None:
     search_id = layer.get("search_id")
     session_id = layer.get("search_session_id")
     if not isinstance(search_id, str) or not isinstance(session_id, str):
@@ -437,7 +452,13 @@ def _search_cursor(layer: Mapping[str, Any]) -> str | None:
         return None
     if not search_id or not session_id:
         raise ValueError("search cursor tokens must be paired")
-    return _canonical_json({"search_id": search_id, "search_session_id": session_id})
+    return _canonical_json(
+        {
+            "page": next_page,
+            "search_id": search_id,
+            "search_session_id": session_id,
+        }
+    )
 
 
 def _comment_cursor(value: Any) -> str | None:
@@ -451,9 +472,7 @@ def _comment_cursor(value: Any) -> str | None:
         except json.JSONDecodeError:
             decoded = {"cursor": value}
         else:
-            if not isinstance(candidate, Mapping):
-                raise TypeError("packed comment cursor must be an object")
-            decoded = candidate
+            decoded = candidate if isinstance(candidate, Mapping) else {"cursor": value}
     else:
         raise TypeError("comment cursor must be a string or object")
 
@@ -560,6 +579,9 @@ def _parse_reply(reply: Any, source_post_id: str, source_comment_id: str, fetche
         source_comment_id=source_comment_id,
         source_post_id=source_post_id,
         source_account_id=_require_id(_first(account, "user_id", "userid", "id"), "source_account_id"),
+        author_nickname=_require_id(
+            _first(account, "nickname", "name"), "author_nickname"
+        ),
         text=_text(value, "content", "text"),
         published_at=_normalize_timestamp(_first(value, "published_at", "create_time", "time"), optional=True),
         fetched_at=fetched_at,
@@ -582,6 +604,9 @@ def _parse_comment(comment: Any, source_post_id: str, fetched_at: Any) -> Commen
         source_comment_id=source_comment_id,
         source_post_id=source_post_id,
         source_account_id=_require_id(_first(account, "user_id", "userid", "id"), "source_account_id"),
+        author_nickname=_require_id(
+            _first(account, "nickname", "name"), "author_nickname"
+        ),
         text=_text(value, "content", "text"),
         published_at=_normalize_timestamp(_first(value, "published_at", "create_time", "time"), optional=True),
         fetched_at=fetched_at,
@@ -589,17 +614,26 @@ def _parse_comment(comment: Any, source_post_id: str, fetched_at: Any) -> Commen
     )
 
 
-def normalize_search_page(payload: Any, fetched_at: Any) -> SearchPageDTO:
+def normalize_search_page(
+    payload: Any, fetched_at: Any, *, current_page: int = 1
+) -> SearchPageDTO:
     try:
+        if type(current_page) is not int or current_page < 1:
+            raise ValueError("current_page must be a positive integer")
         normalized_fetched_at = _normalize_timestamp(fetched_at, optional=False)
         layer = _select_endpoint_layer(payload, _is_search_layer)
         inner = _mapping(layer["data"])
+        raw_items = _sequence(inner["items"])
         posts = tuple(
             _parse_post(_mapping(item)["note"], normalized_fetched_at)
-            for item in _sequence(inner["items"])
+            for item in raw_items
         )
-        has_more = _required_has_more(layer)
-        cursor = _search_cursor(layer)
+        has_more = (
+            _required_has_more(layer)
+            if "has_more" in layer
+            else len(raw_items) >= _REDNOTE_SEARCH_PAGE_SIZE
+        )
+        cursor = _search_cursor(layer, current_page + 1) if has_more else None
         if has_more and cursor is None:
             raise ValueError("search pagination tokens are required when has_more is true")
         return SearchPageDTO("rednote", posts, cursor, has_more, normalized_fetched_at)
@@ -640,7 +674,7 @@ def normalize_comment_page(payload: Any, post_id: Any, fetched_at: Any) -> Comme
             for comment in _sequence(inner["comments"])
         )
         has_more = _required_has_more(inner)
-        cursor = _comment_cursor(inner.get("cursor"))
+        cursor = _comment_cursor(inner.get("cursor")) if has_more else None
         if has_more and cursor is None:
             raise ValueError("comment cursor is required when has_more is true")
         return CommentPageDTO("rednote", source_post_id, comments, cursor, has_more, normalized_fetched_at)
@@ -659,3 +693,15 @@ def normalize_account(payload: Any, fetched_at: Any) -> AccountDTO:
         raise
     except Exception:
         raise _invalid_response() from None
+
+
+def normalize_account_lookup(
+    payload: Any, source_account_id: Any, fetched_at: Any
+) -> AccountDTO:
+    """Bind profile hydration to the account identity observed in authored data."""
+
+    requested_id = _require_id(source_account_id, "source_account_id")
+    return replace(
+        normalize_account(payload, fetched_at),
+        source_account_id=requested_id,
+    )

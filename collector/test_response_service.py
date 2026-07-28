@@ -134,6 +134,7 @@ class ResponseServiceTests(unittest.TestCase):
         count,
         *,
         include_real=False,
+        include_blank_account_metadata=False,
         config_version="cfg-v1",
         invalid_profile_indices=(),
     ):
@@ -199,6 +200,24 @@ class ResponseServiceTests(unittest.TestCase):
                     "'月供2691仍需谨慎评估',?,?)",
                     ("b" * 64, NOW),
                 )
+                if include_blank_account_metadata:
+                    con.execute(
+                        "INSERT INTO source_snapshots("
+                        "id,source_platform,source_type,source_object_id,"
+                        "author_source_account_id,content_text,structured_json,"
+                        "content_hash,fetched_at,provider_call_id) VALUES("
+                        "'snapshot-account','rednote','account','account-real',"
+                        "'account-real','','{}',?,?,'provider-real')",
+                        ("c" * 64, NOW),
+                    )
+                    con.execute(
+                        "INSERT INTO evidence_items("
+                        "id,evidence_type,source_snapshot_id,"
+                        "attributed_source_account_id,text,content_hash,created_at) "
+                        "VALUES('ev-empty-account','account_metadata',"
+                        "'snapshot-account','account-real','',?,?)",
+                        ("d" * 64, NOW),
+                    )
 
             for index in range(1, count + 1):
                 member_id = f"P{index:03d}"
@@ -225,7 +244,11 @@ class ResponseServiceTests(unittest.TestCase):
                     if index in invalid_profile_indices
                     else {
                         "provided_facts": [f"synthetic member {member_id}"],
-                        "evidence_refs": ["ev-real"] if is_real else [],
+                        "evidence_refs": (
+                            ["ev-empty-account", "ev-real"]
+                            if is_real and include_blank_account_metadata
+                            else ["ev-real"] if is_real else []
+                        ),
                     }
                 )
                 con.execute(
@@ -245,6 +268,13 @@ class ResponseServiceTests(unittest.TestCase):
                         "VALUES(?,'ev-real','expression')",
                         (version_id,),
                     )
+                    if include_blank_account_metadata:
+                        con.execute(
+                            "INSERT INTO persona_version_evidence("
+                            "persona_version_id,evidence_id,evidence_role) "
+                            "VALUES(?,'ev-empty-account','identity')",
+                            (version_id,),
+                        )
                 con.execute(
                     "INSERT INTO study_panel_members("
                     "id,panel_snapshot_id,panel_member_id,persona_id,persona_version_id,"
@@ -333,6 +363,7 @@ class ResponseServiceTests(unittest.TestCase):
         self.assertEqual(rows[8]["error_code"], "authentication_failed")
         self.assertEqual(rows[9]["error_code"], "authentication_failed")
         self.assertEqual(len(client.requests), 10)
+
         self.assertEqual(client.batch_calls, 1)
         self.assertGreater(client.max_active, 1)
         self.assertLessEqual(client.max_active, 2)
@@ -350,6 +381,115 @@ class ResponseServiceTests(unittest.TestCase):
             self.context(), "panel-1"
         )
         self.assertEqual(len(client.requests), 10)
+
+    def test_blank_account_metadata_is_not_sent_as_response_evidence(self):
+        self.seed_panel(
+            1, include_real=True, include_blank_account_metadata=True
+        )
+
+        client = FakeModelClient(
+            "run-1", {"P001": success_payload("real", ["ev-real"])}
+        )
+        summary = ResponseService(client, now=lambda: NOW).answer_panel(
+            self.context(), "panel-1"
+        )
+
+        self.assertEqual(summary.success_count, 1)
+        self.assertEqual(summary.technical_failure_count, 0)
+        self.assertEqual(len(client.requests), 1)
+        serialized_messages = json.dumps(
+            [dict(message) for message in client.requests[0].messages]
+        )
+        self.assertIn("ev-real", serialized_messages)
+        self.assertNotIn("ev-empty-account", serialized_messages)
+
+    def test_v2_response_uses_frozen_dimensions_and_only_its_study_evidence(self):
+        self.seed_panel(
+            1,
+            include_real=True,
+            include_blank_account_metadata=True,
+            config_version="realtime-pipeline-v2-candidate-1",
+        )
+        dimensions = [
+            {
+                "key": "decision_trigger",
+                "label": "Decision trigger",
+                "description": "What changes the decision",
+                "value_type": "short_text",
+                "evidence_rule": "Direct expression only",
+                "allow_na": True,
+            },
+            {
+                "key": "budget",
+                "label": "Budget",
+                "description": "Explicit budget evidence",
+                "value_type": "short_text",
+                "evidence_rule": "Do not infer",
+                "allow_na": True,
+            },
+        ]
+        values = [
+            {
+                "dimension_key": "decision_trigger",
+                "value": "needs verifiable proof",
+                "status": "evidenced",
+                "confidence": "medium",
+                "evidence_refs": ["ev-real"],
+            },
+            {
+                "dimension_key": "budget",
+                "value": None,
+                "status": "NA",
+                "confidence": "low",
+                "evidence_refs": [],
+            },
+        ]
+        con = self.connection()
+        try:
+            con.execute(
+                "INSERT INTO study_persona_dimension_schemas("
+                "study_run_id,schema_version,dimensions_json,schema_hash,created_at"
+                ") VALUES('run-1',1,?,?,?)",
+                (json.dumps(dimensions), "a" * 64, NOW),
+            )
+            con.execute(
+                "INSERT INTO study_persona_profiles("
+                "id,study_run_id,source_account_id,persona_id,persona_version_id,"
+                "discovered_sequence,evidence_depth,cohort_eligibility,"
+                "dimension_values_json,allowed_evidence_refs_json,created_at,updated_at"
+                ") VALUES('study-profile-1','run-1','account-real','persona-1',"
+                "'version-1',1,'thin','unknown',?,?,?,?)",
+                (json.dumps(values), json.dumps(["ev-real"]), NOW, NOW),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        client = FakeModelClient(
+            "run-1", {"P001": success_payload("real", ["ev-real"])}
+        )
+        config = SimpleNamespace(
+            config_version="realtime-pipeline-v2-candidate-1",
+            model=SimpleNamespace(
+                max_concurrency=2,
+                response_max_tokens=700,
+                response_temperature=0.2,
+            ),
+        )
+        summary = ResponseService(client, now=lambda: NOW).answer_panel(
+            self.context(config), "panel-1"
+        )
+
+        self.assertEqual(summary.success_count, 1)
+        encoded = "\n".join(
+            message["content"] for message in client.requests[0].messages
+        )
+        self.assertIn("decision_trigger", encoded)
+        self.assertIn("needs verifiable proof", encoded)
+        self.assertIn('"status": "NA"', encoded)
+        self.assertIn("ev-real", encoded)
+        self.assertNotIn("ev-empty-account", encoded)
+        self.assertNotIn("candidate_profile_batch", encoded)
 
     def test_each_completed_outcome_is_committed_while_slower_call_is_in_flight(self):
         self.seed_panel(2)

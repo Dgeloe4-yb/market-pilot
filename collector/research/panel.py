@@ -10,7 +10,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from .collector_service import CollectionCheckpoint
+from .filters import constraint_evidence_state
 from .model_client import ModelRequest, ModelResult
+from .query_planner import restore_query_plan
 
 
 _ALLOWED_SOURCE_ORIGINS = frozenset({"realtime", "historical_import", "custom"})
@@ -213,7 +216,8 @@ class PanelBuilder:
                 return existing
 
             run = con.execute(
-                "SELECT user_id,config_version,plan_json FROM study_runs WHERE id=?",
+                "SELECT user_id,config_version,plan_json,execution_mode "
+                "FROM study_runs WHERE id=?",
                 (run_id,),
             ).fetchone()
             if run is None:
@@ -229,29 +233,62 @@ class PanelBuilder:
 
             required_ids = _stable_unique(plan.get("required_persona_ids", ()))
             target_size = int(self.config.panel.target_size)
-            if len(required_ids) > target_size:
+            selection_limit = int(self.config.valid_persona_limit)
+            if len(required_ids) > selection_limit:
                 raise RequiredPersonaLimitExceeded(
                     "required personas exceed the panel target"
                 )
             requested_discovered_ids = frozenset(
                 _stable_unique(discovered_persona_ids)
             )
-            accepted_ids = {
-                row[0]
-                for row in con.execute(
-                    "SELECT accepted_persona_id FROM study_candidates "
+            accepted_rows = tuple(
+                con.execute(
+                    "SELECT accepted_persona_id,audit_json FROM study_candidates "
                     "WHERE study_run_id=? AND filter_status='accepted' "
                     "AND accepted_persona_id IS NOT NULL",
                     (run_id,),
                 )
+            )
+            accepted_ids = {
+                row["accepted_persona_id"]
+                for row in accepted_rows
+            }
+            accepted_audits = {
+                row["accepted_persona_id"]: _safe_json_object(row["audit_json"])
+                for row in accepted_rows
             }
             discovered_ids = requested_discovered_ids & accepted_ids
-            constraints = _constraints(plan.get("target_constraints", ()))
+            constraints, use_run_qualification = self._run_constraints(
+                con,
+                run_id,
+                plan,
+                requested_discovered_ids,
+                require_canonical=(
+                    run["execution_mode"] in {"production", "integration"}
+                ),
+            )
             question = plan.get("research_question", "")
             if not isinstance(question, str):
                 raise ValueError("research_question must be text")
 
             candidate_rows = self._candidate_rows(con, run["user_id"])
+            candidate_rows_by_id = {
+                row["persona_id"]: row for row in candidate_rows
+            }
+            for persona_id in discovered_ids:
+                audit = accepted_audits.get(persona_id, {})
+                version_id = audit.get("accepted_persona_version_id")
+                if not isinstance(version_id, str) or not version_id:
+                    continue
+                frozen_row = self._candidate_row_for_version(
+                    con, run["user_id"], persona_id, version_id
+                )
+                if frozen_row is not None:
+                    candidate_rows_by_id[persona_id] = frozen_row
+            candidate_rows = [
+                candidate_rows_by_id[persona_id]
+                for persona_id in sorted(candidate_rows_by_id)
+            ]
             favorite_ids = {
                 row[0]
                 for row in con.execute(
@@ -281,8 +318,25 @@ class PanelBuilder:
                 profile = _json_object(row["profile_json"])
                 evidence = self._evidence_records(con, row["persona_version_id"])
                 evidence_texts = tuple(item["text"] for item in evidence)
-                if not _passes_constraints(
-                    row["persona_type"], profile, evidence, constraints
+                if (
+                    use_run_qualification
+                    and row["persona_id"] in discovered_ids
+                    and not _passes_run_qualification(
+                        constraints,
+                        accepted_audits.get(row["persona_id"], {}),
+                        evidence,
+                        row["persona_version_id"],
+                    )
+                ):
+                    continue
+                if (
+                    not (
+                        use_run_qualification
+                        and row["persona_id"] in discovered_ids
+                    )
+                    and not _passes_constraints(
+                        row["persona_type"], profile, evidence, constraints
+                    )
                 ):
                     continue
                 candidates.append(
@@ -309,6 +363,23 @@ class PanelBuilder:
                 raise RequiredPersonaUnavailable(
                     "one or more required personas fail the panel constraints"
                 )
+            study_profile_rows = con.execute(
+                "SELECT persona_id,discovered_sequence,cohort_eligibility "
+                "FROM study_persona_profiles WHERE study_run_id=? "
+                "ORDER BY discovered_sequence,id",
+                (run_id,),
+            ).fetchall()
+            has_hard_constraints = bool(constraints)
+            v2_discovered_order = [
+                row["persona_id"]
+                for row in study_profile_rows
+                if row["persona_id"] in discovered_ids
+                and row["cohort_eligibility"] != "contradicted"
+                and (
+                    not has_hard_constraints
+                    or row["cohort_eligibility"] == "evidenced"
+                )
+            ]
         finally:
             con.close()
 
@@ -332,7 +403,7 @@ class PanelBuilder:
         )
         ordinary_capacity = min(
             int(self.config.retrieval.candidate_limit),
-            target_size - required_clear_count,
+            selection_limit - required_clear_count,
         )
         remaining_slots = max(
             0,
@@ -369,14 +440,28 @@ class PanelBuilder:
         ordinary_limit = min(
             int(self.config.retrieval.candidate_limit),
             len(ordinary_candidates),
-            target_size - len(required_ranked),
+            selection_limit - len(required_ranked),
         )
-        ordinary_ranked = _select_with_breadth(
-            ordinary_candidates,
-            ordinary_limit,
-            initial_seen_entries=required_entries,
-        )
+        if v2_discovered_order:
+            ordinary_by_id = {
+                candidate.persona_id: candidate
+                for candidate in ordinary_candidates
+                if candidate.discovered
+            }
+            ordinary_ranked = [
+                (ordinary_by_id[persona_id], 0)
+                for persona_id in v2_discovered_order
+                if persona_id in ordinary_by_id
+            ][:ordinary_limit]
+        else:
+            ordinary_ranked = _select_with_breadth(
+                ordinary_candidates,
+                ordinary_limit,
+                initial_seen_entries=required_entries,
+            )
         selected = required_ranked + ordinary_ranked
+        if len(selected) > selection_limit:
+            raise RuntimeError("panel membership exceeds the effective Persona limit")
 
         con = self._connect()
         empty_snapshot = None
@@ -537,7 +622,13 @@ class PanelBuilder:
                     ),
                 },
             ),
-            max_tokens=int(self.config.collection.relevance_max_tokens),
+            max_tokens=int(
+                getattr(
+                    self.config.collection,
+                    "relevance_max_tokens",
+                    self.config.model.response_max_tokens,
+                )
+            ),
             temperature=float(self.config.model.response_temperature),
             json_schema=schema,
         )
@@ -572,6 +663,22 @@ class PanelBuilder:
             (user_id,),
         ).fetchall()
 
+    @staticmethod
+    def _candidate_row_for_version(
+        con: sqlite3.Connection,
+        user_id: int,
+        persona_id: str,
+        version_id: str,
+    ):
+        return con.execute(
+            "SELECT p.id AS persona_id,p.persona_type,p.owner_user_id,p.source_origin,"
+            "p.source_account_id,v.id AS persona_version_id,v.profile_json,v.quality_json "
+            "FROM personas p JOIN persona_versions v ON v.persona_id=p.id "
+            "WHERE p.id=? AND v.id=? AND p.availability_status='active' "
+            "AND (p.persona_type='real' OR (p.persona_type='custom' AND p.owner_user_id=?))",
+            (persona_id, version_id, user_id),
+        ).fetchone()
+
     def _fts_scores(self, con: sqlite3.Connection, question: str) -> dict[str, float]:
         if not question.strip():
             return {}
@@ -600,6 +707,116 @@ class PanelBuilder:
                     scores.get(row["persona_version_id"], 0.0) + occurrence_score
                 )
         return scores
+
+    def _run_constraints(
+        self,
+        con: sqlite3.Connection,
+        run_id: str,
+        plan: dict[str, Any],
+        requested_discovered_ids: frozenset[str],
+        *,
+        require_canonical: bool,
+    ) -> tuple[tuple[tuple[str, str, str], ...], bool]:
+        row = con.execute(
+            "SELECT checkpoint_json FROM study_steps "
+            "WHERE study_run_id=? AND step_name='screening' AND status='completed' "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        if row is not None and require_canonical:
+            try:
+                checkpoint = _json_object(row["checkpoint_json"])
+                expected_fields = {
+                    "schema_version",
+                    "source_step",
+                    "collection_stop_reason",
+                    "query_plan",
+                    "observation_ids",
+                    "persona_ids",
+                    "observation_count",
+                    "persona_count",
+                    "used_mock",
+                }
+                if (
+                    set(checkpoint) != expected_fields
+                    or type(checkpoint["schema_version"]) is not int
+                    or checkpoint["schema_version"] != 1
+                    or checkpoint["source_step"] != "collecting"
+                    or checkpoint["used_mock"] is not False
+                ):
+                    raise ValueError("screening checkpoint is not canonical")
+                persona_ids = checkpoint["persona_ids"]
+                observation_ids = checkpoint["observation_ids"]
+                if (
+                    not isinstance(persona_ids, list)
+                    or not all(isinstance(item, str) and item for item in persona_ids)
+                    or len(persona_ids) != len(set(persona_ids))
+                    or frozenset(persona_ids) != requested_discovered_ids
+                    or type(checkpoint["persona_count"]) is not int
+                    or checkpoint["persona_count"] != len(persona_ids)
+                    or not isinstance(observation_ids, list)
+                    or not all(
+                        isinstance(item, str) and item for item in observation_ids
+                    )
+                    or len(observation_ids) != len(set(observation_ids))
+                    or type(checkpoint["observation_count"]) is not int
+                    or checkpoint["observation_count"] != len(observation_ids)
+                ):
+                    raise ValueError("screening assets are not canonical")
+                collecting_row = con.execute(
+                    "SELECT checkpoint_json FROM study_steps "
+                    "WHERE study_run_id=? AND step_name='collecting' "
+                    "AND status='completed' ORDER BY updated_at DESC LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+                if collecting_row is None:
+                    raise ValueError("completed collecting checkpoint is required")
+                collecting = _json_object(collecting_row["checkpoint_json"])
+                if (
+                    set(collecting)
+                    != {"schema_version", "query_plan", "collection_checkpoint"}
+                    or type(collecting["schema_version"]) is not int
+                    or collecting["schema_version"] != 2
+                    or checkpoint["query_plan"] != collecting["query_plan"]
+                ):
+                    raise ValueError("screening and collecting plans differ")
+                question = plan.get("research_question")
+                restored = restore_query_plan(
+                    checkpoint["query_plan"],
+                    question,
+                    int(self.config.query_planner.max_directions),
+                    int(self.config.query_planner.max_persona_dimensions),
+                )
+                base_direction_ids = {
+                    direction.direction_id
+                    for direction in restored.search_directions
+                }
+                collection_checkpoint = CollectionCheckpoint.from_dict(
+                    collecting["collection_checkpoint"],
+                    expected_direction_ids=tuple(base_direction_ids),
+                )
+                if (
+                    collection_checkpoint.stop_reason is None
+                    or checkpoint["collection_stop_reason"]
+                    != collection_checkpoint.stop_reason
+                ):
+                    raise ValueError("screening assets differ from collecting")
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise PanelConfigurationMismatch(
+                    "screening requires one canonical collecting query plan"
+                ) from exc
+            return (
+                tuple(
+                    (item.field, item.operator, item.value)
+                    for item in restored.target_constraints
+                ),
+                True,
+            )
+        if require_canonical:
+            raise PanelConfigurationMismatch(
+                "real panel construction requires completed screening assets"
+            )
+        return _constraints(plan.get("target_constraints", ())), False
 
     @staticmethod
     def _evidence_records(
@@ -663,6 +880,13 @@ class PanelBuilder:
 def _json_object(value: str) -> dict[str, Any]:
     parsed = json.loads(value)
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _safe_json_object(value: str) -> dict[str, Any]:
+    try:
+        return _json_object(value)
+    except (TypeError, json.JSONDecodeError):
+        return {}
 
 
 def _canonical_json(value: Any) -> str:
@@ -730,6 +954,66 @@ def _passes_constraints(
         ):
             return False
     return True
+
+
+def _passes_run_qualification(
+    constraints: tuple[tuple[str, str, str], ...],
+    audit: dict[str, Any],
+    evidence: tuple[dict[str, str], ...],
+    persona_version_id: str,
+) -> bool:
+    if audit.get("accepted_persona_version_id") != persona_version_id:
+        return False
+    verified = audit.get("verified_constraints")
+    if not isinstance(verified, list) or len(verified) != len(constraints):
+        return False
+    expected = set(constraints)
+    seen = set()
+    evidence_by_id = {item["id"]: item for item in evidence}
+    for item in verified:
+        if not isinstance(item, dict) or set(item) != {
+            "field",
+            "operator",
+            "value",
+            "evidence_refs",
+        }:
+            return False
+        if (
+            not isinstance(item["field"], str)
+            or item["field"]
+            not in {"region", "age", "identity", "experience", "occupation"}
+            or not isinstance(item["operator"], str)
+            or item["operator"] not in {"equals", "contains", "range"}
+            or not isinstance(item["value"], str)
+            or not item["value"].strip()
+        ):
+            return False
+        constraint = (item["field"], item["operator"], item["value"])
+        if constraint not in expected or constraint in seen:
+            return False
+        refs = item["evidence_refs"]
+        if (
+            not isinstance(refs, list)
+            or not refs
+            or not all(isinstance(ref, str) and ref for ref in refs)
+            or len(refs) != len(set(refs))
+        ):
+            return False
+        referenced = [evidence_by_id.get(ref) for ref in refs]
+        if any(record is None for record in referenced):
+            return False
+        projected = {
+            "field": constraint[0],
+            "operator": constraint[1],
+            "value": constraint[2],
+        }
+        if not all(
+            constraint_evidence_state(projected, record["text"]) is True
+            for record in referenced
+        ):
+            return False
+        seen.add(constraint)
+    return seen == expected
 
 
 def _profile_facts(

@@ -11,13 +11,13 @@ function getCardStatus(card, index, answeredCount) {
   return 'ready'
 }
 
-function normalizeMember(card, locale) {
-  return panelMemberModel(card, locale)
+function normalizeMember(card, locale, dimensionSchema) {
+  return panelMemberModel(card, locale, dimensionSchema)
 }
 
-function PersonaCard({ card, index, answeredCount, active, onSelect, onFavorite, locale }) {
+function PersonaCard({ card, index, answeredCount, active, onSelect, onFavorite, locale, dimensionSchema }) {
   const zh = isZh(locale)
-  const member = normalizeMember(card, locale)
+  const member = normalizeMember(card, locale, dimensionSchema)
   const answered = getCardStatus(card, index, answeredCount) === 'answered'
   return (
     <article className={`group flex min-h-[112px] w-full items-start gap-3 rounded-2xl border p-3.5 text-left transition ${active ? 'border-blue-300 bg-blue-50/35 shadow-[0_0_0_3px_rgba(94,106,210,0.14)]' : answered ? 'border-blue-200 bg-blue-50/20 hover:border-blue-300' : 'border-ink-200 bg-surface hover:border-ink-300'}`}>
@@ -35,7 +35,7 @@ function PersonaCard({ card, index, answeredCount, active, onSelect, onFavorite,
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5">
           <span className="rounded-full border border-ink-200 bg-ink-50 px-2 py-0.5 text-[10.5px] font-700 text-ink-500">{member.typeLabel}</span>
-          {member.signals.slice(0, 4).map((signal) => <span key={signal} className="max-w-full truncate rounded-full border border-ink-200 bg-ink-50 px-2 py-0.5 text-[11px] text-ink-600">{signal}</span>)}
+          {(member.dimensions.length ? member.dimensionChips : member.signals).slice(0, 4).map((signal) => <span key={signal} className="max-w-full truncate rounded-full border border-ink-200 bg-ink-50 px-2 py-0.5 text-[11px] text-ink-600">{signal}</span>)}
         </div>
         </button>
         {member.canFavorite && onFavorite && (
@@ -48,10 +48,10 @@ function PersonaCard({ card, index, answeredCount, active, onSelect, onFavorite,
   )
 }
 
-function Detail({ card, onClose, locale }) {
+function Detail({ card, onClose, locale, dimensionSchema }) {
   if (!card) return null
   const zh = isZh(locale)
-  const member = normalizeMember(card, locale)
+  const member = normalizeMember(card, locale, dimensionSchema)
   return (
     <motion.div layout initial={{ opacity: 0, y: -4, height: 0 }} animate={{ opacity: 1, y: 0, height: 'auto' }} exit={{ opacity: 0, y: -4, height: 0 }} className="overflow-hidden rounded-2xl border border-blue-200 bg-blue-50/25 p-4">
       <div className="flex items-start justify-between gap-3">
@@ -62,7 +62,8 @@ function Detail({ card, onClose, locale }) {
         <button type="button" onClick={onClose} className="rounded-full border border-ink-200 px-2.5 py-1 text-[11px] text-ink-500 hover:border-blue-200 hover:text-blue-600">{zh ? '收起' : 'Collapse'}</button>
       </div>
       {member.summary && <p className="mt-3 text-[12.5px] leading-relaxed text-ink-600">{member.summary}</p>}
-      {member.signals.length > 0 && <div className="mt-3 grid gap-2 sm:grid-cols-2">{member.signals.slice(0, 8).map((signal) => <div key={signal} className="rounded-xl border border-ink-200 bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-600">{signal}</div>)}</div>}
+      {member.dimensions.length > 0 && <div className="mt-3 grid gap-2 sm:grid-cols-2">{member.dimensions.map((dimension) => <div key={dimension.key} className="rounded-xl border border-ink-200 bg-surface px-3 py-2"><div className="text-[10.5px] font-700 text-ink-500">{dimension.label}</div><div className={`mt-1 text-[12px] leading-relaxed ${dimension.status === 'NA' ? 'text-ink-400' : 'text-ink-700'}`}>{dimension.displayValue}</div></div>)}</div>}
+      {member.dimensions.length === 0 && member.signals.length > 0 && <div className="mt-3 grid gap-2 sm:grid-cols-2">{member.signals.slice(0, 8).map((signal) => <div key={signal} className="rounded-xl border border-ink-200 bg-surface px-3 py-2 text-[12px] leading-relaxed text-ink-600">{signal}</div>)}</div>}
       {member.membership && (member.membership.tags.length > 0 || member.membership.group || member.membership.note) && <div className="mt-3 rounded-xl border border-ink-200 bg-surface px-3 py-2 text-[11.5px] leading-relaxed text-ink-500"><span className="font-700 text-ink-600">{zh ? '个人库私有信息' : 'Private library details'}</span>{member.membership.group ? ` · ${member.membership.group}` : ''}{member.membership.tags.length ? ` · ${member.membership.tags.join(' / ')}` : ''}{member.membership.note ? ` · ${member.membership.note}` : ''}</div>}
     </motion.div>
   )
@@ -84,7 +85,7 @@ function useResponsiveColumns() {
   return [ref, columns]
 }
 
-export default function PersonaCluster({ cards = [], answeredCount = 0, compact = false, onFavorite = null }) {
+export default function PersonaCluster({ cards = [], dimensionSchema = [], answeredCount = 0, compact = false, onFavorite = null }) {
   const { locale } = useLocale()
   const zh = isZh(locale)
   const [selectedId, setSelectedId] = useState(null)
@@ -111,10 +112,10 @@ export default function PersonaCluster({ cards = [], answeredCount = 0, compact 
                   {row.map((card, colIndex) => {
                     const index = rowIndex * columns + colIndex
                     const memberId = card.panel_member_id || ''
-                    return <PersonaCard key={memberId || index} card={card} index={index} answeredCount={answeredCount} active={Boolean(memberId) && memberId === selectedId} onSelect={(next) => setSelectedId((old) => old === next ? null : next)} onFavorite={onFavorite} locale={locale} />
+                    return <PersonaCard key={memberId || index} card={card} index={index} answeredCount={answeredCount} active={Boolean(memberId) && memberId === selectedId} onSelect={(next) => setSelectedId((old) => old === next ? null : next)} onFavorite={onFavorite} locale={locale} dimensionSchema={dimensionSchema} />
                   })}
                 </motion.div>
-                {row.some((card) => card.panel_member_id && card.panel_member_id === selectedId) && <Detail card={row.find((card) => card.panel_member_id === selectedId)} onClose={() => setSelectedId(null)} locale={locale} />}
+                {row.some((card) => card.panel_member_id && card.panel_member_id === selectedId) && <Detail card={row.find((card) => card.panel_member_id === selectedId)} onClose={() => setSelectedId(null)} locale={locale} dimensionSchema={dimensionSchema} />}
               </div>
             )
           })}

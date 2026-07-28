@@ -10,7 +10,7 @@ from typing import Any, Callable
 import httpx
 
 from .dto import (
-    normalize_account,
+    normalize_account_lookup,
     normalize_comment_page,
     normalize_post_detail,
     normalize_search_page,
@@ -22,7 +22,7 @@ from .model_client import _ProviderClientBase, _required_text
 TIKHUB_BASE_URL = "https://api.tikhub.io"
 _ENDPOINTS = {
     "search_posts": "/api/v1/xiaohongshu/app_v2/search_notes",
-    "fetch_post": "/api/v1/xiaohongshu/app/get_note_info",
+    "fetch_image_post": "/api/v1/xiaohongshu/app_v2/get_image_note_detail",
     "fetch_comments": "/api/v1/xiaohongshu/app_v2/get_note_comments",
     "fetch_account": "/api/v1/xiaohongshu/app_v2/get_user_info",
 }
@@ -37,7 +37,7 @@ def _search_params(query: str, cursor: str | None) -> dict[str, Any]:
         "keyword": query,
         "page": 1,
         "sort_type": "general",
-        "note_type": "不限",
+        "note_type": "普通笔记",
         "time_filter": "不限",
         "source": "explore_feed",
         "ai_mode": 0,
@@ -45,7 +45,10 @@ def _search_params(query: str, cursor: str | None) -> dict[str, Any]:
     if cursor is not None:
         try:
             decoded = json.loads(cursor)
-            if set(decoded) != {"search_id", "search_session_id"}:
+            if set(decoded) != {"page", "search_id", "search_session_id"}:
+                raise ValueError
+            page = decoded["page"]
+            if type(page) is not int or page < 2:
                 raise ValueError
             search_id = _required_text(decoded["search_id"], "search_id")
             session_id = _required_text(
@@ -54,7 +57,11 @@ def _search_params(query: str, cursor: str | None) -> dict[str, Any]:
         except Exception:
             raise _invalid_response() from None
         params.update(
-            {"search_id": search_id, "search_session_id": session_id}
+            {
+                "page": page,
+                "search_id": search_id,
+                "search_session_id": session_id,
+            }
         )
     return params
 
@@ -102,6 +109,7 @@ class REDnoteClient(_ProviderClientBase):
         now: Callable[[], Any] | None = None,
     ) -> None:
         resolved_key = api_key if api_key is not None else os.environ.get("TIKHUB_KEY")
+        self._post_kinds: dict[str, str] = {}
         super().__init__(
             repository=repository,
             config=config,
@@ -123,10 +131,11 @@ class REDnoteClient(_ProviderClientBase):
         params: dict[str, Any],
         call_key: str,
         normalizer,
+        endpoint_operation: str | None = None,
     ):
         def send() -> httpx.Response:
             return self.http_client.get(
-                TIKHUB_BASE_URL + _ENDPOINTS[operation],
+                TIKHUB_BASE_URL + _ENDPOINTS[endpoint_operation or operation],
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 params=params,
                 timeout=self.timeout_seconds,
@@ -149,22 +158,34 @@ class REDnoteClient(_ProviderClientBase):
         query = _required_text(direction, "direction")
         if cursor is not None and not isinstance(cursor, str):
             raise TypeError("cursor must be a string or None")
-        return self._get(
+        params = _search_params(query, cursor)
+        page = self._get(
             "search_posts",
             {"query": query, "cursor": cursor},
-            _search_params(query, cursor),
+            params,
             call_key,
-            normalize_search_page,
+            lambda payload, fetched_at: normalize_search_page(
+                payload, fetched_at, current_page=params["page"]
+            ),
         )
+        for post in page.posts:
+            self._post_kinds[post.source_post_id] = (
+                "video" if "video" in post.media_types else "image"
+            )
+        return page
 
     def fetch_post(self, post_id: str, call_key: str):
         source_post_id = _required_text(post_id, "post_id")
+        note_kind = self._post_kinds.get(source_post_id, "image")
+        if note_kind == "video":
+            raise _invalid_response()
         return self._get(
             "fetch_post",
-            {"post_id": source_post_id},
+            {"post_id": source_post_id, "note_kind": note_kind},
             {"note_id": source_post_id},
             call_key,
             normalize_post_detail,
+            endpoint_operation="fetch_image_post",
         )
 
     def fetch_comments(
@@ -190,5 +211,7 @@ class REDnoteClient(_ProviderClientBase):
             {"account_id": source_account_id},
             {"user_id": source_account_id},
             call_key,
-            normalize_account,
+            lambda raw_response, fetched_at: normalize_account_lookup(
+                raw_response, source_account_id, fetched_at
+            ),
         )

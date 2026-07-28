@@ -103,13 +103,19 @@ def provider_payload(dto, operation):
                 "id": dto.source_comment_id,
                 "content": dto.text,
                 "published_at": dto.published_at,
-                "user": {"user_id": dto.source_account_id},
+                "user": {
+                    "user_id": dto.source_account_id,
+                    "nickname": dto.author_nickname,
+                },
                 "sub_comments": [
                     {
                         "id": reply.source_reply_id,
                         "content": reply.text,
                         "published_at": reply.published_at,
-                        "user": {"user_id": reply.source_account_id},
+                        "user": {
+                            "user_id": reply.source_account_id,
+                            "nickname": reply.author_nickname,
+                        },
                     }
                     for reply in dto.replies
                 ],
@@ -119,13 +125,19 @@ def provider_payload(dto, operation):
             comment = {
                 "id": dto.source_comment_id,
                 "content": "合成父评论",
-                "user": {"user_id": "account-context"},
+                "user": {
+                    "user_id": "account-context",
+                    "nickname": "合成父评论者",
+                },
                 "sub_comments": [
                     {
                         "id": dto.source_reply_id,
                         "content": dto.text,
                         "published_at": dto.published_at,
-                        "user": {"user_id": dto.source_account_id},
+                        "user": {
+                            "user_id": dto.source_account_id,
+                            "nickname": dto.author_nickname,
+                        },
                     }
                 ],
             }
@@ -158,7 +170,10 @@ def provider_request(dto, operation):
     if operation == "search_posts":
         return {"query": "合成查询", "cursor": None}
     if operation == "fetch_post":
-        return {"post_id": dto.source_post_id}
+        return {
+            "post_id": dto.source_post_id,
+            "note_kind": "video" if "video" in dto.media_types else "image",
+        }
     if operation == "fetch_comments":
         return {"post_id": dto.source_post_id, "cursor": None}
     if operation == "fetch_account":
@@ -644,6 +659,7 @@ class EvidencePersonaServiceTests(unittest.TestCase):
             "source_comment_id": comment_id,
             "source_post_id": post_id,
             "source_account_id": account_id,
+            "author_nickname": "合成评论者",
             "text": "这是账号本人发表的合成评论",
             "published_at": "2026-07-20T09:00:00Z",
             "fetched_at": NOW,
@@ -660,6 +676,7 @@ class EvidencePersonaServiceTests(unittest.TestCase):
             "source_comment_id": "comment-context",
             "source_post_id": "post-context",
             "source_account_id": account_id,
+            "author_nickname": "合成回复者",
             "text": "这是账号本人发表的另一条合成回复",
             "published_at": "2026-07-20T10:00:00Z",
             "fetched_at": NOW,
@@ -809,6 +826,50 @@ class EvidencePersonaServiceTests(unittest.TestCase):
             suffix, dto, run_id=run_id, operation=operation
         )
         return self.evidence.store_snapshot(dto, call_id)
+
+    def test_fetch_post_request_binds_the_app_v2_note_kind(self):
+        post = self.post(post_id="post-app-v2-kind")
+        call_id = self.seed_dto_call("app-v2-kind", post)
+
+        snapshot_id = self.evidence.store_snapshot(post, call_id)
+
+        self.assertTrue(snapshot_id.startswith("src_"))
+        request = self.rows(
+            "SELECT cache.request_json FROM provider_calls pc "
+            "JOIN provider_cache cache ON cache.cache_key=pc.response_ref_id "
+            "WHERE pc.id=?",
+            (call_id,),
+        )[0]["request_json"]
+        self.assertEqual(json.loads(request)["note_kind"], "image")
+
+    def test_fast_provider_call_preserves_fractional_fetched_at(self):
+        fetched_at = "2026-07-22T12:00:00.996777Z"
+        comment = self.comment(
+            comment_id="comment-fast-call",
+            fetched_at=fetched_at,
+        )
+        call_id = self.seed_dto_call("fast-call", comment)
+        con = sqlite3.connect(self.db_path)
+        try:
+            con.execute(
+                "UPDATE provider_calls SET started_at=?,completed_at=? WHERE id=?",
+                ("2026-07-22T12:00:00.018333Z", fetched_at, call_id),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        snapshot_id = self.evidence.store_snapshot(comment, call_id)
+
+        self.assertTrue(snapshot_id.startswith("src_"))
+        self.assertEqual(comment.fetched_at, fetched_at)
+        self.assertEqual(
+            self.rows(
+                "SELECT fetched_at FROM source_snapshots WHERE id=?",
+                (snapshot_id,),
+            )[0]["fetched_at"],
+            fetched_at,
+        )
 
     def test_formal_sources_require_a_successful_trusted_tikhub_call(self):
         cases = [
@@ -1425,6 +1486,46 @@ class EvidencePersonaServiceTests(unittest.TestCase):
         with self.assertRaises(InsufficientEvidence):
             self.personas.upsert_real(account, [foreign_evidence], {"score": 1}, NOW)
         self.assertEqual(self.rows("SELECT * FROM personas"), [])
+
+    def test_expression_only_evidence_can_create_a_realtime_persona(self):
+        post = self.post(
+            account_id="account-expression-only",
+            post_id="post-expression-only",
+        )
+        post_snapshot = self.store(post, "expression-only-post")
+        expression_id = self.evidence.create_person_expression(
+            "account-expression-only",
+            post_snapshot,
+            post.body_text,
+            None,
+        )
+
+        persona_id, version_id = self.personas.upsert_real_from_evidence(
+            source_account_id="account-expression-only",
+            display_name="公开作者昵称",
+            evidence_ids=[expression_id],
+            quality={"evidence_depth": "thin"},
+            now=NOW,
+        )
+
+        version = self.rows(
+            "SELECT profile_json FROM persona_versions WHERE id=?",
+            (version_id,),
+        )[0]
+        profile = json.loads(version["profile_json"])
+        self.assertEqual(
+            set(profile["stable_fields"]),
+            {"source_platform", "display_identity"},
+        )
+        self.assertNotIn("公开作者昵称", version["profile_json"])
+        self.assertNotIn("dimension_values", profile)
+        self.assertEqual(
+            self.rows(
+                "SELECT source_account_id FROM personas WHERE id=?",
+                (persona_id,),
+            )[0]["source_account_id"],
+            "account-expression-only",
+        )
 
     def test_real_persona_has_stable_random_identity_and_append_only_versions(self):
         account = self.account()
