@@ -54,6 +54,49 @@ def direction(priority, *, posts=0, calls=0, usable=0, exhausted=False):
     }
 
 
+def work(kind, status="ready"):
+    return {
+        "kind": kind,
+        "status": status,
+        "retry_cycle": 0,
+        "transient_failure_count": 0,
+        "next_retry_at": None,
+        "last_safe_failure_class": None,
+    }
+
+
+def soft_paused_action_state(*, planner_exhausted=True):
+    return {
+        "provisional_persona_ids": [],
+        "direction_state": {
+            "d1": direction(1, posts=1, calls=6, usable=4, exhausted=True),
+        },
+        "direction_history": [
+            {
+                "direction_id": "d1",
+                "keyword": "猫咪 软便",
+                "priority": 1,
+                "status": "soft_paused",
+            }
+        ],
+        "post_state": {
+            "p-high": {
+                "direction_id": "d1",
+                "comment_cursor": "page-6",
+                "comment_pages": 5,
+                "usable_unique_personas": 4,
+                "last_page_gain": 2,
+                "has_more": True,
+            }
+        },
+        "work_unit_state": {
+            "comments:d1:p-high:5": work("comments", "soft_paused"),
+        },
+        "planner_exhausted": planner_exhausted,
+        "expansion_round": 2,
+    }
+
+
 def state_with_three_directions():
     return {
         "direction_state": {
@@ -99,6 +142,90 @@ def checkpoint_payload(**changes):
 
 
 class RealtimeSchedulerTests(unittest.TestCase):
+    def test_ready_breadth_work_wins_over_soft_paused_comments(self):
+        state = soft_paused_action_state()
+        state["direction_state"]["d2"] = direction(2)
+        state["direction_history"].append(
+            {
+                "direction_id": "d2",
+                "keyword": "猫咪 零食",
+                "priority": 2,
+                "status": "active",
+            }
+        )
+        state["work_unit_state"]["search:d2:0"] = work("search")
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork("search:d2:0"),
+        )
+
+    def test_soft_paused_comment_resumes_after_breadth_exhaustion(self):
+        state = soft_paused_action_state()
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork("comments:d1:p-high:5"),
+        )
+
+    def test_soft_paused_direction_releases_one_active_slot(self):
+        state = soft_paused_action_state(planner_exhausted=False)
+        for index in range(2, 6):
+            direction_id = f"d{index}"
+            state["direction_state"][direction_id] = direction(index)
+            state["direction_history"].append(
+                {
+                    "direction_id": direction_id,
+                    "keyword": f"方向{index}",
+                    "priority": index,
+                    "status": "active",
+                }
+            )
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExpandDirections(slot_count=1, expansion_round=3),
+        )
+
+    def test_soft_paused_comments_use_stable_gain_page_and_id_order(self):
+        state = soft_paused_action_state()
+        state["direction_state"]["d1"]["processed_post_ids"] = [
+            "p-high",
+            "p-fewer",
+            "p-lower",
+        ]
+        state["post_state"].update(
+            {
+                "p-fewer": {
+                    "direction_id": "d1",
+                    "comment_cursor": "next",
+                    "comment_pages": 4,
+                    "usable_unique_personas": 3,
+                    "last_page_gain": 2,
+                    "has_more": True,
+                },
+                "p-lower": {
+                    "direction_id": "d1",
+                    "comment_cursor": "next",
+                    "comment_pages": 3,
+                    "usable_unique_personas": 3,
+                    "last_page_gain": 1,
+                    "has_more": True,
+                },
+            }
+        )
+        state["work_unit_state"].update(
+            {
+                "comments:d1:p-fewer:4": work("comments", "soft_paused"),
+                "comments:d1:p-lower:3": work("comments", "soft_paused"),
+            }
+        )
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork("comments:d1:p-fewer:4"),
+        )
+
     def test_target_200_has_absolute_priority_over_all_other_work(self):
         state = state_with_three_directions()
         state.update({

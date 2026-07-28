@@ -706,7 +706,7 @@ git commit -m "fix(research): recover invalid planner output"
 - Direction `soft_paused` does not occupy one of the five active slots but prevents `EvidenceExhausted`.
 - Stable recovery ordering: greater `last_page_gain`, then fewer `comment_pages`, then lexical `work_id`.
 
-- [ ] **Step 1: 写 checkpoint 与纯 Scheduler 失败测试**
+- [x] **Step 1: 写 checkpoint 与纯 Scheduler 失败测试**
 
 ```python
 def test_checkpoint_v4_accepts_soft_paused_comments_only(self):
@@ -738,7 +738,7 @@ def test_direction_with_only_soft_paused_posts_releases_active_slot(self):
     )
 ```
 
-- [ ] **Step 2: 写 Collector 的 5 页、10 Persona 与一页恢复测试**
+- [x] **Step 2: 写 Collector 的 5 页、10 Persona 与一页恢复测试**
 
 ```python
 def test_fifth_comment_page_soft_pauses_without_losing_cursor(self):
@@ -767,7 +767,7 @@ def test_resumed_soft_pause_fetches_exactly_one_page_before_reselection(self):
     )
 ```
 
-- [ ] **Step 3: 运行测试并确认失败**
+- [x] **Step 3: 运行测试并确认失败**
 
 ```powershell
 python test_realtime_scheduler.py
@@ -776,7 +776,7 @@ python test_realtime_collector_v2.py
 
 Expected: checkpoint 拒绝 `soft_paused`；v4 Collector 在正增益时立即连续排下一页，不执行 5/10 阈值。
 
-- [ ] **Step 4: 实现软暂停状态和调度优先级**
+- [x] **Step 4: 实现软暂停状态和调度优先级**
 
 `CollectionCheckpoint._validate_v4_state()` 只允许 comments work 使用 work `soft_paused`，并允许 direction history 使用 `active | soft_paused | exhausted`。评论页结束后按以下顺序决定：
 
@@ -795,7 +795,7 @@ else:
 
 软暂停 work ID 始终指向下一页 cursor。某方向没有即时 work、搜索广度已结束但仍有 soft-paused 帖子时，把方向标为 `soft_paused` 并释放 active slot。Scheduler 先选 ready、到期 cooling、方向补槽；只有这些均不存在且 Planner 尚不能产生新广度时，才把一个 soft-paused comments work 临时授权为执行。执行完成后必须重新进入 Scheduler，不能在 Collector 内循环读取第二页。
 
-- [ ] **Step 5: 跑聚焦测试并提交**
+- [x] **Step 5: 跑聚焦测试并提交**
 
 ```powershell
 python test_realtime_scheduler.py

@@ -1088,6 +1088,204 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(checkpoint.to_dict(), payload)
         self.assertEqual(checkpoint.schema_version, 4)
 
+    def test_checkpoint_v4_accepts_soft_paused_comments_only(self):
+        payload = valid_v4_checkpoint()
+        payload["direction_state"]["direction-1"].update(
+            {
+                "processed_post_ids": ["post-1"],
+                "source_exhausted": True,
+            }
+        )
+        payload["direction_history"][0]["status"] = "soft_paused"
+        payload["post_state"]["post-1"] = {
+            "direction_id": "direction-1",
+            "comment_cursor": "page-6",
+            "comment_pages": 5,
+            "usable_unique_personas": 4,
+            "last_page_gain": 2,
+            "has_more": True,
+        }
+        payload["processed_post_count"] = 1
+        payload["comment_page_count"] = 5
+        payload["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "completed"
+        payload["work_unit_state"][
+            "comments:direction-1:post-1:5"
+        ] = {
+            **RealtimeCollector._ready_work("comments"),
+            "status": "soft_paused",
+        }
+
+        self.assertEqual(
+            CollectionCheckpoint.from_dict(payload).to_dict(),
+            payload,
+        )
+        payload["work_unit_state"][
+            "comments:direction-1:post-1:5"
+        ]["status"] = "completed"
+        with self.assertRaises(ValueError):
+            CollectionCheckpoint.from_dict(payload)
+        payload["work_unit_state"][
+            "comments:direction-1:post-1:5"
+        ]["status"] = "soft_paused"
+        payload["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "soft_paused"
+        with self.assertRaises(ValueError):
+            CollectionCheckpoint.from_dict(payload)
+
+    def _comment_resume_state(self, *, pages, usable, cursor, work_status):
+        state = valid_v4_checkpoint()
+        state["direction_state"]["direction-1"].update(
+            {
+                "processed_post_ids": ["post-1"],
+                "source_exhausted": True,
+            }
+        )
+        state["post_state"]["post-1"] = {
+            "direction_id": "direction-1",
+            "comment_cursor": cursor,
+            "comment_pages": pages,
+            "usable_unique_personas": usable,
+            "last_page_gain": 1,
+            "has_more": True,
+        }
+        state["processed_post_count"] = 1
+        state["comment_page_count"] = pages
+        state["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "completed"
+        work_id = f"comments:direction-1:post-1:{pages}"
+        state["work_unit_state"][work_id] = {
+            **RealtimeCollector._ready_work("comments"),
+            "status": work_status,
+        }
+        return state, work_id
+
+    @staticmethod
+    def _seed_comment_post_context(evidence):
+        evidence.store_snapshot(
+            post("post-1", "author-1", "帖子上下文"),
+            "call:fixture",
+        )
+
+    def test_fifth_comment_page_soft_pauses_without_losing_cursor(self):
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-5", "post-1", "acct-5", "继续观察"),),
+            "page-6",
+            True,
+            NOW,
+        )
+        collector, ctx, _repo, rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages={("post-1", "page-5"): page},
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=4,
+            usable=4,
+            cursor="page-5",
+            work_status="ready",
+        )
+
+        collector._execute_v4_work(ctx, state, work_id, target=200)
+
+        post_state = state["post_state"]["post-1"]
+        next_work = state["work_unit_state"][
+            "comments:direction-1:post-1:5"
+        ]
+        self.assertEqual(post_state["comment_pages"], 5)
+        self.assertEqual(post_state["comment_cursor"], "page-6")
+        self.assertTrue(post_state["has_more"])
+        self.assertEqual(next_work["status"], "soft_paused")
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_comments"],
+            [("fetch_comments", "post-1", "page-5")],
+        )
+
+    def test_tenth_persona_soft_pauses_pending_next_comment_page(self):
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-10", "post-1", "acct-10", "有效观点"),),
+            "page-3",
+            True,
+            NOW,
+        )
+        collector, ctx, _repo, _rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages={("post-1", "page-2"): page},
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=2,
+            usable=9,
+            cursor="page-2",
+            work_status="ready",
+        )
+
+        collector._execute_v4_work(ctx, state, work_id, target=200)
+        profile_work_id = next(
+            key
+            for key, value in state["work_unit_state"].items()
+            if value["kind"] == "candidate_profile"
+        )
+        collector._execute_v4_work(
+            ctx,
+            state,
+            profile_work_id,
+            target=200,
+        )
+
+        self.assertEqual(
+            state["post_state"]["post-1"]["usable_unique_personas"],
+            10,
+        )
+        self.assertEqual(
+            state["work_unit_state"]["comments:direction-1:post-1:3"][
+                "status"
+            ],
+            "soft_paused",
+        )
+
+    def test_resumed_soft_pause_fetches_exactly_one_zero_gain_page(self):
+        empty_page = CommentPageDTO(
+            "rednote", "post-1", (), "page-7", True, NOW
+        )
+        collector, ctx, _repo, rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages={("post-1", "page-6"): empty_page},
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=5,
+            usable=4,
+            cursor="page-6",
+            work_status="soft_paused",
+        )
+
+        collector._execute_v4_work(ctx, state, work_id, target=200)
+
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_comments"],
+            [("fetch_comments", "post-1", "page-6")],
+        )
+        self.assertEqual(
+            state["work_unit_state"]["comments:direction-1:post-1:6"][
+                "status"
+            ],
+            "exhausted",
+        )
+
     def test_checkpoint_v3_persists_content_failures_and_safe_observations(self):
         payload = {
             "schema_version": 3,

@@ -314,7 +314,11 @@ class CollectionCheckpoint:
                 raise ValueError("direction history identifiers are invalid")
             if type(item["priority"]) is not int or item["priority"] < 1:
                 raise ValueError("direction history priority is invalid")
-            if item["status"] not in {"active", "exhausted"}:
+            if item["status"] not in {
+                "active",
+                "soft_paused",
+                "exhausted",
+            }:
                 raise ValueError("direction history status is invalid")
             history_ids.append(item["direction_id"])
         if len(history_ids) != len(set(history_ids)):
@@ -324,6 +328,8 @@ class CollectionCheckpoint:
 
         if not isinstance(self.work_unit_state, dict):
             raise TypeError("work_unit_state must be an object")
+        soft_work_direction_ids = set()
+        immediate_work_direction_ids = set()
         for work_key, state in self.work_unit_state.items():
             if (
                 not isinstance(work_key, str)
@@ -343,10 +349,51 @@ class CollectionCheckpoint:
             if state["status"] not in {
                 "ready",
                 "cooling_down",
+                "soft_paused",
                 "completed",
                 "exhausted",
             }:
                 raise ValueError("work unit status is invalid")
+            if state["status"] == "soft_paused":
+                if state["kind"] != "comments":
+                    raise ValueError(
+                        "only comment work can be soft paused"
+                    )
+                if (
+                    state["next_retry_at"] is not None
+                    or state["last_safe_failure_class"] is not None
+                ):
+                    raise ValueError("soft-paused comment work is invalid")
+                try:
+                    _kind, _direction_id, post_and_page = work_key.split(
+                        ":", 2
+                    )
+                    post_id, page_text = post_and_page.rsplit(":", 1)
+                    post = self.post_state[post_id]
+                except (KeyError, ValueError):
+                    raise ValueError(
+                        "soft-paused comment work has no post state"
+                    ) from None
+                if (
+                    int(page_text) != post["comment_pages"]
+                    or not post["has_more"]
+                    or post["comment_cursor"] is None
+                    or post["last_page_gain"] <= 0
+                ):
+                    raise ValueError(
+                        "soft-paused comment work is not resumable"
+                    )
+                soft_work_direction_ids.add(_direction_id)
+            if state["status"] in {"ready", "cooling_down"} and state[
+                "kind"
+            ] in {"search", "post", "comments"}:
+                try:
+                    _kind, work_direction_id, _remainder = work_key.split(
+                        ":", 2
+                    )
+                except ValueError:
+                    raise ValueError("direction work key is invalid") from None
+                immediate_work_direction_ids.add(work_direction_id)
             for field_name in ("retry_cycle", "transient_failure_count"):
                 if type(state[field_name]) is not int or state[field_name] < 0:
                     raise ValueError("work unit counter is invalid")
@@ -359,6 +406,13 @@ class CollectionCheckpoint:
                 "global_external_failure",
             }:
                 raise ValueError("work unit failure class is invalid")
+
+        for item in self.direction_history:
+            if item["status"] == "soft_paused" and (
+                item["direction_id"] not in soft_work_direction_ids
+                or item["direction_id"] in immediate_work_direction_ids
+            ):
+                raise ValueError("soft-paused direction state is invalid")
 
         if not isinstance(self.provider_circuit_state, dict):
             raise TypeError("provider_circuit_state must be an object")
@@ -780,7 +834,9 @@ class RealtimeCollector:
         work = state["work_unit_state"].get(work_id)
         if not isinstance(work, dict):
             raise RuntimeError("scheduled work unit is missing")
-        if work["status"] not in {"ready", "cooling_down"}:
+        if work["status"] not in {"ready", "cooling_down"} and not (
+            work["status"] == "soft_paused" and work["kind"] == "comments"
+        ):
             raise RuntimeError("scheduled work unit is not executable")
         provider = (
             "deepseek"
@@ -880,8 +936,51 @@ class RealtimeCollector:
         state["provider_circuit_state"][provider] = close_circuit(
             state["provider_circuit_state"][provider]
         )
+        direction_id = self._v4_work_direction_id(work_id, work["kind"])
+        if direction_id is not None:
+            self._refresh_v4_direction_status(state, direction_id)
         self._save_checkpoint(ctx, state, None)
         return None
+
+    @staticmethod
+    def _v4_work_direction_id(work_id, kind):
+        if kind not in {"search", "post", "comments"}:
+            return None
+        _kind, direction_id, _remainder = work_id.split(":", 2)
+        return direction_id
+
+    @staticmethod
+    def _v4_work_belongs_to_direction(work_id, work, direction_id):
+        if work.get("kind") not in {"search", "post", "comments"}:
+            return False
+        try:
+            _kind, work_direction_id, _remainder = work_id.split(":", 2)
+        except ValueError:
+            return False
+        return work_direction_id == direction_id
+
+    @classmethod
+    def _refresh_v4_direction_status(cls, state, direction_id):
+        direction = next(
+            item
+            for item in state["direction_history"]
+            if item["direction_id"] == direction_id
+        )
+        statuses = {
+            work["status"]
+            for work_id, work in state["work_unit_state"].items()
+            if cls._v4_work_belongs_to_direction(
+                work_id, work, direction_id
+            )
+        }
+        if statuses & {"ready", "cooling_down"}:
+            direction["status"] = "active"
+        elif "soft_paused" in statuses:
+            direction["status"] = "soft_paused"
+        elif state["direction_state"][direction_id]["source_exhausted"]:
+            direction["status"] = "exhausted"
+        else:
+            direction["status"] = "active"
 
     def _execute_v4_search(self, ctx, state, work_id) -> None:
         _kind, direction_id, page_text = work_id.split(":", 2)
@@ -951,8 +1050,6 @@ class RealtimeCollector:
             state["work_unit_state"][
                 f"search:{direction_id}:{page_no + 1}"
             ] = self._ready_work("search")
-        else:
-            direction["status"] = "exhausted"
 
     def _execute_v4_post(self, ctx, state, work_id, target) -> None:
         _kind, direction_id, post_id = work_id.split(":", 2)
@@ -1038,15 +1135,51 @@ class RealtimeCollector:
         self._collect_v4_comment_page(
             ctx, state, direction_id, post_id, post_snapshot, post_text
         )
-        if (
-            len(state["provisional_persona_ids"]) < target
-            and post_state["has_more"]
-            and post_state["last_page_gain"] > 0
-        ):
-            state["work_unit_state"][
+        if len(state["provisional_persona_ids"]) < target:
+            next_work_id = (
                 f"comments:{direction_id}:{post_id}:"
                 f"{post_state['comment_pages']}"
-            ] = self._ready_work("comments")
+            )
+            state["work_unit_state"][next_work_id] = self._ready_work(
+                "comments"
+            )
+            self._refresh_v4_comment_work_status(
+                ctx, state, direction_id, post_id
+            )
+
+    def _refresh_v4_comment_work_status(
+        self,
+        ctx,
+        state,
+        direction_id,
+        post_id,
+    ):
+        post_state = state["post_state"][post_id]
+        work_id = (
+            f"comments:{direction_id}:{post_id}:"
+            f"{post_state['comment_pages']}"
+        )
+        work = state["work_unit_state"].get(work_id)
+        if not isinstance(work, dict) or work.get("kind") != "comments":
+            return
+        if not post_state["has_more"] or post_state["last_page_gain"] == 0:
+            status = "exhausted"
+        elif (
+            post_state["comment_pages"]
+            >= ctx.config.scheduler.max_comment_pages_per_post
+            or post_state["usable_unique_personas"]
+            >= ctx.config.scheduler.post_probe_target
+        ):
+            status = "soft_paused"
+        else:
+            status = "ready"
+        work.update(
+            {
+                "status": status,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+        )
 
     def _collect_v4_comment_page(
         self,
@@ -1273,6 +1406,16 @@ class RealtimeCollector:
                 state["post_state"][pending["post_id"]][
                     "usable_unique_personas"
                 ] += gained
+                self._refresh_v4_comment_work_status(
+                    ctx,
+                    state,
+                    pending["direction_id"],
+                    pending["post_id"],
+                )
+                self._refresh_v4_direction_status(
+                    state,
+                    pending["direction_id"],
+                )
         state["candidate_profile_state"][account_id].pop(
             "pending_profile", None
         )

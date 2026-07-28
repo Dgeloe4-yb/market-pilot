@@ -251,6 +251,7 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         raise TypeError("work_unit_state must be a dict")
     ready = []
     cooling = []
+    soft_paused = []
     for work_id, work in work_units.items():
         if not isinstance(work_id, str) or not isinstance(work, dict):
             raise ValueError("work unit state is invalid")
@@ -266,6 +267,22 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
                 ready.append((work_id, work))
             else:
                 cooling.append(available_at)
+        elif status == "soft_paused":
+            if work.get("kind") != "comments":
+                raise ValueError("only comment work can be soft paused")
+            try:
+                _kind, _direction_id, post_and_page = work_id.split(":", 2)
+                post_id, _page = post_and_page.rsplit(":", 1)
+                post = state["post_state"][post_id]
+            except (KeyError, ValueError):
+                raise ValueError("soft-paused comment work is invalid") from None
+            soft_paused.append(
+                (
+                    -int(post["last_page_gain"]),
+                    int(post["comment_pages"]),
+                    work_id,
+                )
+            )
     if ready:
         return ExecuteWork(sorted(ready, key=_work_sort_key)[0][0])
     cooling_expansion = [
@@ -299,6 +316,9 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
 
     if cooling:
         return RetryLater(min(cooling))
+
+    if soft_paused:
+        return ExecuteWork(min(soft_paused)[2])
 
     return EvidenceExhausted()
 
