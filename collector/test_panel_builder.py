@@ -227,14 +227,16 @@ class PanelBuilderTests(unittest.TestCase):
                     if item["direction_id"] == "direction-1"
                     else 0
                 ),
-                "source_exhausted": True,
+                "source_exhausted": item["status"] != "active",
             }
             for item in history
         }
         work_unit_state = {
             f"search:{item['direction_id']}:0": {
                 "kind": "search",
-                "status": "exhausted",
+                "status": (
+                    "ready" if item["status"] == "active" else "exhausted"
+                ),
                 "retry_cycle": 0,
                 "transient_failure_count": 0,
                 "next_retry_at": None,
@@ -1028,6 +1030,104 @@ class PanelBuilderTests(unittest.TestCase):
 
         self.assertEqual(panel.actual_size, 1)
         self.assertEqual(panel.members[0].persona_id, persona_id)
+
+    def test_panel_rejects_soft_paused_direction_with_open_search_source(self):
+        persona_id = "per_soft_paused_contract"
+        plan = self._plan()
+        run_id = self._create_run(plan=plan)
+        self._seed_persona(
+            persona_id,
+            evidence_texts=("direct soft-paused expression",),
+            run_id=run_id,
+        )
+        self._accept_discovered(run_id, persona_id)
+        self._complete_screening(run_id, plan, (persona_id,))
+        self._insert_study_profile(run_id, persona_id, sequence=1)
+        con = self._connect()
+        try:
+            rows = {
+                row["step_name"]: row
+                for row in con.execute(
+                    "SELECT step_name,checkpoint_json FROM study_steps "
+                    "WHERE study_run_id=? AND step_name IN ('collecting','screening')",
+                    (run_id,),
+                )
+            }
+            collecting = json.loads(rows["collecting"]["checkpoint_json"])
+            checkpoint = collecting["collection_checkpoint"]
+            checkpoint["stop_reason"] = "target_reached"
+            checkpoint["direction_history"][0]["status"] = "soft_paused"
+            checkpoint["direction_state"]["direction-1"].update(
+                {
+                    "processed_post_ids": ["post-1"],
+                    "source_exhausted": False,
+                }
+            )
+            checkpoint["post_state"]["post-1"] = {
+                "direction_id": "direction-1",
+                "comment_cursor": "page-6",
+                "comment_pages": 5,
+                "usable_unique_personas": 1,
+                "last_page_gain": 1,
+                "has_more": True,
+            }
+            checkpoint["processed_post_count"] = 1
+            checkpoint["comment_page_count"] = 5
+            checkpoint["work_unit_state"][
+                "comments:direction-1:post-1:5"
+            ] = {
+                "kind": "comments",
+                "status": "soft_paused",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+            screening = json.loads(rows["screening"]["checkpoint_json"])
+            screening["collection_stop_reason"] = "target_reached"
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (
+                    json.dumps(collecting, ensure_ascii=False, sort_keys=True),
+                    run_id,
+                ),
+            )
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='screening'",
+                (
+                    json.dumps(screening, ensure_ascii=False, sort_keys=True),
+                    run_id,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, (persona_id,))
+
+        checkpoint["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (
+                    json.dumps(collecting, ensure_ascii=False, sort_keys=True),
+                    run_id,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        panel = self.builder.build(run_id, plan, (persona_id,))
+
+        self.assertEqual(panel.actual_size, 1)
 
     def test_panel_rejects_six_active_collecting_directions(self):
         plan = self._plan()

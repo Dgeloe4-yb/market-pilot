@@ -416,9 +416,22 @@ class CollectionCheckpoint:
                 raise ValueError("work unit failure class is invalid")
 
         for item in self.direction_history:
-            if item["status"] == "soft_paused" and (
-                item["direction_id"] not in soft_work_direction_ids
-                or item["direction_id"] in immediate_work_direction_ids
+            direction_id = item["direction_id"]
+            status = item["status"]
+            if (
+                status in {"soft_paused", "exhausted"}
+                and not self.direction_state[direction_id]["source_exhausted"]
+            ):
+                raise ValueError(
+                    f"{status.replace('_', '-')} direction source is not exhausted"
+                )
+            if status == "active" and direction_id not in (
+                immediate_work_direction_ids
+            ):
+                raise ValueError("active direction has no immediate work")
+            if status == "soft_paused" and (
+                direction_id not in soft_work_direction_ids
+                or direction_id in immediate_work_direction_ids
             ):
                 raise ValueError("soft-paused direction state is invalid")
 
@@ -911,6 +924,12 @@ class RealtimeCollector:
                     work_id, work["kind"]
                 )
                 if direction_id is not None:
+                    if work["kind"] == "search":
+                        direction_state = state["direction_state"][
+                            direction_id
+                        ]
+                        direction_state["search_cursor"] = None
+                        direction_state["source_exhausted"] = True
                     self._refresh_v4_direction_status(state, direction_id)
                 self._save_checkpoint(ctx, state, None)
                 return None

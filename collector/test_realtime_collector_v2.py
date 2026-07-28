@@ -1048,6 +1048,69 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             all(item["source_exhausted"] for item in restarted["direction_state"].values())
         )
 
+    def test_search_content_failure_closes_source_with_soft_paused_comments(self):
+        keyword = "keyword-1"
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            search_results={(keyword, "page-2"): failure},
+            query_plan=plan(keywords=(keyword,)),
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = keyword
+        state["direction_state"]["direction-1"].update(
+            {
+                "search_cursor": "page-2",
+                "search_pages": 1,
+                "processed_post_ids": ["post-1"],
+            }
+        )
+        state["post_state"]["post-1"] = {
+            "direction_id": "direction-1",
+            "comment_cursor": "comment-page-6",
+            "comment_pages": 5,
+            "usable_unique_personas": 4,
+            "last_page_gain": 2,
+            "has_more": True,
+        }
+        state["processed_post_count"] = 1
+        state["comment_page_count"] = 5
+        state["work_unit_state"]["search:direction-1:1"] = (
+            state["work_unit_state"].pop("search:direction-1:0")
+        )
+        state["work_unit_state"][
+            "comments:direction-1:post-1:5"
+        ] = {
+            **RealtimeCollector._ready_work("comments"),
+            "status": "soft_paused",
+        }
+
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "search:direction-1:1",
+            target=10,
+        )
+
+        self.assertTrue(
+            state["direction_state"]["direction-1"]["source_exhausted"]
+        )
+        self.assertIsNone(
+            state["direction_state"]["direction-1"]["search_cursor"]
+        )
+        self.assertEqual(
+            state["direction_history"][0]["status"],
+            "soft_paused",
+        )
+        restarted = CollectionCheckpoint.from_dict(state).to_dict()
+        self.assertEqual(
+            restarted["work_unit_state"][
+                "comments:direction-1:post-1:5"
+            ]["status"],
+            "soft_paused",
+        )
+
     def test_half_open_global_failure_closes_before_action_required(self):
         failure = ProviderError(
             "authentication_failed", False, "authentication_failed"
@@ -1259,6 +1322,17 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             CollectionCheckpoint.from_dict(payload).to_dict(),
             payload,
         )
+        payload["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = False
+        with self.assertRaisesRegex(
+            ValueError,
+            "soft-paused direction source is not exhausted",
+        ):
+            CollectionCheckpoint.from_dict(payload)
+        payload["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
         payload["work_unit_state"][
             "comments:direction-1:post-1:5"
         ]["status"] = "completed"
@@ -1271,6 +1345,31 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "status"
         ] = "soft_paused"
         with self.assertRaises(ValueError):
+            CollectionCheckpoint.from_dict(payload)
+
+    def test_checkpoint_v4_rejects_active_direction_without_immediate_work(self):
+        payload = valid_v4_checkpoint()
+        payload["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "active direction has no immediate work",
+        ):
+            CollectionCheckpoint.from_dict(payload)
+
+    def test_checkpoint_v4_rejects_exhausted_direction_with_open_search_source(self):
+        payload = valid_v4_checkpoint()
+        payload["direction_history"][0]["status"] = "exhausted"
+        payload["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "exhausted direction source is not exhausted",
+        ):
             CollectionCheckpoint.from_dict(payload)
 
     def _comment_resume_state(self, *, pages, usable, cursor, work_status):
