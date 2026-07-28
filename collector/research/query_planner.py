@@ -232,6 +232,25 @@ _SUBJECT_ACTION = (
     r"(?:evaluate|think|feel|use|prefer|review|say|choose|buy|"
     r"评价|评估|认为|觉得|使用|偏好|选择|购买|怎么看)"
 )
+_HARD_CONSTRAINT_CUE = re.compile(
+    r"(?:仅限|只限|仅研究|只研究|必须|限定|排除|不包括|不包含|"
+    r"目标受访者|受访者要求|eligible\s+respondents?|only|must|"
+    r"limited\s+to|exclude)",
+    re.IGNORECASE,
+)
+
+
+def _has_explicit_hard_constraint(value: str, query: str) -> bool:
+    normalized_value = _normalized_literal(value)
+    if not normalized_value:
+        return False
+    clauses = re.split(r"[，。！？,;；\r\n]+", _normalized_literal(query))
+    return any(
+        normalized_value in clause and _HARD_CONSTRAINT_CUE.search(clause)
+        for clause in clauses
+    )
+
+
 def _constraint_field_projection(
     field: str,
     value: str,
@@ -500,6 +519,8 @@ def _project_v2_plan(
         value = _required_text(item["value"])
         if field not in _CONSTRAINT_FIELDS or operator not in _CONSTRAINT_OPERATORS:
             raise ValueError("unknown target constraint")
+        if not _has_explicit_hard_constraint(value, original_query):
+            continue
         if _clearly_non_persona_constraint(field, value, original_query):
             continue
         projected_field = _constraint_field_projection(
@@ -514,8 +535,6 @@ def _project_v2_plan(
         constraints.append(
             TargetConstraint(projected_field, operator, value)
         )
-    if raw_constraints and not constraints:
-        raise ValueError("no target constraint survived strict projection")
 
     raw_dimensions = root["persona_dimension_schema"]
     if (

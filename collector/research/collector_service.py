@@ -774,19 +774,27 @@ class RealtimeCollector:
         post_state = state["post_state"][post_id]
         cursor = post_state["comment_cursor"]
         page_no = post_state["comment_pages"]
-        page, call_id, call_key = self._provider_direction_call(
-            ctx,
-            state,
-            direction_id,
-            "fetch_comments",
-            {"post_id": post_id, "cursor": cursor},
-            lambda key: self.rednote_client.fetch_comments(
-                post_id, cursor, key
-            ),
-            call_key=(
-                f"collect:{ctx.run['id']}:comments:{post_id}:{page_no}:v2"
-            ),
-        )
+        try:
+            page, call_id, call_key = self._provider_direction_call(
+                ctx,
+                state,
+                direction_id,
+                "fetch_comments",
+                {"post_id": post_id, "cursor": cursor},
+                lambda key: self.rednote_client.fetch_comments(
+                    post_id, cursor, key
+                ),
+                call_key=(
+                    f"collect:{ctx.run['id']}:comments:{post_id}:{page_no}:v2"
+                ),
+            )
+        except ProviderError as error:
+            if error.code not in {"invalid_response", "content_unavailable"}:
+                raise
+            post_state["comment_cursor"] = None
+            post_state["has_more"] = False
+            post_state["last_page_gain"] = 0
+            return
         before = state["direction_state"][direction_id][
             "usable_unique_personas"
         ]

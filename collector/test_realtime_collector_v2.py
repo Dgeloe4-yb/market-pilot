@@ -263,11 +263,15 @@ class FakeREDnote:
 
     def fetch_comments(self, post_id, cursor, call_key):
         self.calls.append(("fetch_comments", post_id, cursor))
-        self.repo.complete(call_key)
-        return self.comment_pages.get(
+        result = self.comment_pages.get(
             (post_id, cursor),
             CommentPageDTO("rednote", post_id, (), None, False, NOW),
         )
+        if isinstance(result, Exception):
+            self.repo.fail()
+            raise result
+        self.repo.complete(call_key)
+        return result
 
     def fetch_account(self, account_id, call_key):
         self.calls.append(("fetch_account", account_id))
@@ -727,6 +731,35 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "ev:src:post:post-1",
             evidence.evidence,
         )
+
+    def test_invalid_comment_page_skips_post_and_continues_collection(self):
+        from research.errors import ProviderError
+
+        first = post("post-1", "author-1", "first direct expression")
+        second = post("post-2", "author-2", "second direct expression")
+        collector, ctx, repo, rednote, *_rest = build(
+            summaries=(first, second),
+            details={"post-1": first, "post-2": second},
+            comment_pages={
+                ("post-1", None): ProviderError(
+                    "invalid_response", False, "invalid_response"
+                ),
+            },
+            target=2,
+        )
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(
+            checkpoint.provisional_persona_ids,
+            ("persona:author-1", "persona:author-2"),
+        )
+        self.assertEqual(checkpoint.stop_reason, "target_reached")
+        self.assertEqual(
+            [call[1] for call in rednote.calls if call[0] == "fetch_post"],
+            ["post-1", "post-2"],
+        )
+        self.assertEqual(set(repo.profiles), {"author-1", "author-2"})
 
     def test_completed_search_replay_has_zero_roi_cost(self):
         detail = post("post-1", "author-1", "作者信号")

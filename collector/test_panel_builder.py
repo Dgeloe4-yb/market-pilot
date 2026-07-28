@@ -443,7 +443,9 @@ class PanelBuilderTests(unittest.TestCase):
         self.assertEqual(panel.actual_size, 1)
 
     def test_screening_constraints_use_run_scoped_qualification_for_discovered_only(self):
-        plan = self._plan(question="养猫人群的功能性零食研究")
+        plan = self._plan(
+            question="本研究仅限养猫人群的功能性零食需求"
+        )
         run_id = self._create_run(plan=plan)
         qualified = self._seed_persona(
             "per_qualified",

@@ -76,14 +76,15 @@ def valid_payload():
 
 
 class RecordingModelClient:
-    def __init__(self, payload):
+    def __init__(self, payload, question=QUESTION):
         self.study_run_id = "run-v2-planner"
         self.stage = "collecting"
         self.payload = payload
+        self.question = question
         self.requests = []
 
     def assert_frozen_plan(self, query, output_locale):
-        if (query, output_locale) != (QUESTION, "zh-CN"):
+        if (query, output_locale) != (self.question, "zh-CN"):
             raise AssertionError("planner changed the frozen plan")
 
     def generate_json(self, request):
@@ -92,8 +93,8 @@ class RecordingModelClient:
 
 
 class QueryPlannerV2Tests(unittest.TestCase):
-    def planner(self, payload=None):
-        client = RecordingModelClient(payload or valid_payload())
+    def planner(self, payload=None, *, question=QUESTION):
+        client = RecordingModelClient(payload or valid_payload(), question)
         return (
             QueryPlanner(
                 client,
@@ -104,6 +105,28 @@ class QueryPlannerV2Tests(unittest.TestCase):
             ),
             client,
         )
+
+    def test_research_topic_audience_is_not_projected_as_hard_constraint(self):
+        question = (
+            "\u6211\u4eec\u60f3\u4ece\u793e\u4ea4\u5a92\u4f53\u4e2d\u4e86\u89e3"
+            "\u517b\u732b\u4eba\u7fa4\u7684\u771f\u5b9e\u75db\u70b9\u548c"
+            "\u529f\u80fd\u6027\u96f6\u98df\u9700\u6c42\u3002"
+        )
+        payload = valid_payload()
+        payload["research_question"] = question
+        payload["target_constraints"] = [
+            {
+                "field": "experience",
+                "operator": "contains",
+                "value": "\u517b\u732b",
+            },
+        ]
+
+        plan = self.planner(payload, question=question)[0].plan(
+            question, "zh-CN"
+        )
+
+        self.assertEqual(plan.target_constraints, ())
 
     def test_planner_keeps_full_question_out_of_provider_keyword(self):
         planner, _client = self.planner()

@@ -425,7 +425,10 @@ def project_public_progress(
         if runtime_target_size is not None
         else product_target
     )
-    actual_size = int(panel.get("actual_size") or accepted_count)
+    panel_actual = panel.get("actual_size")
+    actual_size = int(
+        accepted_count if panel_actual is None else panel_actual
+    )
     metrics["panel_actual"] = actual_size
     target_met = actual_size >= run_target
     report_available = run.get("report_id") is not None

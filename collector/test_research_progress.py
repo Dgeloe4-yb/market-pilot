@@ -513,6 +513,59 @@ class PublicProgressContractTests(unittest.TestCase):
             "no_verified_respondents",
         )
 
+    def test_zero_frozen_panel_does_not_fall_back_to_accepted_candidates(self):
+        con = _build_case_connection()
+        con.execute(
+            """
+            UPDATE study_runs
+            SET status='failed',current_step='failed',report_id=NULL,
+                error_code='no_valid_persona'
+            WHERE id=?
+            """,
+            (RUN_ID,),
+        )
+        con.execute(
+            """
+            UPDATE study_steps
+            SET checkpoint_json=?
+            WHERE study_run_id=? AND step_name='screening'
+            """,
+            (json.dumps({"persona_count": 12}), RUN_ID),
+        )
+        con.execute(
+            """
+            UPDATE study_steps
+            SET status='failed',checkpoint_json=?,error_code='no_valid_persona'
+            WHERE study_run_id=? AND step_name='building_panel'
+            """,
+            (
+                json.dumps({"actual_size": 0, "target_size": 200}),
+                RUN_ID,
+            ),
+        )
+        con.execute(
+            """
+            UPDATE study_panel_snapshots
+            SET actual_size=0,target_size=200
+            WHERE study_run_id=?
+            """,
+            (RUN_ID,),
+        )
+        con.commit()
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            NOW,
+            runtime_target_size=200,
+        )
+
+        self.assertEqual(snapshot["metrics"]["panel_actual"], 0)
+        self.assertEqual(snapshot["sample"]["actual"], 0)
+        self.assertEqual(
+            snapshot["steps"][5]["metrics"]["panel_actual"], 0
+        )
+
 
 class ProgressPersistenceTests(unittest.TestCase):
     def setUp(self):
