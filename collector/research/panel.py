@@ -223,6 +223,10 @@ class PanelBuilder:
             if run is None:
                 raise ValueError("study run does not exist")
             self._assert_frozen_plan(run, plan)
+            formal_realtime = run["execution_mode"] in {
+                "production",
+                "integration",
+            }
             if self.model_client is not None:
                 if not callable(getattr(self.model_client, "generate_json", None)):
                     raise TypeError("panel model client must provide generate_json")
@@ -383,21 +387,33 @@ class PanelBuilder:
         finally:
             con.close()
 
-        clear_candidates = [
-            candidate
-            for candidate in candidates
-            if candidate.required or candidate.discovered or candidate.fts_relevance > 0
-        ]
-        ambiguous = sorted(
-            (
+        if formal_realtime:
+            clear_candidates = [
                 candidate
                 for candidate in candidates
-                if not candidate.required
-                and not candidate.discovered
-                and candidate.fts_relevance <= 0
-            ),
-            key=_base_rank,
-        )
+                if candidate.required or candidate.discovered
+            ]
+            ambiguous = []
+        else:
+            clear_candidates = [
+                candidate
+                for candidate in candidates
+                if (
+                    candidate.required
+                    or candidate.discovered
+                    or candidate.fts_relevance > 0
+                )
+            ]
+            ambiguous = sorted(
+                (
+                    candidate
+                    for candidate in candidates
+                    if not candidate.required
+                    and not candidate.discovered
+                    and candidate.fts_relevance <= 0
+                ),
+                key=_base_rank,
+            )
         required_clear_count = sum(
             1 for candidate in clear_candidates if candidate.required
         )
@@ -442,7 +458,7 @@ class PanelBuilder:
             len(ordinary_candidates),
             selection_limit - len(required_ranked),
         )
-        if v2_discovered_order:
+        if formal_realtime:
             ordinary_by_id = {
                 candidate.persona_id: candidate
                 for candidate in ordinary_candidates

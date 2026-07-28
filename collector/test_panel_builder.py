@@ -151,8 +151,23 @@ class PanelBuilderTests(unittest.TestCase):
                 con.execute(
                     "INSERT INTO study_candidates(id,study_run_id,source_platform,"
                     "source_account_id,filter_status,audit_json,accepted_persona_id,expires_at) "
-                    "VALUES(?,?,'rednote',?,'accepted','{}',?,'2026-07-30T00:00:00Z')",
-                    (f"candidate_{run_id}_{persona_id}", run_id, row[0], persona_id),
+                    "VALUES(?,?,'rednote',?,'accepted',?,?,"
+                    "'2026-07-30T00:00:00Z')",
+                    (
+                        f"candidate_{run_id}_{persona_id}",
+                        run_id,
+                        row[0],
+                        json.dumps(
+                            {
+                                "accepted_persona_version_id": (
+                                    f"ver_{persona_id}"
+                                ),
+                                "verified_constraints": [],
+                            },
+                            sort_keys=True,
+                        ),
+                        persona_id,
+                    ),
                 )
             con.commit()
         finally:
@@ -165,6 +180,89 @@ class PanelBuilderTests(unittest.TestCase):
             "required_persona_ids": list(required),
             "config_version": self.config.config_version,
         }
+
+    def _complete_v2_screening(self, run_id, plan, persona_ids=()):
+        persona_ids = list(persona_ids)
+        query_plan = self._query_plan_payload(
+            plan["research_question"],
+            plan.get("target_constraints", []),
+        )
+        checkpoint = CollectionCheckpoint(
+            schema_version=3,
+            direction_state={
+                "direction-1": {
+                    "search_cursor": None,
+                    "search_pages": 1,
+                    "processed_post_ids": [],
+                    "provider_calls": 0,
+                    "usable_unique_personas": len(persona_ids),
+                    "source_exhausted": True,
+                }
+            },
+            post_state={},
+            observed_account_ids=tuple(
+                f"acct_{persona_id}" for persona_id in persona_ids
+            ),
+            candidate_profile_state={},
+            provisional_persona_ids=tuple(persona_ids),
+            processed_post_count=0,
+            comment_page_count=0,
+            provider_calls_made=0,
+            model_calls_made=0,
+            recoverable_content_failure_count=0,
+            safe_source_observation_count=len(persona_ids),
+            stop_reason="low_yield",
+            started_at=NOW,
+        ).to_dict()
+        collecting = {
+            "schema_version": 2,
+            "query_plan": query_plan,
+            "collection_checkpoint": checkpoint,
+        }
+        screening = {
+            "schema_version": 1,
+            "source_step": "collecting",
+            "collection_stop_reason": "low_yield",
+            "query_plan": query_plan,
+            "observation_ids": [],
+            "persona_ids": persona_ids,
+            "observation_count": 0,
+            "persona_count": len(persona_ids),
+            "used_mock": False,
+        }
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET execution_mode='integration' "
+                "WHERE id=?",
+                (run_id,),
+            )
+            for step_name, payload in (
+                ("collecting", collecting),
+                ("screening", screening),
+            ):
+                con.execute(
+                    "INSERT INTO study_steps("
+                    "id,study_run_id,step_name,status,idempotency_key,"
+                    "checkpoint_json,attempt_count,created_at,updated_at"
+                    ") VALUES(?,?,?,'completed',?,?,1,?,?)",
+                    (
+                        f"step-{run_id}-{step_name}",
+                        run_id,
+                        step_name,
+                        f"{run_id}:{step_name}",
+                        json.dumps(
+                            payload,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                        NOW,
+                        NOW,
+                    ),
+                )
+            con.commit()
+        finally:
+            con.close()
 
     @staticmethod
     def _query_plan_payload(question, constraints):
@@ -605,6 +703,28 @@ class PanelBuilderTests(unittest.TestCase):
                     tampered,
                 ),
             )
+            for sequence, persona_id in enumerate(
+                (qualified, tampered, malformed),
+                start=1,
+            ):
+                con.execute(
+                    "INSERT INTO study_persona_profiles("
+                    "id,study_run_id,source_account_id,persona_id,"
+                    "persona_version_id,discovered_sequence,evidence_depth,"
+                    "cohort_eligibility,dimension_values_json,"
+                    "allowed_evidence_refs_json,created_at,updated_at"
+                    ") VALUES(?,?,?,?,?,?,'thin','evidenced','[]','[]',?,?)",
+                    (
+                        f"profile_{run_id}_{persona_id}",
+                        run_id,
+                        f"acct_{persona_id}",
+                        persona_id,
+                        f"ver_{persona_id}",
+                        sequence,
+                        NOW,
+                        NOW,
+                    ),
+                )
             con.execute(
                 "INSERT INTO study_steps(id,study_run_id,step_name,status,idempotency_key,"
                 "checkpoint_json,attempt_count,created_at,updated_at) "
@@ -799,6 +919,7 @@ class PanelBuilderTests(unittest.TestCase):
         for persona_id in (*discovered, unrelated):
             self._seed_persona(persona_id, quality=0.99)
         self._accept_discovered(run_id, *discovered)
+        self._complete_v2_screening(run_id, plan, discovered)
         con = self._connect()
         try:
             for sequence, persona_id in (
@@ -845,6 +966,53 @@ class PanelBuilderTests(unittest.TestCase):
         self.assertNotIn(
             unrelated, [member.persona_id for member in panel.members]
         )
+        self.assertEqual(
+            [
+                member.selection_reason
+                for member in panel.members
+                if member.persona_id != required
+            ],
+            ["realtime_discovery"] * len(discovered),
+        )
+        self.assertNotIn(
+            "platform_library_reuse",
+            [member.selection_reason for member in panel.members],
+        )
+
+    def test_v2_empty_discovery_never_reuses_relevant_global_library(self):
+        plan = self._plan(question="cat sensitive stomach snack")
+        run_id = self._create_run(plan=plan)
+        self._complete_v2_screening(run_id, plan, ())
+        self._seed_persona(
+            "per_global_related",
+            profile={
+                "stable_fields": {"nickname": "global related"},
+                "interest_signals": ["cat sensitive stomach snack"],
+            },
+        )
+        model = FakeRelevanceModel(run_id)
+        builder = PanelBuilder(
+            self.repo,
+            self.config,
+            clock=FixedClock(),
+            model_client=model,
+        )
+
+        with self.assertRaises(NoValidPersona) as raised:
+            builder.build(run_id, plan, [])
+
+        self.assertEqual(raised.exception.snapshot.actual_size, 0)
+        self.assertEqual(model.requests, [])
+        con = self._connect()
+        try:
+            reasons = con.execute(
+                "SELECT selection_reason FROM study_panel_members "
+                "WHERE panel_snapshot_id=?",
+                (raised.exception.snapshot.id,),
+            ).fetchall()
+        finally:
+            con.close()
+        self.assertEqual(reasons, [])
 
     def test_required_persona_takes_a_slot_and_more_than_200_is_rejected(self):
         required = "per_required"

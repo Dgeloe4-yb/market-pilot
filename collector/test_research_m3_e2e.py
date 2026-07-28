@@ -331,6 +331,39 @@ class M3WorkerE2ETests(unittest.TestCase):
             con.close()
         return run_id, plan
 
+    def seed_global_real_persona(self, persona_id):
+        profile = {
+            "stable_fields": {"nickname": "global related"},
+            "interest_signals": [QUESTION],
+        }
+        con = self.connect()
+        try:
+            con.execute(
+                "INSERT INTO personas("
+                "id,persona_type,source_platform,source_account_id,"
+                "source_origin,availability_status,created_at,updated_at"
+                ") VALUES(?,'real','rednote',?,'realtime','active',?,?)",
+                (persona_id, f"acct-{persona_id}", NOW, NOW),
+            )
+            digest = hashlib.sha256(persona_id.encode("utf-8")).hexdigest()
+            con.execute(
+                "INSERT INTO persona_versions("
+                "id,persona_id,version_no,profile_json,evidence_digest,"
+                "quality_json,created_reason,created_at"
+                ") VALUES(?,?,1,?,?,?,'real_evidence',?)",
+                (
+                    f"{persona_id}-version-1",
+                    persona_id,
+                    json.dumps(profile, ensure_ascii=False, sort_keys=True),
+                    digest,
+                    json.dumps({"score": 0.9}),
+                    NOW,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
     def dependencies(self, technical_member_ids, stage_calls):
         return HandlerDependencies(
             repository=self.repo,
@@ -411,8 +444,9 @@ class M3WorkerE2ETests(unittest.TestCase):
         self.assertIn("answering", stage_calls)
         self.assertIn("synthesizing", stage_calls)
 
-    def test_zero_persona_fails_no_valid_persona_with_stable_empty_snapshot(self):
+    def test_zero_persona_ignores_global_library_and_stops_before_answering(self):
         run_id, _plan = self.seed_run("empty", 0)
+        self.seed_global_real_persona("global-related-persona")
         stage_calls = []
 
         outcomes, run = self.run_to_terminal(self.worker((), stage_calls), run_id)
@@ -433,6 +467,8 @@ class M3WorkerE2ETests(unittest.TestCase):
         self.assertEqual((run["status"], run["error_code"]), ("failed", "no_valid_persona"))
         self.assertEqual([(row["actual_size"]) for row in snapshots], [0])
         self.assertEqual(report_count, 0)
+        self.assertEqual(stage_calls.count("building_panel"), 0)
+        self.assertEqual(stage_calls.count("answering"), 0)
         self.assertNotIn("answering", stage_calls)
         self.assertNotIn("synthesizing", stage_calls)
 
