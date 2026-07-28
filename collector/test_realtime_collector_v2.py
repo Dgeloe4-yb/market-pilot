@@ -31,6 +31,7 @@ from research.query_planner import (
     SearchDirection,
     TargetConstraint,
 )
+from research.scheduler import ExpandDirections
 
 
 NOW = "2026-07-28T08:00:00Z"
@@ -546,6 +547,14 @@ class NoNewDirectionPlanner:
         return DirectionExpansion((), True)
 
 
+class FailingExpansionPlanner:
+    def __init__(self, error):
+        self.error = error
+
+    def expand(self, *_args, **_kwargs):
+        raise self.error
+
+
 class Clock:
     def now(self):
         return NOW
@@ -617,6 +626,43 @@ def build(
 
 
 class RealtimeCollectorV2ContractTests(unittest.TestCase):
+    @staticmethod
+    def _open_due_circuit(state, provider):
+        state["provider_circuit_state"][provider] = {
+            "state": "open",
+            "open_round": 1,
+            "next_probe_at": "2026-07-28T07:59:00Z",
+            "probe_work_unit_hash": None,
+            "transient_events": [],
+        }
+
+    @staticmethod
+    def _add_second_search_direction(state):
+        state["direction_state"]["direction-2"] = {
+            "search_cursor": None,
+            "search_pages": 0,
+            "processed_post_ids": [],
+            "provider_calls": 0,
+            "usable_unique_personas": 0,
+            "source_exhausted": False,
+        }
+        state["direction_history"].append(
+            {
+                "direction_id": "direction-2",
+                "keyword": "keyword-2",
+                "priority": 2,
+                "status": "active",
+            }
+        )
+        state["work_unit_state"]["search:direction-2:0"] = {
+            "kind": "search",
+            "status": "ready",
+            "retry_cycle": 0,
+            "transient_failure_count": 0,
+            "next_retry_at": None,
+            "last_safe_failure_class": None,
+        }
+
     def test_collection_result_enforces_terminal_retry_and_action_contracts(self):
         checkpoint = CollectionCheckpoint.from_dict(valid_v4_checkpoint())
 
@@ -860,6 +906,137 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             tuple(checkpoint["direction_history"]),
         )
         self.assertEqual(rednote.calls, [])
+
+    def test_half_open_content_failure_closes_and_allows_next_search(self):
+        invalid = ProviderError("invalid_response", False, "invalid_response")
+        query_plan = plan(keywords=("keyword-1", "keyword-2"))
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            search_results={
+                ("keyword-1", None): invalid,
+                ("keyword-2", None): SearchPageDTO(
+                    "rednote", (), None, False, NOW
+                ),
+            },
+            query_plan=query_plan,
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = "keyword-1"
+        self._add_second_search_direction(state)
+        self._open_due_circuit(state, "tikhub")
+
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=10
+        )
+
+        self.assertEqual(
+            state["provider_circuit_state"]["tikhub"]["state"],
+            "closed",
+        )
+        self.assertEqual(
+            state["work_unit_state"]["search:direction-1:0"]["status"],
+            "exhausted",
+        )
+        collector._execute_v4_work(
+            ctx, state, "search:direction-2:0", target=10
+        )
+        self.assertIn(("search_posts", "keyword-2", None), rednote.calls)
+
+    def test_half_open_global_failure_closes_before_action_required(self):
+        failure = ProviderError(
+            "authentication_failed", False, "authentication_failed"
+        )
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            search_results={("keyword-1", None): failure},
+            query_plan=plan(keywords=("keyword-1",)),
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = "keyword-1"
+        self._open_due_circuit(state, "tikhub")
+
+        result = collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=10
+        )
+
+        self.assertEqual(result.disposition, "action_required")
+        self.assertEqual(
+            state["provider_circuit_state"]["tikhub"]["state"],
+            "closed",
+        )
+
+    def test_half_open_expansion_content_failure_closes_circuit(self):
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=FailingExpansionPlanner(failure),
+        )
+        state = valid_v4_checkpoint()
+        self._open_due_circuit(state, "deepseek")
+
+        result = collector._execute_v4_expansion(
+            ctx,
+            state,
+            ExpandDirections(slot_count=4, expansion_round=1),
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(
+            state["provider_circuit_state"]["deepseek"]["state"],
+            "closed",
+        )
+
+    def test_half_open_expansion_global_failure_closes_before_action_required(self):
+        failure = ProviderError(
+            "payment_or_quota_exhausted",
+            False,
+            "payment_or_quota_exhausted",
+        )
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=FailingExpansionPlanner(failure),
+        )
+        state = valid_v4_checkpoint()
+        self._open_due_circuit(state, "deepseek")
+
+        result = collector._execute_v4_expansion(
+            ctx,
+            state,
+            ExpandDirections(slot_count=4, expansion_round=1),
+        )
+
+        self.assertEqual(result.disposition, "action_required")
+        self.assertEqual(
+            state["provider_circuit_state"]["deepseek"]["state"],
+            "closed",
+        )
+
+    def test_half_open_expansion_internal_exception_is_not_swallowed(self):
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=FailingExpansionPlanner(
+                RuntimeError("internal planner defect")
+            ),
+        )
+        state = valid_v4_checkpoint()
+        self._open_due_circuit(state, "deepseek")
+
+        with self.assertRaisesRegex(RuntimeError, "internal planner defect"):
+            collector._execute_v4_expansion(
+                ctx,
+                state,
+                ExpandDirections(slot_count=4, expansion_round=1),
+            )
+
+        self.assertEqual(
+            state["provider_circuit_state"]["deepseek"]["state"],
+            "half_open",
+        )
 
     def test_checkpoint_v4_round_trips_work_units_circuit_and_direction_history(self):
         payload = valid_v4_checkpoint()

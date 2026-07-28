@@ -822,6 +822,13 @@ class RealtimeCollector:
                     }
                 )
                 state["recoverable_content_failure_count"] += 1
+                if (
+                    state["provider_circuit_state"][provider]["state"]
+                    == "half_open"
+                ):
+                    state["provider_circuit_state"][provider] = close_circuit(
+                        state["provider_circuit_state"][provider]
+                    )
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "transient_failure":
@@ -847,6 +854,13 @@ class RealtimeCollector:
                 return None
             if error.scope == "global_external_failure":
                 work["last_safe_failure_class"] = "global_external_failure"
+                if (
+                    state["provider_circuit_state"][provider]["state"]
+                    == "half_open"
+                ):
+                    state["provider_circuit_state"][provider] = close_circuit(
+                        state["provider_circuit_state"][provider]
+                    )
                 checkpoint = self._save_checkpoint(ctx, state, None)
                 return CollectionResult(
                     "action_required",
@@ -1320,6 +1334,13 @@ class RealtimeCollector:
                     }
                 )
                 state["recoverable_content_failure_count"] += 1
+                if (
+                    state["provider_circuit_state"]["deepseek"]["state"]
+                    == "half_open"
+                ):
+                    state["provider_circuit_state"]["deepseek"] = close_circuit(
+                        state["provider_circuit_state"]["deepseek"]
+                    )
                 self._save_checkpoint(ctx, state, None)
                 if action.expansion_round >= 3:
                     raise
@@ -1347,6 +1368,13 @@ class RealtimeCollector:
                 return None
             if error.scope == "global_external_failure":
                 work["last_safe_failure_class"] = "global_external_failure"
+                if (
+                    state["provider_circuit_state"]["deepseek"]["state"]
+                    == "half_open"
+                ):
+                    state["provider_circuit_state"]["deepseek"] = close_circuit(
+                        state["provider_circuit_state"]["deepseek"]
+                    )
                 checkpoint = self._save_checkpoint(ctx, state, None)
                 return CollectionResult(
                     "action_required",

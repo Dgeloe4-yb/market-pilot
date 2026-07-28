@@ -357,7 +357,7 @@ git commit -m "fix(research): replenish active direction slots"
 - `transient_failure` continues to call `record_transient_failure()` and reopens half-open.
 - `global_external_failure` returns `action_required`; checkpoint must not retain half-open.
 
-- [ ] **Step 1: 写 half-open content failure 集成失败测试**
+- [x] **Step 1: 写 half-open content failure 集成失败测试**
 
 在 `collector/test_realtime_collector_v2.py` 构造 open circuit 已到期、第一条搜索返回 `invalid_response`：
 
@@ -376,7 +376,7 @@ def test_half_open_content_failure_closes_circuit_and_continues_other_work(self)
 
 再增加 global failure 探针不悬挂和 internal exception 不吞并的断言。
 
-- [ ] **Step 2: 运行测试并确认失败**
+- [x] **Step 2: 运行测试并确认失败**
 
 ```powershell
 python test_realtime_resilience.py
@@ -385,7 +385,7 @@ python test_realtime_collector_v2.py
 
 Expected: content failure 后 checkpoint circuit 仍为 `half_open`，第二工作单元无法执行。
 
-- [ ] **Step 3: 实现探针闭合**
+- [x] **Step 3: 实现探针闭合**
 
 在 `_execute_v4_work()` 和 `_execute_v4_expansion()` 捕获分支中，先记录授权前后的 circuit state。对 `content_failure` 执行：
 
@@ -403,7 +403,7 @@ if error.scope == "content_failure":
 
 对 global failure 在保存 checkpoint 前也退出 half-open，但不把工作标成 completed/exhausted。内部异常保持原样上抛，不进行伪 Provider 状态迁移。
 
-- [ ] **Step 4: 跑聚焦测试并提交**
+- [x] **Step 4: 跑聚焦测试并提交**
 
 ```powershell
 python test_realtime_resilience.py
