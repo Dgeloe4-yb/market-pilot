@@ -121,6 +121,23 @@ class ReportFixture(unittest.TestCase):
                 "VALUES('panel-1','run-1',200,3,?,?)",
                 (self.config.config_version, NOW),
             )
+            con.execute(
+                "INSERT INTO study_steps("
+                "id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,created_at,updated_at"
+                ") VALUES('step-collecting','run-1','collecting','completed',"
+                "'run-1:collecting',?,?,?)",
+                (
+                    json.dumps(
+                        {
+                            "schema_version": 4,
+                            "stop_reason": "evidence_exhausted",
+                        }
+                    ),
+                    NOW,
+                    NOW,
+                ),
+            )
             self._seed_evidence(con)
             self._seed_member(
                 con,
@@ -1220,7 +1237,7 @@ class ReportComposerTests(ReportFixture):
             "comment_page_count": 21,
             "provider_calls_made": 41,
             "model_calls_made": 7,
-            "stop_reason": "post_cap",
+            "stop_reason": "evidence_exhausted",
             "started_at": NOW,
         }
         con = self.connect()
@@ -1230,12 +1247,9 @@ class ReportComposerTests(ReportFixture):
                 "WHERE id='panel-1'"
             )
             con.execute(
-                "INSERT INTO study_steps("
-                "id,study_run_id,step_name,status,idempotency_key,"
-                "checkpoint_json,created_at,updated_at"
-                ") VALUES('step-collecting','run-1','collecting','completed',"
-                "'run-1:collecting',?,?,?)",
-                (json.dumps(checkpoint), NOW, NOW),
+                "UPDATE study_steps SET checkpoint_json=?,updated_at=? "
+                "WHERE study_run_id='run-1' AND step_name='collecting'",
+                (json.dumps(checkpoint), NOW),
             )
             con.commit()
         finally:
@@ -1253,7 +1267,7 @@ class ReportComposerTests(ReportFixture):
                 "panel_target_size": 200,
                 "panel_actual_size": 37,
                 "target_met": False,
-                "collection_stop_reason": "post_cap",
+                "collection_stop_reason": "evidence_exhausted",
                 "directions_probed": 5,
                 "image_posts_processed": 12,
                 "comment_pages_processed": 21,
@@ -1263,6 +1277,22 @@ class ReportComposerTests(ReportFixture):
         self.assertTrue(
             any("37/200" in boundary for boundary in report.research_boundaries)
         )
+
+    def test_zero_member_panel_never_generates_a_report(self):
+        con = self.connect()
+        try:
+            con.execute(
+                "UPDATE study_panel_snapshots SET actual_size=0 "
+                "WHERE id='panel-1'"
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        with self.assertRaises(ReportValidationError):
+            ReportComposer(
+                FakeModelClient("run-1", self.valid_payload())
+            ).compose(self.context(), self.successful_responses())
 
     def test_provider_failure_propagates_without_fallback_report(self):
         client = FakeModelClient(

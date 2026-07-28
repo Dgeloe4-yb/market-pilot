@@ -29,6 +29,7 @@ PUBLIC_METRIC_KEYS = frozenset(
     {
         "content_count",
         "comment_page_count",
+        "provisional_persona_count",
         "panel_actual",
     }
 )
@@ -83,6 +84,7 @@ _PRIVATE_KEYS = frozenset(
 _PROVIDER_NAMES = ("tikhub", "deepseek")
 _PUBLIC_STOP_REASONS = {
     "target_reached": "target_reached",
+    "evidence_exhausted": "available_evidence_exhausted",
     "post_cap": "collection_limit_reached",
     "soft_budget": "collection_limit_reached",
     "hard_budget": "collection_limit_reached",
@@ -326,10 +328,19 @@ def project_public_progress(
     runtime_target_size: int | None = None,
 ) -> dict[str, Any]:
     """Rebuild a public progress snapshot from durable study facts."""
+    run_columns = {
+        row[1] for row in con.execute("PRAGMA table_info(study_runs)")
+    }
+    action_projection = (
+        "action_required_code"
+        if "action_required_code" in run_columns
+        else "NULL AS action_required_code"
+    )
     run = _row(
         con,
-        """
-        SELECT id,status,current_step,plan_json,report_id,error_code,updated_at
+        f"""
+        SELECT id,status,current_step,plan_json,report_id,error_code,
+               {action_projection},updated_at
         FROM study_runs
         WHERE id=?
         """,
@@ -340,6 +351,20 @@ def project_public_progress(
 
     collecting_checkpoint = _load_checkpoint(con, run_id, "collecting")
     collecting = _collection_payload(collecting_checkpoint)
+    step_columns = {
+        row[1] for row in con.execute("PRAGMA table_info(study_steps)")
+    }
+    available_projection = (
+        "available_at"
+        if "available_at" in step_columns
+        else "NULL AS available_at"
+    )
+    current_step = _row(
+        con,
+        f"SELECT status,{available_projection} FROM study_steps "
+        "WHERE study_run_id=? AND step_name=?",
+        (run_id, run.get("current_step")),
+    )
 
     source_counts = _counts(
         con,
@@ -408,7 +433,6 @@ def project_public_progress(
         """,
         (run_id,),
     )
-    accepted_count = int(candidate_counts.get("accepted_count") or 0)
     evidence_count = int(source_counts.get("evidence_count") or 0)
     response_count = int(response_counts.get("response_count") or 0)
     response_success_count = int(
@@ -418,6 +442,9 @@ def project_public_progress(
     metrics = {
         "content_count": int(source_counts.get("content_count") or 0),
         "comment_page_count": int(collecting.get("comment_page_count") or 0),
+        "provisional_persona_count": len(
+            collecting.get("provisional_persona_ids") or ()
+        ),
     }
 
     product_target = int(panel.get("target_size") or 200)
@@ -426,12 +453,9 @@ def project_public_progress(
         if runtime_target_size is not None
         else product_target
     )
-    panel_actual = panel.get("actual_size")
-    actual_size = int(
-        accepted_count if panel_actual is None else panel_actual
-    )
+    actual_size = int(panel.get("actual_size") or 0)
     metrics["panel_actual"] = actual_size
-    target_met = actual_size >= run_target
+    target_met = bool(panel) and actual_size >= run_target
     report_available = run.get("report_id") is not None
     panel_available = bool(panel)
 
@@ -563,12 +587,35 @@ def project_public_progress(
         current_step_id = _RUN_TO_PUBLIC_STEP.get(
             str(effective_run.get("current_step") or "")
         )
+    if run_status == "report_ready":
+        operational_state = "complete"
+    elif run_status == "cancelled":
+        operational_state = "cancelled"
+    elif run_status == "failed":
+        operational_state = "failed"
+    elif run.get("action_required_code") is not None:
+        operational_state = "action_required"
+    elif current_step.get("status") == "retry_wait":
+        operational_state = "retry_wait"
+    else:
+        operational_state = "running"
     snapshot = {
         "study_run_id": run_id,
         "revision": 0,
         "mode": "history" if run_status in _TERMINAL_RUN_STATUSES else "live",
         "current_step_id": current_step_id,
         "updated_at": str(now),
+        "operational_state": operational_state,
+        "next_retry_at": (
+            current_step.get("available_at")
+            if operational_state == "retry_wait"
+            else None
+        ),
+        "action_required_code": (
+            run.get("action_required_code")
+            if operational_state == "action_required"
+            else None
+        ),
         "steps": steps,
         "tabs": {
             "progress": True,
@@ -583,10 +630,10 @@ def project_public_progress(
         },
         "metrics": metrics,
         "coverage": {
-            "image_posts_only": collecting.get("schema_version") == 2,
+            "image_posts_only": collecting.get("schema_version") in {2, 4},
             "comment_sort": (
                 "like_count"
-                if collecting.get("schema_version") == 2
+                if collecting.get("schema_version") in {2, 4}
                 else "unknown"
             ),
             "independent_reply_pagination": False,
@@ -641,6 +688,9 @@ def validate_public_progress(snapshot: Any) -> dict[str, Any]:
         "mode",
         "current_step_id",
         "updated_at",
+        "operational_state",
+        "next_retry_at",
+        "action_required_code",
         "steps",
         "tabs",
         "sample",
@@ -656,6 +706,34 @@ def validate_public_progress(snapshot: Any) -> dict[str, Any]:
         raise ValueError("revision must be a non-negative integer")
     if value.get("mode") not in {"live", "history"}:
         raise ValueError("mode must be live or history")
+    if value.get("operational_state") not in {
+        "running",
+        "retry_wait",
+        "action_required",
+        "complete",
+        "cancelled",
+        "failed",
+    }:
+        raise ValueError("invalid operational_state")
+    next_retry_at = value.get("next_retry_at")
+    if next_retry_at is not None and not isinstance(next_retry_at, str):
+        raise ValueError("next_retry_at must be a string or null")
+    action_code = value.get("action_required_code")
+    if action_code not in {
+        None,
+        "provider_authorization_required",
+        "provider_payment_required",
+        "hard_budget_required",
+    }:
+        raise ValueError("invalid action_required_code")
+    if value["operational_state"] == "retry_wait":
+        if next_retry_at is None or action_code is not None:
+            raise ValueError("retry_wait fields are inconsistent")
+    elif value["operational_state"] == "action_required":
+        if action_code is None or next_retry_at is not None:
+            raise ValueError("action_required fields are inconsistent")
+    elif next_retry_at is not None or action_code is not None:
+        raise ValueError("operational pause fields are inconsistent")
     current_step_id = value.get("current_step_id")
     if current_step_id is not None and current_step_id not in PUBLIC_STEP_IDS:
         raise ValueError("unknown current step")

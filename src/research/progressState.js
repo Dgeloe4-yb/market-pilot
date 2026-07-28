@@ -20,6 +20,7 @@ const STEP_STATUSES = new Set([
 const REQUIRED_METRICS = Object.freeze([
   'content_count',
   'comment_page_count',
+  'provisional_persona_count',
   'panel_actual',
 ])
 const PUBLIC_METRICS = new Set(REQUIRED_METRICS)
@@ -29,6 +30,9 @@ const PROGRESS_KEYS = new Set([
   'mode',
   'current_step_id',
   'updated_at',
+  'operational_state',
+  'next_retry_at',
+  'action_required_code',
   'steps',
   'tabs',
   'sample',
@@ -84,6 +88,45 @@ export function normalizeProgress(value) {
   }
   if (typeof progress.updated_at !== 'string' || !progress.updated_at) {
     throw new TypeError('updated_at must be a non-empty string')
+  }
+  if (![
+    'running',
+    'retry_wait',
+    'action_required',
+    'complete',
+    'cancelled',
+    'failed',
+  ].includes(progress.operational_state)) {
+    throw new TypeError('operational state is invalid')
+  }
+  if (progress.next_retry_at !== null && typeof progress.next_retry_at !== 'string') {
+    throw new TypeError('next retry must be a string or null')
+  }
+  if (![
+    null,
+    'provider_authorization_required',
+    'provider_payment_required',
+    'hard_budget_required',
+  ].includes(progress.action_required_code)) {
+    throw new TypeError('action required code is invalid')
+  }
+  if (
+    progress.operational_state === 'retry_wait'
+    && (progress.next_retry_at === null || progress.action_required_code !== null)
+  ) {
+    throw new TypeError('retry wait fields are inconsistent')
+  }
+  if (
+    progress.operational_state === 'action_required'
+    && (progress.action_required_code === null || progress.next_retry_at !== null)
+  ) {
+    throw new TypeError('action required fields are inconsistent')
+  }
+  if (
+    !['retry_wait', 'action_required'].includes(progress.operational_state)
+    && (progress.next_retry_at !== null || progress.action_required_code !== null)
+  ) {
+    throw new TypeError('operational pause fields are inconsistent')
   }
 
   if (!Array.isArray(progress.steps) || progress.steps.length !== PROGRESS_STEP_IDS.length) {

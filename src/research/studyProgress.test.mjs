@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import {
   canCancel,
+  canCancelProgress,
   canPause,
+  canResumeProgress,
   createSingleFlight,
   initialStudyRunId,
   PROCESS_STEP_IDS,
   restoreStudyRunId,
+  resumePresentation,
   shouldAutoOpenStep,
   shouldCreateStudy,
   shouldPollStudy,
@@ -27,6 +30,30 @@ assert.deepEqual(PROCESS_STEP_IDS, [
 assert.equal(stepTone('limited'), 'warning')
 assert.equal(stepTone('completed'), 'complete')
 assert.equal(stepTone('waiting'), 'muted')
+assert.equal(canCancelProgress({ operational_state: 'retry_wait' }), true)
+assert.equal(canCancelProgress({ operational_state: 'action_required' }), true)
+assert.equal(canResumeProgress({ operational_state: 'action_required' }), true)
+assert.equal(canResumeProgress({ operational_state: 'retry_wait' }), false)
+assert.deepEqual(
+  resumePresentation({
+    operational_state: 'action_required',
+    action_required_code: 'provider_payment_required',
+  }),
+  {
+    messageKey: 'process.reasons.provider_payment_required',
+    canResume: true,
+  },
+)
+assert.deepEqual(
+  resumePresentation({
+    operational_state: 'retry_wait',
+    next_retry_at: '2026-07-27T03:01:00+00:00',
+  }),
+  {
+    messageKey: 'process.retryWait',
+    canResume: false,
+  },
+)
 assert.equal(
   shouldAutoOpenStep('discover_content', 'organize_evidence', new Set()),
   'organize_evidence',

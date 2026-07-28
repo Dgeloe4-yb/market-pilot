@@ -104,6 +104,64 @@ class ResearchProgressApiTests(unittest.TestCase):
             run_target_size=run_target_size,
         )
 
+    def _set_retry_wait(self, run_id: str, available_at: str):
+        con = db.connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='collecting',"
+                "current_step='collecting',action_required_code=NULL,"
+                "action_required_at=NULL,updated_at=? WHERE id=?",
+                (NOW, run_id),
+            )
+            con.execute(
+                "INSERT INTO study_steps("
+                "id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,error_code,available_at,created_at,updated_at"
+                ") VALUES(?,?,?,'retry_wait',?,'{}','rate_limited',?,?,?)",
+                (
+                    f"step-{run_id}",
+                    run_id,
+                    "collecting",
+                    f"{run_id}:collecting",
+                    available_at,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.repo.refresh_progress_snapshot(run_id, NOW)
+
+    def _set_action_required(self, run_id: str, action_code: str):
+        con = db.connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='collecting',"
+                "current_step='collecting',action_required_code=?,"
+                "action_required_at=?,updated_at=? WHERE id=?",
+                (action_code, NOW, NOW, run_id),
+            )
+            con.execute(
+                "INSERT INTO study_steps("
+                "id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,error_code,available_at,created_at,updated_at"
+                ") VALUES(?,?,?,'retry_wait',?,'{}',?,NULL,?,?)",
+                (
+                    f"step-{run_id}",
+                    run_id,
+                    "collecting",
+                    f"{run_id}:collecting",
+                    action_code,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.repo.refresh_progress_snapshot(run_id, NOW)
+
     def _seed_private_source(self, run_id: str):
         suffix = uuid.uuid4().hex[:12]
         account_id = f"private-account-{suffix}"
@@ -209,9 +267,15 @@ class ResearchProgressApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["study_run_id"], run["id"])
+        self.assertEqual(body["operational_state"], "running")
+        self.assertIsNone(body["next_retry_at"])
+        self.assertIsNone(body["action_required_code"])
         self.assertEqual(len(body["steps"]), 8)
         self.assertEqual(body["sample"]["product_target"], 200)
         self.assertEqual(body["sample"]["run_target"], 10)
+        self.assertEqual(body["sample"]["actual"], 0)
+        self.assertEqual(body["metrics"]["panel_actual"], 0)
+        self.assertEqual(body["metrics"]["provisional_persona_count"], 0)
         self.assertLessEqual(len(body["recent_items"]), 5)
         self.assertLess(len(response.content), 100_000)
         serialized = json.dumps(body, ensure_ascii=False).lower()
@@ -261,6 +325,46 @@ class ResearchProgressApiTests(unittest.TestCase):
             second = owner.get(url)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(second.json(), first.json())
+
+    def test_retry_wait_is_live_and_exposes_only_safe_resume_time(self):
+        owner_id, owner = self._user_client()
+        run = self._run(owner_id, run_target_size=200)
+        available_at = "2026-07-28T10:04:00+00:00"
+        self._set_retry_wait(run["id"], available_at)
+
+        payload = owner.get(
+            f"/api/studies/{run['id']}/progress"
+        ).json()
+
+        self.assertEqual(payload["mode"], "live")
+        self.assertEqual(payload["operational_state"], "retry_wait")
+        self.assertEqual(payload["next_retry_at"], available_at)
+        self.assertIsNone(payload["action_required_code"])
+        serialized = json.dumps(payload).lower()
+        for private in ("tikhub", "deepseek", "http_status", "checkpoint"):
+            self.assertNotIn(private, serialized)
+
+    def test_action_required_exposes_safe_action_without_private_diagnostics(self):
+        owner_id, owner = self._user_client()
+        run = self._run(owner_id, run_target_size=200)
+        self._set_action_required(
+            run["id"], "provider_authorization_required"
+        )
+
+        payload = owner.get(
+            f"/api/studies/{run['id']}/progress"
+        ).json()
+
+        self.assertEqual(payload["mode"], "live")
+        self.assertEqual(payload["operational_state"], "action_required")
+        self.assertEqual(
+            payload["action_required_code"],
+            "provider_authorization_required",
+        )
+        self.assertIsNone(payload["next_retry_at"])
+        serialized = json.dumps(payload).lower()
+        for private in ("tikhub", "deepseek", "http_status", "checkpoint"):
+            self.assertNotIn(private, serialized)
 
 
 if __name__ == "__main__":

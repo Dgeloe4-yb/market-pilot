@@ -1,7 +1,7 @@
 import { useLocale } from '../i18n/LocaleContext.jsx'
 import { studyCopy } from './copy.js'
 
-function Stat({ label, value, tone = 'default' }) {
+function Stat({ label, value, tone = 'default', hint = null }) {
   return (
     <div className={`rounded-2xl border p-4 ${
       tone === 'warning'
@@ -10,6 +10,7 @@ function Stat({ label, value, tone = 'default' }) {
     }`}>
       <div className="text-[10px] font-700 uppercase tracking-[0.1em] text-ink-400">{label}</div>
       <div className="mt-2 text-[24px] font-700 tabular-nums text-ink-900">{value}</div>
+      {hint && <p className="mt-1 text-[10px] leading-4 text-ink-400">{hint}</p>}
     </div>
   )
 }
@@ -27,13 +28,20 @@ export default function ProgressArtifacts({ progress, onOpenEvidence }) {
         <h2 className="mt-1 text-[20px] font-700 text-ink-900">
           {studyCopy(locale, 'artifacts.title')}
         </h2>
-        <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Stat label={studyCopy(locale, 'process.metrics.content_count')} value={metrics.content_count} />
           <Stat label={studyCopy(locale, 'process.metrics.comment_page_count')} value={metrics.comment_page_count} />
           <Stat
-            label={studyCopy(locale, 'process.metrics.panel_actual')}
-            value={metrics.panel_actual}
-            tone={sample.target_met ? 'default' : 'warning'}
+            label={studyCopy(
+              locale,
+              `process.metrics.${progress.tabs.panel ? 'panel_actual' : 'provisional_persona_count'}`,
+            )}
+            value={progress.tabs.panel ? metrics.panel_actual : metrics.provisional_persona_count}
+            tone={progress.tabs.panel && !sample.target_met ? 'warning' : 'default'}
+            hint={studyCopy(
+              locale,
+              progress.tabs.panel ? 'artifacts.frozenPanelHint' : 'artifacts.provisionalHint',
+            )}
           />
         </div>
       </section>

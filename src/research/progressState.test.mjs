@@ -27,6 +27,7 @@ function progressFixture({
   const metrics = {
     content_count: 32,
     comment_page_count: 21,
+    provisional_persona_count: 4,
     panel_actual: accepted,
   }
   return {
@@ -35,6 +36,9 @@ function progressFixture({
     mode,
     current_step_id: 'verify_respondents',
     updated_at: '2026-07-27T03:00:00+00:00',
+    operational_state: 'running',
+    next_retry_at: null,
+    action_required_code: null,
     steps: STEP_IDS.map((id) => ({
       id,
       status: id === 'verify_respondents' ? verifyStatus : 'completed',
@@ -115,6 +119,20 @@ assert.throws(() => normalizeProgress(privateMetric), /metric/)
 const privateAudit = progressFixture()
 privateAudit.scheduler_audit = { selected_direction: 'secret' }
 assert.throws(() => normalizeProgress(privateAudit), /unknown fields/)
+
+const retryWait = progressFixture()
+retryWait.operational_state = 'retry_wait'
+retryWait.next_retry_at = '2026-07-27T03:01:00+00:00'
+assert.doesNotThrow(() => normalizeProgress(retryWait))
+
+const actionRequired = progressFixture()
+actionRequired.operational_state = 'action_required'
+actionRequired.action_required_code = 'provider_payment_required'
+assert.doesNotThrow(() => normalizeProgress(actionRequired))
+
+const inconsistentAction = progressFixture()
+inconsistentAction.operational_state = 'action_required'
+assert.throws(() => normalizeProgress(inconsistentAction), /action required/)
 
 assert.throws(
   () => normalizeProgress(progressFixture({ revision: 1.5 })),

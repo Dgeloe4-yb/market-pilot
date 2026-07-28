@@ -123,6 +123,7 @@ def _build_case_connection() -> sqlite3.Connection:
                 "stop_reason": "soft_budget",
                 "observation_count": 1005,
                 "persona_count": 1,
+                "provisional_persona_ids": ["persona-1"],
                 "direction_state": {
                     f"direction-{index}": {
                         "search_pages": 1,
@@ -326,6 +327,9 @@ class PublicProgressContractTests(unittest.TestCase):
             snapshot["steps"][2]["reason_code"],
             "collection_limit_reached",
         )
+        self.assertEqual(snapshot["operational_state"], "complete")
+        self.assertIsNone(snapshot["next_retry_at"])
+        self.assertIsNone(snapshot["action_required_code"])
 
         metrics = snapshot["metrics"]
         self.assertEqual(
@@ -333,6 +337,7 @@ class PublicProgressContractTests(unittest.TestCase):
             {
                 "content_count": 32,
                 "comment_page_count": 21,
+                "provisional_persona_count": 1,
                 "panel_actual": 1,
             },
         )
@@ -343,6 +348,41 @@ class PublicProgressContractTests(unittest.TestCase):
                 "comment_sort": "like_count",
                 "independent_reply_pagination": False,
             },
+        )
+
+    def test_evidence_exhaustion_is_distinct_from_a_configured_limit(self):
+        con = _build_case_connection()
+        checkpoint = json.loads(
+            con.execute(
+                "SELECT checkpoint_json FROM study_steps "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (RUN_ID,),
+            ).fetchone()["checkpoint_json"]
+        )
+        checkpoint["collection_checkpoint"]["stop_reason"] = (
+            "evidence_exhausted"
+        )
+        con.execute(
+            "UPDATE study_steps SET checkpoint_json=? "
+            "WHERE study_run_id=? AND step_name='collecting'",
+            (json.dumps(checkpoint), RUN_ID),
+        )
+        con.commit()
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            NOW,
+            runtime_target_size=10,
+        )
+
+        self.assertEqual(
+            snapshot["collection_stop_reason"],
+            "available_evidence_exhausted",
+        )
+        self.assertEqual(
+            snapshot["steps"][2]["reason_code"],
+            "available_evidence_exhausted",
         )
 
     def test_public_projection_is_canonical_and_never_exposes_internals(self):

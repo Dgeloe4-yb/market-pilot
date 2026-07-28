@@ -46,6 +46,32 @@ export function stepTone(status) {
   return 'muted'
 }
 
+export function resumePresentation(progress) {
+  if (progress?.operational_state === 'action_required') {
+    return {
+      messageKey: `process.reasons.${progress.action_required_code}`,
+      canResume: true,
+    }
+  }
+  if (progress?.operational_state === 'retry_wait') {
+    return {
+      messageKey: 'process.retryWait',
+      canResume: false,
+    }
+  }
+  return null
+}
+
+export function canCancelProgress(progress) {
+  return ['running', 'retry_wait', 'action_required'].includes(
+    progress?.operational_state,
+  )
+}
+
+export function canResumeProgress(progress) {
+  return progress?.operational_state === 'action_required'
+}
+
 export function shouldAutoOpenStep(previousId, nextId, manuallyOpened) {
   if (!nextId || previousId === nextId || manuallyOpened?.has(nextId)) return null
   return nextId

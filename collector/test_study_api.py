@@ -70,7 +70,7 @@ FORBIDDEN_KEYS = {
 PLAN = {
     "question": "How do buyers evaluate this service?",
     "sources": ["rednote"],
-    "config_version": "realtime-pipeline-v2-candidate-2",
+    "config_version": "realtime-pipeline-v3-resilient-candidate-1",
 }
 
 
@@ -646,6 +646,104 @@ class StudyApiTests(unittest.TestCase):
         self._set_run_state(terminal.json()["id"], "report_ready")
         self.assertEqual(
             client.post(f"/api/studies/{terminal.json()['id']}/cancel").status_code,
+            409,
+        )
+
+    def test_resume_is_owner_scoped_and_only_requeues_action_required_collection(self):
+        user_id, client = self._user_client()
+        _other_id, other = self._user_client()
+        runtime = SimpleNamespace(
+            config_version=PLAN["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=10,
+            assert_mode_allowed=lambda _mode: None,
+        )
+        with patch(
+            "api.studies.PipelineConfig.load_runtime",
+            return_value=runtime,
+        ):
+            created = self._confirm(client, self._ready_draft(user_id)["id"])
+        self.assertEqual(created.status_code, 201)
+        run_id = created.json()["id"]
+        now = _aware_now().isoformat()
+        con = db.connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='collecting',"
+                "current_step='collecting',action_required_code=?,"
+                "action_required_at=?,updated_at=? WHERE id=?",
+                ("provider_payment_required", now, now, run_id),
+            )
+            con.execute(
+                "INSERT INTO study_steps("
+                "id,study_run_id,step_name,status,idempotency_key,"
+                "checkpoint_json,error_code,available_at,created_at,updated_at"
+                ") VALUES(?,?,?,'retry_wait',?,'{}',?,NULL,?,?)",
+                (
+                    f"step-{run_id}",
+                    run_id,
+                    "collecting",
+                    f"{run_id}:collecting",
+                    "provider_payment_required",
+                    now,
+                    now,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        self.assertEqual(
+            other.post(f"/api/studies/{run_id}/resume").status_code,
+            404,
+        )
+        resumed = client.post(f"/api/studies/{run_id}/resume")
+        self.assertEqual(resumed.status_code, 202)
+        self.assertEqual(resumed.json()["id"], run_id)
+        progress = client.get(f"/api/studies/{run_id}/progress").json()
+        self.assertEqual(progress["operational_state"], "retry_wait")
+        self.assertIsNotNone(progress["next_retry_at"])
+        self.assertIsNone(progress["action_required_code"])
+        self.assertEqual(
+            client.post(f"/api/studies/{run_id}/resume").status_code,
+            409,
+        )
+
+    def test_resume_rejects_normal_and_terminal_runs(self):
+        user_id, client = self._user_client()
+        runtime = SimpleNamespace(
+            config_version=PLAN["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=10,
+            assert_mode_allowed=lambda _mode: None,
+        )
+        with patch(
+            "api.studies.PipelineConfig.load_runtime",
+            return_value=runtime,
+        ):
+            normal = self._confirm(
+                client,
+                self._ready_draft(user_id, "normal resume rejection")["id"],
+            )
+            terminal = self._confirm(
+                client,
+                self._ready_draft(
+                    user_id, "terminal resume rejection", 1
+                )["id"],
+            )
+        self.assertEqual(normal.status_code, 201)
+        self.assertEqual(terminal.status_code, 201)
+        self.assertEqual(
+            client.post(
+                f"/api/studies/{normal.json()['id']}/resume"
+            ).status_code,
+            409,
+        )
+        self._set_run_state(terminal.json()["id"], "failed", "unknown")
+        self.assertEqual(
+            client.post(
+                f"/api/studies/{terminal.json()['id']}/resume"
+            ).status_code,
             409,
         )
 

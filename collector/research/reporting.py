@@ -1162,12 +1162,29 @@ class ReportComposer:
                 )
             target = int(panel["target_size"])
             actual = int(panel["actual_size"])
+            stop_reason = checkpoint.get("stop_reason")
+            if actual == 0:
+                raise ReportValidationError(
+                    "report requires at least one frozen panel member"
+                )
+            if actual == target and stop_reason != "target_reached":
+                raise ReportValidationError(
+                    "full panel requires target_reached collection"
+                )
+            if actual < target and stop_reason != "evidence_exhausted":
+                raise ReportValidationError(
+                    "partial panel requires evidence_exhausted collection"
+                )
+            if actual > target:
+                raise ReportValidationError(
+                    "panel actual cannot exceed its target"
+                )
             return {
                 "_schema_version": checkpoint.get("schema_version"),
                 "panel_target_size": target,
                 "panel_actual_size": actual,
                 "target_met": actual >= target,
-                "collection_stop_reason": checkpoint.get("stop_reason"),
+                "collection_stop_reason": stop_reason,
                 "directions_probed": int(directions_probed),
                 "image_posts_processed": int(
                     checkpoint.get("processed_post_count") or 0
