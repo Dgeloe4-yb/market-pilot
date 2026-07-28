@@ -66,6 +66,8 @@ class InternalStudyRecovery:
         resumed = prepare_action_required_resume(snapshot["checkpoint"])
         return self.repository.commit_action_required_recovery(
             run_id,
+            snapshot["action_required_code"],
+            snapshot["step_error_code"],
             snapshot["checkpoint_json"],
             resumed,
             now,

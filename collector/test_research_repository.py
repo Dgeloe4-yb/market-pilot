@@ -2038,8 +2038,78 @@ def run_tests():
                 recovery_snapshot["checkpoint"],
                 {"cursor": "safe"},
             )
+            check(
+                "internal recovery snapshots both action codes",
+                (
+                    recovery_snapshot["action_required_code"],
+                    recovery_snapshot["step_error_code"],
+                ),
+                (
+                    "provider_authorization_required",
+                    "provider_authorization_required",
+                ),
+            )
+            con = sqlite3.connect(action_path)
+            try:
+                con.execute(
+                    "UPDATE study_runs SET action_required_code=? WHERE id=?",
+                    ("planner_output_invalid", action_run["id"]),
+                )
+                con.commit()
+            finally:
+                con.close()
+            check(
+                "action-code drift rejects stale recovery snapshot",
+                action_repo.commit_action_required_recovery(
+                    action_run["id"],
+                    recovery_snapshot["action_required_code"],
+                    recovery_snapshot["step_error_code"],
+                    recovery_snapshot["checkpoint_json"],
+                    {"cursor": "stale-action-overwrite"},
+                    later(NOW, 2),
+                ),
+                None,
+            )
+            con = sqlite3.connect(action_path)
+            try:
+                con.execute(
+                    "UPDATE study_runs SET action_required_code=? WHERE id=?",
+                    ("provider_authorization_required", action_run["id"]),
+                )
+                con.execute(
+                    "UPDATE study_steps SET error_code=? WHERE study_run_id=? "
+                    "AND step_name='collecting'",
+                    ("provider_payment_required", action_run["id"]),
+                )
+                con.commit()
+            finally:
+                con.close()
+            check(
+                "step-error drift rejects stale recovery snapshot",
+                action_repo.commit_action_required_recovery(
+                    action_run["id"],
+                    recovery_snapshot["action_required_code"],
+                    recovery_snapshot["step_error_code"],
+                    recovery_snapshot["checkpoint_json"],
+                    {"cursor": "stale-step-overwrite"},
+                    later(NOW, 2),
+                ),
+                None,
+            )
+            con = sqlite3.connect(action_path)
+            try:
+                con.execute(
+                    "UPDATE study_steps SET error_code=? WHERE study_run_id=? "
+                    "AND step_name='collecting'",
+                    ("provider_authorization_required", action_run["id"]),
+                )
+                con.commit()
+            finally:
+                con.close()
             resumed_action = action_repo.commit_action_required_recovery(
                 action_run["id"],
+                recovery_snapshot["action_required_code"],
+                recovery_snapshot["step_error_code"],
                 recovery_snapshot["checkpoint_json"],
                 {"cursor": "new-cycle"},
                 later(NOW, 3),
@@ -2069,6 +2139,8 @@ def run_tests():
                 "internal recovery is compare-and-swap idempotent",
                 action_repo.commit_action_required_recovery(
                     action_run["id"],
+                    recovery_snapshot["action_required_code"],
+                    recovery_snapshot["step_error_code"],
                     recovery_snapshot["checkpoint_json"],
                     {"cursor": "stale-overwrite"},
                     later(NOW, 4),

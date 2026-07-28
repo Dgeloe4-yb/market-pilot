@@ -2782,13 +2782,15 @@ class StudyRepository:
         try:
             row = con.execute(
                 "SELECT r.id,r.status,r.current_step,r.action_required_code,"
-                "s.checkpoint_json FROM study_runs AS r "
+                "s.error_code AS step_error_code,s.checkpoint_json "
+                "FROM study_runs AS r "
                 "JOIN study_steps AS s ON s.study_run_id=r.id "
                 "AND s.step_name=r.current_step "
                 "WHERE r.id=? AND r.status='collecting' "
                 "AND r.current_step='collecting' "
                 "AND r.action_required_code IS NOT NULL "
-                "AND s.status='retry_wait' AND s.available_at IS NULL",
+                "AND s.status='retry_wait' AND s.available_at IS NULL "
+                "AND s.error_code IS NOT NULL",
                 (run_id,),
             ).fetchone()
             if row is None:
@@ -2807,6 +2809,7 @@ class StudyRepository:
                 "status": row["status"],
                 "current_step": row["current_step"],
                 "action_required_code": row["action_required_code"],
+                "step_error_code": row["step_error_code"],
                 "checkpoint": checkpoint,
                 "checkpoint_json": checkpoint_json,
             }
@@ -2816,6 +2819,8 @@ class StudyRepository:
     def commit_action_required_recovery(
         self,
         run_id,
+        expected_action_required_code,
+        expected_step_error_code,
         expected_checkpoint_json,
         resumed_checkpoint,
         now,
@@ -2824,6 +2829,13 @@ class StudyRepository:
             raise ValueError("run_id must be non-empty")
         if not isinstance(expected_checkpoint_json, str):
             raise TypeError("expected_checkpoint_json must be a string")
+        if (
+            not isinstance(expected_action_required_code, str)
+            or not expected_action_required_code
+            or not isinstance(expected_step_error_code, str)
+            or not expected_step_error_code
+        ):
+            raise ValueError("expected recovery codes must be non-empty")
         now = self._time(now)
         resumed_checkpoint_json = self._checkpoint_json(resumed_checkpoint)
         con = self._connect()
@@ -2837,15 +2849,19 @@ class StudyRepository:
                 run is None
                 or run["status"] != "collecting"
                 or run["current_step"] != "collecting"
-                or run["action_required_code"] is None
+                or run["action_required_code"] != expected_action_required_code
             ):
                 con.commit()
                 return None
             step = con.execute(
                 "SELECT * FROM study_steps WHERE study_run_id=? "
                 "AND step_name=? AND status='retry_wait' "
-                "AND available_at IS NULL",
-                (run_id, run["current_step"]),
+                "AND available_at IS NULL AND error_code=?",
+                (
+                    run_id,
+                    run["current_step"],
+                    expected_step_error_code,
+                ),
             ).fetchone()
             if step is None:
                 con.commit()
@@ -2853,18 +2869,19 @@ class StudyRepository:
             if step["checkpoint_json"] != expected_checkpoint_json:
                 con.commit()
                 return None
-            action_required_code = run["action_required_code"]
             step_cursor = con.execute(
                 "UPDATE study_steps SET checkpoint_json=?,available_at=?,"
                 "error_code=NULL,updated_at=? WHERE study_run_id=? "
                 "AND step_name=? AND status='retry_wait' "
-                "AND available_at IS NULL AND checkpoint_json=?",
+                "AND available_at IS NULL AND error_code=? "
+                "AND checkpoint_json=?",
                 (
                     resumed_checkpoint_json,
                     now,
                     now,
                     run_id,
                     run["current_step"],
+                    expected_step_error_code,
                     expected_checkpoint_json,
                 ),
             )
@@ -2874,7 +2891,7 @@ class StudyRepository:
                 "WHERE id=? AND status='collecting' "
                 "AND current_step='collecting' "
                 "AND action_required_code=?",
-                (now, run_id, action_required_code),
+                (now, run_id, expected_action_required_code),
             )
             if step_cursor.rowcount != 1 or run_cursor.rowcount != 1:
                 con.rollback()

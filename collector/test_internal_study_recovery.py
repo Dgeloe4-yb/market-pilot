@@ -143,13 +143,23 @@ class InternalStudyRecoveryTests(unittest.TestCase):
                 return {
                     "checkpoint": envelope,
                     "checkpoint_json": "exact-original-json",
+                    "action_required_code": "provider_authorization_required",
+                    "step_error_code": "provider_authorization_required",
                 }
 
             def commit_action_required_recovery(
-                self, run_id, expected_checkpoint_json, resumed, now
+                self,
+                run_id,
+                expected_action_required_code,
+                expected_step_error_code,
+                expected_checkpoint_json,
+                resumed,
+                now,
             ):
                 self.committed = (
                     run_id,
+                    expected_action_required_code,
+                    expected_step_error_code,
                     expected_checkpoint_json,
                     resumed,
                     now,
@@ -160,9 +170,17 @@ class InternalStudyRecoveryTests(unittest.TestCase):
         result = InternalStudyRecovery(repository).resume("run-1", NOW)
 
         self.assertEqual(result, {"id": "run-1", "status": "collecting"})
-        self.assertEqual(repository.committed[0:2], ("run-1", "exact-original-json"))
         self.assertEqual(
-            repository.committed[2]["collection_checkpoint"]["work_unit_state"][
+            repository.committed[0:4],
+            (
+                "run-1",
+                "provider_authorization_required",
+                "provider_authorization_required",
+                "exact-original-json",
+            ),
+        )
+        self.assertEqual(
+            repository.committed[4]["collection_checkpoint"]["work_unit_state"][
                 "search:d1:0"
             ]["retry_cycle"],
             1,
