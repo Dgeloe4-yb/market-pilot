@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from integration.run_real_study import (
     AuthorizationError,
@@ -25,21 +27,131 @@ from integration.run_real_study import (
 )
 
 
+def _target_200_environment(
+    query: str,
+    *,
+    approval_id: str = "approved-once",
+    expires_at: str = "2030-01-01T00:00:00Z",
+    run_nonce: str = "0123456789abcdef0123456789abcdef",
+):
+    config_path = Path(__file__).resolve().parent / "config" / "realtime_pipeline.v3.json"
+    manifest = {
+        "schema_version": 1,
+        "purpose": "market-pilot-target-200-real-study",
+        "query_sha256": hashlib.sha256(query.encode("utf-8")).hexdigest(),
+        "target": 200,
+        "limits": {
+            "tikhub_calls": 600,
+            "deepseek_calls": 260,
+            "deepseek_input_tokens": 3_000_000,
+            "deepseek_output_tokens": 1_500_000,
+            "wall_clock_seconds": 1800,
+        },
+        "runtime_config_sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
+        "pricing_snapshot": {
+            "captured_at": "2026-07-29T00:00:00Z",
+            "tikhub": "approved account pricing",
+            "deepseek": "approved account pricing",
+        },
+        "expires_at": expires_at,
+        "run_nonce": run_nonce,
+    }
+    return {
+        "MP_RUN_TARGET_200_REAL_STUDY": "1",
+        "MP_TARGET_200_REAL_STUDY_APPROVAL_ID": approval_id,
+        "MP_TARGET_200_REAL_STUDY_APPROVAL_MANIFEST": json.dumps(
+            manifest, ensure_ascii=False, sort_keys=True
+        ),
+    }
+
+
 class RealStudyAuthorizationTests(unittest.TestCase):
-    def test_frozen_cli_authorization_needs_only_matching_approval(self):
+    def test_target_200_runner_rejects_legacy_smoke_approval_namespace(self):
         with tempfile.TemporaryDirectory() as folder:
             collector_root = Path(folder)
             local_root = collector_root / ".local"
             local_root.mkdir()
             query_file = local_root / "approved-query.txt"
-            query_file.write_text("Approved public research query", encoding="utf-8")
+            query = "Approved public research query"
+            query_file.write_text(query, encoding="utf-8")
+
+            with self.assertRaisesRegex(AuthorizationError, "TARGET_200"):
+                authorize_request(
+                    collector_root=collector_root,
+                    query_file=query_file,
+                    target=200,
+                    approval_id="approved-once",
+                    environ={"MP_REAL_TEST_APPROVAL_ID": "approved-once"},
+                    ignored_path=lambda _path: True,
+                )
+
+    def test_target_200_scope_is_bound_without_persisting_approval_derivatives(self):
+        with tempfile.TemporaryDirectory() as folder:
+            collector_root = Path(folder)
+            local_root = collector_root / ".local"
+            local_root.mkdir()
+            query = "Approved public research query"
+            query_file = local_root / "approved-query.txt"
+            query_file.write_text(query, encoding="utf-8")
 
             authorized = authorize_request(
                 collector_root=collector_root,
                 query_file=query_file,
                 target=200,
                 approval_id="approved-once",
-                environ={"MP_REAL_TEST_APPROVAL_ID": "approved-once"},
+                environ=_target_200_environment(query),
+                ignored_path=lambda _path: True,
+            )
+
+            persisted = json.dumps(authorized.persisted_metadata(), sort_keys=True)
+            approval_hash = hashlib.sha256(b"approved-once").hexdigest()
+            self.assertNotIn("approved-once", persisted)
+            self.assertNotIn(approval_hash, persisted)
+            self.assertNotIn(approval_hash[:16], authorized.database_path.name)
+            self.assertFalse(hasattr(authorized, "approval_hash"))
+            self.assertEqual(
+                authorized.persisted_metadata()["runtime_config_digest"],
+                authorized.runtime_config_digest,
+            )
+            self.assertEqual(
+                authorized.database_path.name,
+                ".staging-0123456789abcdef0123456789abcdef.sqlite",
+            )
+
+    def test_target_200_manifest_expiry_precedes_query_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            collector_root = Path(folder)
+            missing_query = collector_root / ".local" / "missing.txt"
+            environment = _target_200_environment(
+                "will never be read", expires_at="2020-01-01T00:00:00Z"
+            )
+
+            with self.assertRaisesRegex(AuthorizationError, "expired"):
+                authorize_request(
+                    collector_root=collector_root,
+                    query_file=missing_query,
+                    target=200,
+                    approval_id="approved-once",
+                    environ=environment,
+                    ignored_path=lambda _path: True,
+                )
+            self.assertFalse(missing_query.parent.exists())
+
+    def test_frozen_cli_authorization_needs_only_matching_approval(self):
+        with tempfile.TemporaryDirectory() as folder:
+            collector_root = Path(folder)
+            local_root = collector_root / ".local"
+            local_root.mkdir()
+            query_file = local_root / "approved-query.txt"
+            query = "Approved public research query"
+            query_file.write_text(query, encoding="utf-8")
+
+            authorized = authorize_request(
+                collector_root=collector_root,
+                query_file=query_file,
+                target=200,
+                approval_id="approved-once",
+                environ=_target_200_environment(query),
                 ignored_path=lambda _path: True,
             )
 
@@ -55,8 +167,9 @@ class RealStudyAuthorizationTests(unittest.TestCase):
         missing_query = collector_root / ".local" / "task8-closed-gate-missing.txt"
         before_local_exists = missing_query.parent.exists()
         environment = dict(os.environ)
-        environment.pop("MP_REAL_TEST_APPROVAL_ID", None)
-        environment.pop("MP_RUN_REAL_STUDY", None)
+        environment.pop("MP_RUN_TARGET_200_REAL_STUDY", None)
+        environment.pop("MP_TARGET_200_REAL_STUDY_APPROVAL_ID", None)
+        environment.pop("MP_TARGET_200_REAL_STUDY_APPROVAL_MANIFEST", None)
         environment.pop("MP_REAL_STUDY_DB", None)
 
         completed = subprocess.run(
@@ -79,7 +192,7 @@ class RealStudyAuthorizationTests(unittest.TestCase):
 
         combined = completed.stdout + completed.stderr
         self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("MP_REAL_TEST_APPROVAL_ID", combined)
+        self.assertIn("MP_RUN_TARGET_200_REAL_STUDY", combined)
         self.assertNotIn("NameError", combined)
         self.assertEqual(missing_query.parent.exists(), before_local_exists)
         self.assertFalse(missing_query.exists())
@@ -90,7 +203,7 @@ class RealStudyAuthorizationTests(unittest.TestCase):
             missing_query = collector_root / ".local" / "missing-query.txt"
 
             with self.assertRaisesRegex(
-                AuthorizationError, "MP_REAL_TEST_APPROVAL_ID"
+                AuthorizationError, "MP_RUN_TARGET_200_REAL_STUDY"
             ):
                 authorize_request(
                     collector_root=collector_root,
@@ -109,12 +222,11 @@ class RealStudyAuthorizationTests(unittest.TestCase):
             local_root = collector_root / ".local"
             local_root.mkdir()
             query_file = local_root / "approved-query.txt"
-            query_file.write_text("What makes a 2691 yuan annual plan trustworthy?", encoding="utf-8")
+            query = "What makes a 2691 yuan annual plan trustworthy?"
+            query_file.write_text(query, encoding="utf-8")
             database = local_root / "study.sqlite"
             database.touch()
-            environment = {
-                "MP_REAL_TEST_APPROVAL_ID": "approved-once",
-            }
+            environment = _target_200_environment(query)
 
             with self.assertRaisesRegex(AuthorizationError, "approval-id"):
                 authorize_request(
@@ -153,12 +265,11 @@ class RealStudyAuthorizationTests(unittest.TestCase):
             local_root = collector_root / ".local"
             local_root.mkdir()
             query_file = local_root / "approved-query.txt"
-            query_file.write_text("What makes a 2691 yuan annual plan trustworthy?", encoding="utf-8")
+            query = "What makes a 2691 yuan annual plan trustworthy?"
+            query_file.write_text(query, encoding="utf-8")
             database = local_root / "study.sqlite"
             database.touch()
-            environment = {
-                "MP_REAL_TEST_APPROVAL_ID": "approved-once",
-            }
+            environment = _target_200_environment(query)
 
             authorized = authorize_request(
                 collector_root=collector_root,
@@ -174,10 +285,39 @@ class RealStudyAuthorizationTests(unittest.TestCase):
             self.assertEqual(authorized.database_path.parent, authorized.output_root)
             self.assertFalse(authorized.database_path.exists())
             self.assertNotIn("approved-once", repr(authorized.persisted_metadata()))
-            self.assertEqual(len(authorized.approval_hash), 64)
+            self.assertFalse(hasattr(authorized, "approval_hash"))
 
 
 class RealStudyOrchestrationTests(unittest.TestCase):
+    def test_parent_deadline_stops_before_launching_another_child(self):
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            database = root / "study.sqlite"
+            database.touch()
+            authorized = self._authorized(root, database)
+            started_at = datetime(2026, 7, 29, tzinfo=timezone.utc)
+
+            result = orchestrate_run(
+                authorized,
+                submit=lambda _request: "run-deadline",
+                progress=lambda _run_id: RunProgress(
+                    "collecting", "collecting", 0, 0, 0
+                ),
+                launch_child=lambda *_args: self.fail(
+                    "expired runner must not launch a child"
+                ),
+                call_snapshot=lambda _run_id: {},
+                wait_for_recovery=lambda _run_id: None,
+                audit=lambda *_args: self.fail("expired runner is not accepted"),
+                deadline_at=started_at,
+                now=lambda: started_at + timedelta(seconds=1),
+            )
+
+            self.assertEqual(result["status"], "incomplete")
+            self.assertEqual(result["reason"], "run_deadline_exhausted")
+
     def test_promoted_database_directory_can_receive_first_runner_checkpoint(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -209,10 +349,9 @@ class RealStudyOrchestrationTests(unittest.TestCase):
         local_root = root / ".local"
         local_root.mkdir(exist_ok=True)
         query_file = local_root / "approved-query.txt"
-        query_file.write_text("What makes a 2691 yuan annual plan trustworthy?", encoding="utf-8")
-        environment = {
-            "MP_REAL_TEST_APPROVAL_ID": "approved-once",
-        }
+        query = "What makes a 2691 yuan annual plan trustworthy?"
+        query_file.write_text(query, encoding="utf-8")
+        environment = _target_200_environment(query)
         authorized = authorize_request(
             collector_root=root,
             query_file=query_file,
@@ -779,6 +918,57 @@ class FormalRuntimeWiringTests(unittest.TestCase):
 
             self.assertEqual(config.panel.target_size, 200)
 
+    def test_candidate_runtime_rejects_runtime_config_digest_drift(self):
+        from integration.run_real_study import validate_candidate_runtime
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "study.sqlite"
+            self._formal_database(database)
+
+            with self.assertRaisesRegex(RunnerContractError, "config digest"):
+                validate_candidate_runtime(
+                    database,
+                    expected_config_digest="0" * 64,
+                )
+
+    def test_formal_dependencies_enforce_exact_target_200_model_operations(self):
+        from integration.run_real_study import (
+            _build_target_200_dependencies,
+            validate_candidate_runtime,
+        )
+        from research.repository import StudyRepository
+
+        class Clock:
+            @staticmethod
+            def now():
+                return "2026-07-29T00:00:00Z"
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "study.sqlite"
+            self._formal_database(database)
+            config = validate_candidate_runtime(database)
+            with patch(
+                "research.model_client.ds_key.load_ds_key",
+                return_value="fixture-deepseek-key",
+            ):
+                dependencies = _build_target_200_dependencies(
+                    StudyRepository(database), config, Clock()
+                )
+                client = dependencies.model_client_factory("run-1", "collecting")
+            try:
+                self.assertEqual(
+                    dict(client.operation_limits),
+                    {
+                        "query_plan": 1800,
+                        "query_plan_expand": 1800,
+                        "candidate_profile_batch": 2400,
+                        "persona_response": 700,
+                        "report_compose": 4000,
+                    },
+                )
+            finally:
+                client.http_client.close()
+
     def test_formal_submit_is_idempotent_and_runtime_preflight_freezes_candidate_limits(self):
         from integration.run_real_study import (
             submit_formal_run,
@@ -949,7 +1139,9 @@ class FormalRuntimeWiringTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             missing = Path(folder) / ".local" / "approved-query.txt"
-            with self.assertRaisesRegex(AuthorizationError, "MP_REAL_TEST_APPROVAL_ID"):
+            with self.assertRaisesRegex(
+                AuthorizationError, "MP_RUN_TARGET_200_REAL_STUDY"
+            ):
                 main(
                     [
                         "--query-file",
@@ -985,13 +1177,14 @@ class FormalRuntimeWiringTests(unittest.TestCase):
             local_root = root / ".local"
             local_root.mkdir()
             query_file = local_root / "approved-query.txt"
-            query_file.write_text("Approved public research query", encoding="utf-8")
+            query = "Approved public research query"
+            query_file.write_text(query, encoding="utf-8")
             authorized = authorize_request(
                 collector_root=root,
                 query_file=query_file,
                 target=200,
                 approval_id="approved-once",
-                environ={"MP_REAL_TEST_APPROVAL_ID": "approved-once"},
+                environ=_target_200_environment(query),
                 ignored_path=lambda _path: True,
             )
 
@@ -1036,13 +1229,14 @@ class FormalRuntimeWiringTests(unittest.TestCase):
             local_root = root / ".local"
             local_root.mkdir()
             query_file = local_root / "approved-query.txt"
-            query_file.write_text("Approved public research query", encoding="utf-8")
+            query = "Approved public research query"
+            query_file.write_text(query, encoding="utf-8")
             authorized = authorize_request(
                 collector_root=root,
                 query_file=query_file,
                 target=200,
                 approval_id="approved-once",
-                environ={"MP_REAL_TEST_APPROVAL_ID": "approved-once"},
+                environ=_target_200_environment(query),
                 ignored_path=lambda _path: True,
             )
             initialize_managed_database(

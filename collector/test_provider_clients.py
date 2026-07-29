@@ -109,7 +109,7 @@ def create_claimed_run(path: str, *, execution_mode: str = "integration"):
     return repo, run
 
 
-def config_with(*, rednote=None, model=None, budget=None) -> PipelineConfig:
+def config_with(*, rednote=None, model=None, budget=None, collection=None) -> PipelineConfig:
     config = PipelineConfig.load(
         Path(__file__).parent / "config" / "realtime_pipeline.v2.json"
     )
@@ -124,6 +124,7 @@ def config_with(*, rednote=None, model=None, budget=None) -> PipelineConfig:
         rednote=section(config.rednote, rednote),
         model=section(config.model, model),
         budget=section(config.budget, budget),
+        collection=section(config.collection, collection),
     )
 
 
@@ -1172,7 +1173,7 @@ class ProviderClientTests(unittest.TestCase):
 
     def test_model_hard_token_budget_blocks_the_next_attempt_without_http(self):
         limited = config_with(
-            budget={"hard_input_tokens": 3, "hard_output_tokens": 1}
+            budget={"hard_input_tokens": 10_000, "hard_output_tokens": 2}
         )
         response = {
             "choices": [{"message": {"content": "{}"}}],
@@ -1182,7 +1183,7 @@ class ProviderClientTests(unittest.TestCase):
         first.generate_json(ModelRequest(
             call_key="token:first", operation="token_budget",
             messages=({"role": "user", "content": "fixture"},),
-            max_tokens=8, temperature=0.0,
+            max_tokens=1, temperature=0.0,
         ))
         self.assertEqual(len(first_handler.requests), 1)
         second, second_handler = self.model(
@@ -1192,9 +1193,93 @@ class ProviderClientTests(unittest.TestCase):
             second.generate_json(ModelRequest(
                 call_key="token:second", operation="token_budget",
                 messages=({"role": "user", "content": "fixture"},),
-                max_tokens=8, temperature=0.0,
+                max_tokens=2, temperature=0.0,
             ))
         self.assertEqual(len(second_handler.requests), 0)
+
+    def test_model_token_reservation_blocks_the_last_request_before_http(self):
+        limited = config_with(
+            budget={"hard_input_tokens": 10_000, "hard_output_tokens": 8}
+        )
+        response = {
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+        first, _first_handler = self.model([response], config=limited)
+        first.generate_json(ModelRequest(
+            call_key="token-reservation:first",
+            operation="token_budget",
+            messages=({"role": "user", "content": "fixture"},),
+            max_tokens=1,
+            temperature=0.0,
+        ))
+
+        second, second_handler = self.model([response], config=limited)
+        with self.assertRaises(ProviderBudgetExceeded):
+            second.generate_json(ModelRequest(
+                call_key="token-reservation:second",
+                operation="token_budget",
+                messages=({"role": "user", "content": "fixture"},),
+                max_tokens=8,
+                temperature=0.0,
+            ))
+        self.assertEqual(len(second_handler.requests), 0)
+
+    def test_model_operation_scope_blocks_unknown_or_mismatched_work_before_http(self):
+        handler = SequenceHandler([AssertionError("scope guard must precede HTTP")])
+        client = ModelClient(
+            repository=self.repo,
+            config=self.config,
+            study_run_id=self.run["id"],
+            stage="collecting",
+            http_client=http_client(handler),
+            api_key="fixture-deepseek-key",
+            now=lambda: NOW,
+            operation_limits={"query_plan": 1800},
+        )
+        with self.assertRaisesRegex(ValueError, "operation"):
+            client.generate_json(ModelRequest(
+                call_key="scope:unknown",
+                operation="candidate_profile_batch",
+                messages=({"role": "user", "content": "fixture"},),
+                max_tokens=1800,
+                temperature=0.0,
+            ))
+        with self.assertRaisesRegex(ValueError, "max_tokens"):
+            client.generate_json(ModelRequest(
+                call_key="scope:mismatch",
+                operation="query_plan",
+                messages=({"role": "user", "content": "fixture"},),
+                max_tokens=1799,
+                temperature=0.0,
+            ))
+        self.assertEqual(len(handler.requests), 0)
+
+    def test_run_deadline_blocks_provider_reservation_before_http(self):
+        limited = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        limited = replace(
+            limited,
+            collection=ConfigSection(MappingProxyType({
+                **dict(limited.collection.values),
+                "time_limit_seconds": 1,
+            })),
+        )
+        handler = SequenceHandler([load_fixture("search_page.json")])
+        client = REDnoteClient(
+            repository=self.repo,
+            config=limited,
+            study_run_id=self.run["id"],
+            stage="collecting",
+            http_client=http_client(handler),
+            api_key="fixture-tikhub-key",
+            now=lambda: later(NOW, 2),
+        )
+
+        with self.assertRaises(ProviderBudgetExceeded):
+            client.search_posts("deadline", None, "deadline:blocked")
+        self.assertEqual(len(handler.requests), 0)
 
     def test_completed_call_replays_across_repository_instances_without_http_or_billing(self):
         first, first_handler = self.rednote([load_fixture("search_page.json")])

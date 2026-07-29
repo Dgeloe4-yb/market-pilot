@@ -3205,11 +3205,35 @@ class StudyRepository:
         finally:
             con.close()
 
-    @staticmethod
+    @classmethod
     def _assert_provider_budget_in_connection(
-        con, run_id, provider, operation, config
+        cls,
+        con,
+        run_id,
+        provider,
+        operation,
+        config,
+        *,
+        attempt_started_at=None,
+        reserved_input_tokens=0,
+        reserved_output_tokens=0,
     ) -> None:
         del operation  # The v1 hard budgets are per provider family, not endpoint.
+        if type(reserved_input_tokens) is not int or reserved_input_tokens < 0:
+            raise ValueError("reserved_input_tokens must be a non-negative integer")
+        if type(reserved_output_tokens) is not int or reserved_output_tokens < 0:
+            raise ValueError("reserved_output_tokens must be a non-negative integer")
+        if attempt_started_at is not None and config.schema_version >= 3:
+            created = con.execute(
+                "SELECT created_at FROM study_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            if created is None:
+                raise LookupError("run not found")
+            deadline = cls._datetime(created["created_at"]) + timedelta(
+                seconds=config.collection.time_limit_seconds
+            )
+            if cls._datetime(attempt_started_at) >= deadline:
+                raise ProviderBudgetExceeded("hard run time limit is exhausted")
         if provider == "tikhub":
             consumed = con.execute(
                 "SELECT COALESCE(SUM(CASE WHEN final_status='reserved' "
@@ -3231,11 +3255,11 @@ class StudyRepository:
             ).fetchone()
             if usage[0] >= config.budget.hard_model_calls:
                 raise ProviderBudgetExceeded("hard model call budget is exhausted")
-            if usage[1] >= config.budget.hard_input_tokens:
+            if usage[1] + reserved_input_tokens > config.budget.hard_input_tokens:
                 raise ProviderBudgetExceeded(
                     "hard model input token budget is exhausted"
                 )
-            if usage[2] >= config.budget.hard_output_tokens:
+            if usage[2] + reserved_output_tokens > config.budget.hard_output_tokens:
                 raise ProviderBudgetExceeded(
                     "hard model output token budget is exhausted"
                 )
@@ -3437,6 +3461,8 @@ class StudyRepository:
         started_at,
         *,
         budget_config=None,
+        reserved_input_tokens=0,
+        reserved_output_tokens=0,
     ) -> dict:
         """Atomically reserve one external provider attempt before it is made."""
         started_at = self._time(started_at)
@@ -3615,7 +3641,14 @@ class StudyRepository:
             if should_execute:
                 if budget_config is not None:
                     self._assert_provider_budget_in_connection(
-                        con, run_id, provider, operation, budget_config
+                        con,
+                        run_id,
+                        provider,
+                        operation,
+                        budget_config,
+                        attempt_started_at=started_at,
+                        reserved_input_tokens=reserved_input_tokens,
+                        reserved_output_tokens=reserved_output_tokens,
                     )
                 con.execute(
                     "UPDATE provider_calls SET response_ref_type=?,response_ref_id=?,"
@@ -3625,8 +3658,8 @@ class StudyRepository:
                 con.execute(
                     "INSERT INTO usage_ledger("
                     "id,study_run_id,provider_call_id,attempt_no,stage,provider,operation,"
-                    "final_status,started_at) "
-                    "VALUES(?,?,?,?,?,?,?,'reserved',?)",
+                    "final_status,input_tokens,output_tokens,started_at) "
+                    "VALUES(?,?,?,?,?,?,?,'reserved',?,?,?)",
                     (
                         self._id(),
                         run_id,
@@ -3635,6 +3668,8 @@ class StudyRepository:
                         stage,
                         provider,
                         operation,
+                        reserved_input_tokens,
+                        reserved_output_tokens,
                         started_at,
                     ),
                 )

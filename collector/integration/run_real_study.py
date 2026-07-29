@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -19,14 +20,34 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 
 CONTROLLED_RESTART_EXIT = 75
 _TERMINAL_STATUSES = frozenset({"report_ready", "failed", "cancelled"})
 _SAFE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_SAFE_RUN_NONCE = re.compile(r"[0-9a-f]{32}")
+_TARGET_200_PURPOSE = "market-pilot-target-200-real-study"
+_TARGET_200_LIMITS = {
+    "tikhub_calls": 600,
+    "deepseek_calls": 260,
+    "deepseek_input_tokens": 3_000_000,
+    "deepseek_output_tokens": 1_500_000,
+    "wall_clock_seconds": 1800,
+}
+_TARGET_200_MANIFEST_FIELDS = {
+    "schema_version",
+    "purpose",
+    "query_sha256",
+    "target",
+    "limits",
+    "runtime_config_sha256",
+    "pricing_snapshot",
+    "expires_at",
+    "run_nonce",
+}
 
 
 class AuthorizationError(RuntimeError):
@@ -39,6 +60,40 @@ class RunnerContractError(RuntimeError):
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _aware_utc(value: Any, field_name: str) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        source = value[:-1] + "+00:00" if value.endswith("Z") else value
+        try:
+            parsed = datetime.fromisoformat(source)
+        except ValueError as exc:
+            raise AuthorizationError(f"{field_name} must be ISO-8601") from exc
+    else:
+        raise AuthorizationError(f"{field_name} must be ISO-8601")
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise AuthorizationError(f"{field_name} must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _runtime_config_path() -> Path:
+    return Path(__file__).resolve().parents[1] / "config" / "realtime_pipeline.v3.json"
+
+
+def _runtime_config_digest() -> str:
+    return hashlib.sha256(_runtime_config_path().read_bytes()).hexdigest()
 
 
 def _is_within(path: Path, parent: Path) -> bool:
@@ -73,15 +128,19 @@ class AuthorizedRequest:
     output_root: Path
     query: str
     target: int
-    approval_hash: str
     query_hash: str
+    scope_digest: str
+    runtime_config_digest: str
+    run_nonce: str
 
     def persisted_metadata(self) -> dict:
         return {
-            "schema_version": 1,
-            "approval_hash": self.approval_hash,
+            "schema_version": 2,
             "query_hash": self.query_hash,
             "target": self.target,
+            "scope_digest": self.scope_digest,
+            "runtime_config_digest": self.runtime_config_digest,
+            "run_nonce": self.run_nonce,
         }
 
 
@@ -106,6 +165,7 @@ class ManagedRun:
     run_id: str
     database_path: Path
     config: object
+    deadline_at: datetime
 
 
 def _atomic_json(path: Path, value: Mapping) -> None:
@@ -133,8 +193,29 @@ def orchestrate_run(
     wait_for_recovery: Callable[[str], None],
     audit: Callable[[str, Mapping[str, int]], Mapping],
     max_child_processes: int = 32,
+    deadline_at: datetime | str | None = None,
+    now: Callable[[], datetime] | None = None,
 ) -> dict:
     """Drive independent worker subprocesses and persist the restart seam."""
+
+    clock = now or (lambda: datetime.now(timezone.utc))
+    deadline = (
+        None
+        if deadline_at is None
+        else _aware_utc(deadline_at, "run deadline")
+    )
+    deadline_text = (
+        None if deadline is None else deadline.isoformat().replace("+00:00", "Z")
+    )
+
+    def deadline_reached() -> bool:
+        return deadline is not None and _aware_utc(clock(), "current time") >= deadline
+
+    def stop_for_deadline(state: dict, checkpoint_path: Path) -> dict:
+        state["status"] = "incomplete"
+        state["reason"] = "run_deadline_exhausted"
+        _atomic_json(checkpoint_path, state)
+        return dict(state)
 
     run_id = submit(authorized)
     if not isinstance(run_id, str) or _SAFE_RUN_ID.fullmatch(run_id) is None:
@@ -149,7 +230,9 @@ def orchestrate_run(
             raise RunnerContractError("existing runner checkpoint is invalid") from exc
         expected = authorized.persisted_metadata()
         if any(state.get(key) != value for key, value in expected.items()):
-            raise RunnerContractError("existing runner checkpoint belongs to another approval")
+            raise RunnerContractError("existing runner checkpoint belongs to another scope")
+        if state.get("deadline_at") != deadline_text:
+            raise RunnerContractError("existing runner checkpoint has another deadline")
         if state.get("run_id") != run_id:
             raise RunnerContractError("existing runner checkpoint has another run id")
         _atomic_text(latest_path, run_id + "\n")
@@ -170,6 +253,7 @@ def orchestrate_run(
             **authorized.persisted_metadata(),
             "run_id": run_id,
             "status": "running",
+            "deadline_at": deadline_text,
             "processes": [],
             "stages": [],
             "restart": {
@@ -181,12 +265,17 @@ def orchestrate_run(
         }
         _atomic_text(latest_path, run_id + "\n")
         _atomic_json(checkpoint_path, state)
+    if deadline_reached():
+        return stop_for_deadline(state, checkpoint_path)
     if state["restart"]["requested"] and not state["restart"]["completed"]:
-        wait_for_recovery(run_id)
+        if wait_for_recovery(run_id) is False or deadline_reached():
+            return stop_for_deadline(state, checkpoint_path)
         state["restart"]["completed"] = True
         _atomic_json(checkpoint_path, state)
 
     for _index in range(max_child_processes):
+        if deadline_reached():
+            return stop_for_deadline(state, checkpoint_path)
         current = progress(run_id)
         state["stages"].append(
             {
@@ -210,6 +299,8 @@ def orchestrate_run(
                 return dict(state)
             interrupt_after = max(1, current.panel_actual // 2)
 
+        if deadline_reached():
+            return stop_for_deadline(state, checkpoint_path)
         child = launch_child(run_id, interrupt_after)
         state["processes"].append(
             {"pid": child.pid, "exit_code": child.exit_code}
@@ -228,7 +319,8 @@ def orchestrate_run(
             state["restart"]["requested"] = True
             state["restart"]["before_calls"] = baseline
             _atomic_json(checkpoint_path, state)
-            wait_for_recovery(run_id)
+            if wait_for_recovery(run_id) is False or deadline_reached():
+                return stop_for_deadline(state, checkpoint_path)
             state["restart"]["completed"] = True
             _atomic_json(checkpoint_path, state)
             continue
@@ -509,12 +601,22 @@ def audit_real_study(
         con.close()
 
 
-def validate_candidate_runtime(database_path: str | os.PathLike[str]):
+def validate_candidate_runtime(
+    database_path: str | os.PathLike[str],
+    *,
+    expected_config_digest: str | None = None,
+):
     """Verify the frozen candidate and migrations without opening credentials."""
 
     from research.config import PipelineConfig
 
-    config = PipelineConfig.load()
+    actual_config_digest = _runtime_config_digest()
+    if (
+        expected_config_digest is not None
+        and actual_config_digest != expected_config_digest
+    ):
+        raise RunnerContractError("runtime config digest differs from approved scope")
+    config = PipelineConfig.load(os.fspath(_runtime_config_path()))
     config.assert_mode_allowed("integration")
     expected = {
         "panel.target_size": (config.panel.target_size, 200),
@@ -561,8 +663,10 @@ def validate_candidate_runtime(database_path: str | os.PathLike[str]):
 
 def _submission_key(authorized: AuthorizedRequest) -> str:
     return (
-        "real-study-v1:"
-        + authorized.approval_hash
+        "real-study-v2:"
+        + authorized.run_nonce
+        + ":"
+        + authorized.scope_digest
         + ":"
         + authorized.query_hash
         + ":200"
@@ -699,6 +803,23 @@ def _managed_run_in_database(
     return row[0] if row is not None else None
 
 
+def _managed_run_deadline(database_path: Path, run_id: str, config) -> datetime:
+    con = sqlite3.connect(database_path)
+    try:
+        row = con.execute(
+            "SELECT created_at FROM study_runs WHERE id=?", (run_id,)
+        ).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        raise RunnerContractError("managed run disappeared before deadline freeze")
+    try:
+        created_at = _aware_utc(row[0], "run created_at")
+    except AuthorizationError as exc:
+        raise RunnerContractError("managed run created_at is invalid") from exc
+    return created_at + timedelta(seconds=config.collection.time_limit_seconds)
+
+
 def _find_promoted_run(
     authorized: AuthorizedRequest, *, user_id: int
 ) -> tuple[str, Path] | None:
@@ -729,12 +850,24 @@ def prepare_managed_run(
     promoted = _find_promoted_run(authorized, user_id=user_id)
     if promoted is not None:
         run_id, database_path = promoted
-        return ManagedRun(run_id, database_path, validate_candidate_runtime(database_path))
+        config = validate_candidate_runtime(
+            database_path,
+            expected_config_digest=authorized.runtime_config_digest,
+        )
+        return ManagedRun(
+            run_id,
+            database_path,
+            config,
+            _managed_run_deadline(database_path, run_id, config),
+        )
 
     initialize_managed_database(
         authorized.database_path, user_id=user_id, now=now
     )
-    config = validate_candidate_runtime(authorized.database_path)
+    config = validate_candidate_runtime(
+        authorized.database_path,
+        expected_config_digest=authorized.runtime_config_digest,
+    )
     staging_request = replace(authorized, database_path=authorized.database_path)
     run_id = submit_formal_run(
         staging_request,
@@ -763,7 +896,12 @@ def prepare_managed_run(
                     "staging database has an unclosed SQLite sidecar"
                 )
         authorized.database_path.replace(destination)
-    return ManagedRun(run_id, destination, config)
+    return ManagedRun(
+        run_id,
+        destination,
+        config,
+        _managed_run_deadline(destination, run_id, config),
+    )
 
 
 class InterruptAfterDurableAnswers:
@@ -845,11 +983,20 @@ def wait_for_lease_recovery(
     *,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], datetime] | None = None,
-) -> None:
+    deadline_at: datetime | str | None = None,
+) -> bool:
     """Wait for the killed child claim to become recoverable; never mutate it."""
 
     clock = now or (lambda: datetime.now(timezone.utc))
+    deadline = (
+        None
+        if deadline_at is None
+        else _aware_utc(deadline_at, "run deadline")
+    )
     while True:
+        current = _aware_utc(clock(), "current time")
+        if deadline is not None and current >= deadline:
+            return False
         con = sqlite3.connect(database_path)
         try:
             row = con.execute(
@@ -860,12 +1007,15 @@ def wait_for_lease_recovery(
         if row is None:
             raise RunnerContractError("study run disappeared while waiting for lease")
         if not row[0]:
-            return
+            return True
         expires = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
-        remaining = (expires - clock().astimezone(timezone.utc)).total_seconds()
+        remaining = (expires - current).total_seconds()
         if remaining <= 0:
-            return
-        sleep(min(2.0, remaining))
+            return True
+        deadline_remaining = (
+            remaining if deadline is None else (deadline - current).total_seconds()
+        )
+        sleep(min(2.0, remaining, deadline_remaining))
 
 
 def _assert_isolated_active_run(database_path: Path, run_id: str | None = None) -> None:
@@ -887,13 +1037,46 @@ def _assert_isolated_active_run(database_path: Path, run_id: str | None = None) 
         )
 
 
+def _target_200_model_operation_limits(config) -> dict[str, int]:
+    return {
+        "query_plan": config.query_planner.max_tokens,
+        "query_plan_expand": config.query_planner.max_tokens,
+        "candidate_profile_batch": config.candidate_profile.max_output_tokens,
+        "persona_response": config.model.response_max_tokens,
+        "report_compose": config.model.report_max_tokens,
+    }
+
+
+def _build_target_200_dependencies(repo, config, clock):
+    from research.handlers import build_default_dependencies
+    from research.model_client import ModelClient
+
+    dependencies = build_default_dependencies(repo, config, clock)
+    operation_limits = _target_200_model_operation_limits(config)
+
+    def scoped_model_factory(bound_run_id, stage):
+        return ModelClient(
+            repository=repo,
+            config=config,
+            study_run_id=bound_run_id,
+            stage=stage,
+            now=clock.now,
+            operation_limits=operation_limits,
+        )
+
+    return replace(
+        dependencies,
+        model_client_factory=scoped_model_factory,
+    )
+
+
 def _run_formal_worker_child(
     authorized: AuthorizedRequest,
     run_id: str,
     config,
     interrupt_after: int | None,
 ) -> int:
-    from research.handlers import build_default_dependencies, build_handlers
+    from research.handlers import build_handlers
     from research.repository import StudyRepository
     from research.worker import ResearchWorker, SystemClock
 
@@ -902,7 +1085,7 @@ def _run_formal_worker_child(
     _assert_isolated_active_run(authorized.database_path, run_id)
     repo = StudyRepository(os.fspath(authorized.database_path))
     clock = SystemClock()
-    dependencies = build_default_dependencies(repo, config, clock)
+    dependencies = _build_target_200_dependencies(repo, config, clock)
     if interrupt_after is not None:
         original_factory = dependencies.model_client_factory
 
@@ -968,7 +1151,10 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
         if not database_path.is_file():
             raise RunnerContractError("managed child database is missing")
         authorized = replace(authorized, database_path=database_path)
-        config = validate_candidate_runtime(database_path)
+        config = validate_candidate_runtime(
+            database_path,
+            expected_config_digest=authorized.runtime_config_digest,
+        )
         return _run_formal_worker_child(
             authorized,
             args._child_run_id,
@@ -1019,8 +1205,22 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
         ]
         if interrupt_after is not None:
             command.extend(("--_interrupt-after", str(interrupt_after)))
+        remaining = (
+            managed.deadline_at - clock.now().astimezone(timezone.utc)
+        ).total_seconds()
+        if remaining <= 0:
+            return ChildResult(0, 78, "deadline")
         process = subprocess.Popen(command, cwd=authorized.collector_root)
-        exit_code = process.wait()
+        try:
+            exit_code = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            return ChildResult(process.pid, 78, "deadline")
         worker_result = "retry_wait" if exit_code == 76 else None
         return ChildResult(process.pid, exit_code, worker_result)
 
@@ -1035,7 +1235,9 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
             authorized.database_path, run_id
         ),
         wait_for_recovery=lambda run_id: wait_for_lease_recovery(
-            authorized.database_path, run_id
+            authorized.database_path,
+            run_id,
+            deadline_at=managed.deadline_at,
         ),
         audit=lambda run_id, _baseline: audit_real_study(
             authorized.database_path,
@@ -1043,6 +1245,8 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
             target=authorized.target,
             query=authorized.query,
         ),
+        deadline_at=managed.deadline_at,
+        now=clock.now,
     )
     print(
         json.dumps(
@@ -1066,18 +1270,68 @@ def authorize_request(
     approval_id: str,
     environ: Mapping[str, str] | None = None,
     ignored_path: Callable[[Path], bool] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> AuthorizedRequest:
     """Validate the real-cost gate before reading query, DB, config, or keys."""
 
     environment = os.environ if environ is None else environ
-    expected_approval = environment.get("MP_REAL_TEST_APPROVAL_ID", "").strip()
+    if environment.get("MP_RUN_TARGET_200_REAL_STUDY") != "1":
+        raise AuthorizationError("MP_RUN_TARGET_200_REAL_STUDY must be 1")
+    expected_approval = environment.get(
+        "MP_TARGET_200_REAL_STUDY_APPROVAL_ID", ""
+    ).strip()
     submitted_approval = approval_id.strip() if isinstance(approval_id, str) else ""
-    if not expected_approval or not submitted_approval or submitted_approval != expected_approval:
+    if (
+        not expected_approval
+        or not submitted_approval
+        or not hmac.compare_digest(submitted_approval, expected_approval)
+    ):
         raise AuthorizationError(
-            "--approval-id must exactly match non-empty MP_REAL_TEST_APPROVAL_ID"
+            "--approval-id must exactly match non-empty "
+            "MP_TARGET_200_REAL_STUDY_APPROVAL_ID"
         )
     if type(target) is not int or target != 200:
         raise AuthorizationError("target must be 200")
+
+    manifest_raw = environment.get(
+        "MP_TARGET_200_REAL_STUDY_APPROVAL_MANIFEST", ""
+    ).strip()
+    try:
+        manifest = json.loads(manifest_raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise AuthorizationError("target-200 approval manifest must be valid JSON") from exc
+    if not isinstance(manifest, dict) or set(manifest) != _TARGET_200_MANIFEST_FIELDS:
+        raise AuthorizationError("target-200 approval manifest fields are invalid")
+    if manifest.get("schema_version") != 1:
+        raise AuthorizationError("target-200 approval manifest version is invalid")
+    if manifest.get("purpose") != _TARGET_200_PURPOSE:
+        raise AuthorizationError("target-200 approval purpose is invalid")
+    if manifest.get("target") != 200 or manifest.get("limits") != _TARGET_200_LIMITS:
+        raise AuthorizationError("target-200 approval limits are invalid")
+    run_nonce = manifest.get("run_nonce")
+    if not isinstance(run_nonce, str) or _SAFE_RUN_NONCE.fullmatch(run_nonce) is None:
+        raise AuthorizationError("target-200 approval run nonce is invalid")
+    query_hash = manifest.get("query_sha256")
+    config_digest = manifest.get("runtime_config_sha256")
+    if (
+        not isinstance(query_hash, str)
+        or re.fullmatch(r"[0-9a-f]{64}", query_hash) is None
+        or not isinstance(config_digest, str)
+        or re.fullmatch(r"[0-9a-f]{64}", config_digest) is None
+    ):
+        raise AuthorizationError("target-200 approval digest is invalid")
+    pricing = manifest.get("pricing_snapshot")
+    if (
+        not isinstance(pricing, dict)
+        or set(pricing) != {"captured_at", "tikhub", "deepseek"}
+        or any(not isinstance(value, str) or not value.strip() for value in pricing.values())
+    ):
+        raise AuthorizationError("target-200 pricing snapshot is invalid")
+    _aware_utc(pricing["captured_at"], "pricing captured_at")
+    expires_at = _aware_utc(manifest.get("expires_at"), "approval expires_at")
+    current_time = (clock or (lambda: datetime.now(timezone.utc)))()
+    if _aware_utc(current_time, "current time") >= expires_at:
+        raise AuthorizationError("target-200 approval manifest has expired")
 
     root = Path(collector_root).resolve()
     local_root = (root / ".local").resolve()
@@ -1097,11 +1351,13 @@ def authorize_request(
     query = resolved_query.read_text(encoding="utf-8").strip()
     if not query:
         raise AuthorizationError("approved query file must contain a non-empty query")
-    approval_hash = _sha256_text(submitted_approval)
-    query_hash = _sha256_text(query)
-    database_path = output_root / (
-        ".staging-" + approval_hash[:16] + "-" + query_hash[:16] + ".sqlite"
-    )
+    if not hmac.compare_digest(_sha256_text(query), query_hash):
+        raise AuthorizationError("approved query differs from target-200 manifest")
+    actual_config_digest = _runtime_config_digest()
+    if not hmac.compare_digest(actual_config_digest, config_digest):
+        raise AuthorizationError("runtime config differs from target-200 manifest")
+    scope_digest = _sha256_text(_canonical_json(manifest))
+    database_path = output_root / (".staging-" + run_nonce + ".sqlite")
     return AuthorizedRequest(
         collector_root=root,
         query_file=resolved_query,
@@ -1109,8 +1365,10 @@ def authorize_request(
         output_root=output_root,
         query=query,
         target=target,
-        approval_hash=approval_hash,
         query_hash=query_hash,
+        scope_digest=scope_digest,
+        runtime_config_digest=config_digest,
+        run_nonce=run_nonce,
     )
 
 

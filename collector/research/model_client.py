@@ -381,6 +381,19 @@ def _safe_work_unit_hash(call_key: str) -> str:
     return hashlib.sha256(call_key.encode("utf-8")).hexdigest()
 
 
+def _conservative_input_token_reservation(body: Mapping[str, Any]) -> int:
+    """Reserve more than the UTF-8 byte ceiling plus protocol overhead."""
+
+    serialized = json.dumps(
+        body,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return len(serialized) + 512
+
+
 class _ProviderClientBase:
     """Shared retry/persistence loop; subclasses own HTTP shape and parsing."""
 
@@ -421,6 +434,8 @@ class _ProviderClientBase:
         parse: Callable[[Any, str, str], Any],
         success_usage: Callable[[Any], tuple[int, int, int]],
         failure_request_units: int,
+        reserved_input_tokens: int = 0,
+        reserved_output_tokens: int = 0,
     ) -> Any:
         call_key = _required_text(call_key, "call_key")
         request_hash = provider_request_hash(safe_request)
@@ -464,6 +479,8 @@ class _ProviderClientBase:
                     attempt_no,
                     started_at,
                     budget_config=self.config,
+                    reserved_input_tokens=reserved_input_tokens,
+                    reserved_output_tokens=reserved_output_tokens,
                 )
                 if not reservation["should_execute"]:
                     retry_completed = self.repository.get_completed_provider_result(
@@ -596,9 +613,22 @@ class ModelClient(_ProviderClientBase):
         api_key: str | None = None,
         model: str = "deepseek-v4-flash",
         now: Callable[[], Any] | None = None,
+        operation_limits: Mapping[str, int] | None = None,
     ) -> None:
         resolved_key = api_key if api_key is not None else ds_key.load_ds_key()
         self.model = _required_text(model, "model")
+        if operation_limits is None:
+            self.operation_limits = None
+        else:
+            if not isinstance(operation_limits, Mapping) or not operation_limits:
+                raise TypeError("operation_limits must be a non-empty mapping")
+            normalized_limits = {}
+            for operation, max_tokens in operation_limits.items():
+                normalized_operation = _required_text(operation, "operation limit")
+                if type(max_tokens) is not int or max_tokens <= 0:
+                    raise ValueError("operation max_tokens must be a positive integer")
+                normalized_limits[normalized_operation] = max_tokens
+            self.operation_limits = MappingProxyType(normalized_limits)
         super().__init__(
             repository=repository,
             config=config,
@@ -689,6 +719,12 @@ class ModelClient(_ProviderClientBase):
     def generate_json(self, request: ModelRequest) -> ModelResult:
         if not isinstance(request, ModelRequest):
             raise TypeError("request must be a ModelRequest")
+        if self.operation_limits is not None:
+            approved_max_tokens = self.operation_limits.get(request.operation)
+            if approved_max_tokens is None:
+                raise ValueError("model operation is outside the approved scope")
+            if request.max_tokens != approved_max_tokens:
+                raise ValueError("model operation max_tokens differs from approved scope")
         safe_request: dict[str, Any] = {
             "max_tokens": request.max_tokens,
             "messages": [dict(message) for message in request.messages],
@@ -783,4 +819,6 @@ class ModelClient(_ProviderClientBase):
                 result.output_tokens,
             ),
             failure_request_units=0,
+            reserved_input_tokens=_conservative_input_token_reservation(body),
+            reserved_output_tokens=request.max_tokens,
         )

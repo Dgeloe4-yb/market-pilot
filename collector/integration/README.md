@@ -1,27 +1,56 @@
-# 真实 TikHub + DeepSeek smoke
+# 真实 TikHub + DeepSeek 验证
 
-这三个 `unittest` 模块共同描述一份共享、幂等的真实成本单元，不是三份独立 smoke。任一 live 模块先运行，都会复用同一个批准标识哈希目录、SQLite 和成功回执；成功后其余模块只验证各自切片，不会再次调用供应商。
+本目录有两条用途和成本完全不同的真实验证链路。两者使用不同的授权命名空间，不能互相放行。
 
-## 成本门
+## 1. Tiny smoke（最多 1–3 个 Persona）
 
-运行前必须同时满足：
+串行执行：
 
-- `MP_RUN_REAL_INTEGRATION=1`
-- `MP_REAL_TEST_APPROVAL_ID` 是用户在看到当次测试范围、停止条件、预计调用内容、当时有效的 TikHub/DeepSeek 单价，以及按本页硬上限计算的预计最大成本后给出的非空批准标识
-
-批准只对展示价格时的单次范围有效；若供应商价格或调用上限变化，必须重新展示有效单价和预计最大成本，并取得新的批准标识，不能沿用旧批准。
-
-任一变量缺失时，三个 live case 都只报告：
-
-```text
-NOT RUN: real API approval gate is closed
+```powershell
+python -m unittest integration.test_real_rednote_client integration.test_real_model_client integration.test_real_pipeline_smoke -v
 ```
 
-双门检查发生在凭据加载、输出目录、数据库和 HTTP 客户端初始化之前。门打开后仍会 fail closed 检查 `TIKHUB_KEY` 和现有 DeepSeek key loader；密钥不会打印，也不会写入数据库或回执。
+真实调用需要同时设置：
 
-## 正式链路
+- `MP_RUN_REAL_INTEGRATION=1`
+- `MP_REAL_TEST_APPROVAL_ID=<本次 tiny smoke 的批准标识>`
 
-smoke 使用正式研究链路，而不是绕过 Worker 直接串接客户端：
+默认关闭时，3 个 live case 会以 `NOT RUN: real API approval gate is closed` 跳过；离线合同测试仍会运行。Tiny smoke 的成本范围由该测试自己的 `SCOPE_LIMITS` 控制，不能用于批准下面的 200 人 Runner。
+
+## 2. Target-200 正式 Runner
+
+入口：
+
+```powershell
+python integration/run_real_study.py `
+  --query-file .local/real-study/approved-query.txt `
+  --target 200 `
+  --approval-id <本次批准标识> `
+  --output-locale zh-CN
+```
+
+正式 Runner 必须使用独立环境变量：
+
+- `MP_RUN_TARGET_200_REAL_STUDY=1`
+- `MP_TARGET_200_REAL_STUDY_APPROVAL_ID=<本次批准标识>`
+- `MP_TARGET_200_REAL_STUDY_APPROVAL_MANIFEST=<单行 JSON>`
+
+批准清单必须精确绑定：
+
+- `purpose=market-pilot-target-200-real-study`
+- 原始 Query 的 SHA-256
+- `target=200`
+- TikHub 最多 600 次
+- DeepSeek 最多 260 次
+- DeepSeek 输入 Token 最多 3,000,000
+- DeepSeek 输出 Token 最多 1,500,000
+- 全 Run 最长 1,800 秒
+- `config/realtime_pipeline.v3.json` 的 SHA-256
+- 当次 TikHub/DeepSeek 价格快照、批准有效期和随机 32 位十六进制 `run_nonce`
+
+Runner 会在读取 Query、创建输出目录、打开数据库、加载凭据或构造 Provider 客户端之前，先检查独立开关、批准标识、用途、静态硬上限和有效期。随后才读取 Query 与 v3 配置并核对摘要。批准标识及其哈希不会写入文件名、SQLite 或 checkpoint；持久化恢复使用非秘密 `run_nonce`、Query 摘要、授权范围摘要和配置摘要。
+
+## 正式链路与硬停止
 
 ```text
 PreflightService
@@ -31,53 +60,28 @@ PreflightService
   -> report_ready
 ```
 
-候选配置明确允许 `integration`，仍拒绝未经校准的 `production`；`fixture` 不能写入正式实时 Persona。smoke 不伪造 `calibrated` 状态，也不修改产品配置文件。
+- 数据库必须严格包含 migrations 001–008。
+- 仅允许 REDnote 图文帖子；客户端使用图文搜索/详情契约，并对视频结果再次拒绝。
+- 正式 DeepSeek operation 白名单只有 `query_plan`、`query_plan_expand`、`candidate_profile_batch`、`persona_response`、`report_compose`，每项 `max_tokens` 必须与已批准 v3 配置完全一致。
+- 每次 DeepSeek HTTP 前，在同一 SQLite reservation 事务中保守预留输入 Token 和该请求的最大输出 Token；当前用量加预留量超过硬上限时，不发送 HTTP。
+- 每次 Provider reservation 都以 Run 的 `created_at + 1800 秒` 检查截止时间。父 Runner 在启动子进程、等待 lease 和等待子进程时也检查同一 deadline；到期后不再启动新调用并生成 incomplete checkpoint。
+- Provider 鉴权、余额/配额、全局故障、硬预算、deadline、结构错误或用户取消都会停止；不自动回退 Mock。
 
-本次研究的配置目标仍是 200 个 Persona；为控制真实 smoke 成本，受保护的 REDnote 客户端只投影最多 1 位作者和 2 位评论者，因此本次 `panel_actual` 必须在 1 至 3 之间。样本不足会明确反映在回执中，不会自动补 Mock。
+## 隔离、恢复与验收
 
-## 单次批准的硬上限
+- Query、SQLite、checkpoint 和回执只能写入 Git 已忽略的 `collector/.local/real-study/`。
+- 每个批准清单的 `run_nonce` 对应一个 staging DB；创建 Run 后原子移动到 `<run_id>/study.sqlite`。
+- 相同清单只恢复同一 Run；Provider `call_key`、`provider_calls`、`usage_ledger` 和 cache 共同防止恢复后重复逻辑付费。
+- `report_ready` 只有在真实 Panel、成功 Persona response、报告分母、Finding 链接和证据归属全部通过数据库审计后才算成功；未达到 200 必须明确标为 incomplete，不能用 Mock 补齐。
+- 任何 live-provider 运行前都要重新向用户展示本次 Query、价格快照、全部硬上限和停止条件，并取得当次明确批准。
 
-- TikHub HTTP attempt：search 1、post detail 最多 2、comments page 最多 1、account 最多 5，总计最多 9。
-- DeepSeek HTTP attempt：Query Planner 1、Persona response 最多 3、report 1，总计最多 5。
-- candidate config overlay 将 provider/model `max_retries` 设为 0，并将并发收紧为 1。
-- Persona batch 在首个 timeout 或 provider error 时立即抛出并停止；不会继续后续 Persona 的 reservation 或 HTTP。该 fail-fast 仅属于真实 smoke 的成本边界，不改变生产 `ResponseService` 的部分失败语义。
-- 每次 HTTP 前，SQLite 计数器使用短 `BEGIN IMMEDIATE` 事务原子检查 provider、operation、call_key、请求指纹、分类上限和供应商总上限；不同逻辑调用可独立执行，同一逻辑调用不能重复付费。
-- 只处理结构化字段和文本；不调用多模态、OCR、转写、Embedding、向量或混合检索，也不自动回退 Mock。
+## 离线验证
 
-## 数据库核账回执
-
-只有数据库中的 run 达到 `report_ready`，且以下核账全部通过，才会生成成功回执：
-
-- `execution_mode=integration`，run 关联正式 report；
-- 每个受保护 HTTP attempt 逐行 JOIN 到唯一的 `provider_calls` 和 `usage_ledger`，provider、operation、attempt_no、final_status 必须一致；
-- 每次 TikHub `request_units` 必须精确为 1；每次 DeepSeek input/output tokens 必须与该次受保护 HTTP 响应和 provider call 精确一致；
-- panel 目标为 200、实际 1 至 3，所有 panel response 均为成功；
-- report version、finding、response/evidence link 完整；
-- 每个 real Persona 的全部 PVE evidence 都必须闭合到该 Persona 的同一真实账号，要求 `invalid_count=0` 且 `total=valid`，并至少包含一项账号元数据和一项本人表达；
-- screening checkpoint 明确 `used_mock=false`。
-
-回执还固定批准、查询、候选配置、数据库 schema 和 smoke 实现的 SHA-256 摘要。复用已有成功回执时会从数据库重新计算并做精确比较；损坏或过期的回执会被拒绝，且不会因此加载密钥或重新付费。
-
-失败时只写安全错误码、run 状态、attempt 与 usage 聚合，不写供应商响应、真实用户内容、密钥或异常原文。失败 lock 会保留，防止同一批准标识自动重跑；申请新批准前必须先报告已有 attempt 和成本。
-
-## 模块职责
-
-- `test_real_rednote_client.py`：验证 search/detail/comments/account attempt，以及真实 Persona 的账号—内容身份链。
-- `test_real_model_client.py`：验证 Query Planner、1 至 3 个成功 Persona response、report 和 token 账本。
-- `test_real_pipeline_smoke.py`：运行正式 Worker、migration 001–005、显式 operation guard、Persona batch fail-fast、逐行账本核对、全量 PVE 身份闭环、原子限额、幂等回执、取消零 HTTP 和安全失败锁；其中 8 个离线合同测试不需要真实门或凭据。
-
-## 固定串行命令
-
-必须从 `collector` 目录串行运行，不要并行执行，也不要拆成不同批准标识：
+以下命令不会打开真实 Provider 闸门：
 
 ```powershell
+python test_real_study_runner.py
 python -m unittest integration.test_real_rednote_client integration.test_real_model_client integration.test_real_pipeline_smoke -v
 ```
 
-默认关闭真实门时，预期共 11 项：8 个离线合同测试通过，3 个 live case 以上述完全相同的原因跳过。
-
-输出只写入仓库内已忽略的 `.local/integration/<approval-id-sha256-prefix>/`。路径不包含原始批准标识；SQLite 可能包含真实公开响应，只能留在 ignored 本地输出中，不得提交 Git。
-
-## 停止条件
-
-任一超时、供应商错误、密钥错误、结构错误、限额耗尽、数据库核账不一致或用户取消都会停止，不自动 Mock，也不继续新的 HTTP。成功后同一批准标识只复用经数据库验证的回执；失败后必须报告实际 attempt/usage，再取得新的批准标识。
+离线验证必须覆盖授权先行、配置摘要、operation 白名单、deadline、原子预算预留、独立数据库、进程重启、幂等 replay 和失败回执。
