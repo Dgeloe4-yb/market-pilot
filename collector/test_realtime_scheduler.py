@@ -406,6 +406,52 @@ class RealtimeSchedulerTests(unittest.TestCase):
             ExpandDirections(slot_count=5, expansion_round=2),
         )
 
+    def test_persisted_expansion_retry_reuses_its_round_and_open_slots(self):
+        base = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                f"d{index}": direction(index, exhausted=True)
+                for index in range(1, 4)
+            },
+            "direction_history": [
+                {
+                    "direction_id": f"d{index}",
+                    "keyword": f"方向{index}",
+                    "priority": index,
+                    "status": "exhausted",
+                }
+                for index in range(1, 4)
+            ],
+            "post_state": {},
+            "candidate_profile_state": {},
+            "planner_exhausted": False,
+            "expansion_round": 1,
+        }
+        due = {
+            **work("direction_expansion", "cooling_down"),
+            "retry_cycle": 1,
+            "transient_failure_count": 1,
+            "next_retry_at": NOW,
+            "last_safe_failure_class": "transient_failure",
+        }
+        recovered = {
+            **work("direction_expansion", "ready"),
+            "retry_cycle": 2,
+        }
+
+        for expansion_work in (due, recovered):
+            with self.subTest(status=expansion_work["status"]):
+                state = {
+                    **base,
+                    "work_unit_state": {
+                        "direction-expansion:2": expansion_work,
+                    },
+                }
+                self.assertEqual(
+                    select_next_action(state, config(), NOW),
+                    ExpandDirections(slot_count=5, expansion_round=2),
+                )
+
     def test_five_exhausted_history_directions_request_five_active_slots(self):
         state = {
             "provisional_persona_ids": [],

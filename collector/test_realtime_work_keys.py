@@ -248,6 +248,23 @@ class WorkKeyTests(unittest.TestCase):
                 "direction_expansion", "ready"
             )
 
+        def multiple_nonterminal_expansions(state):
+            state["expansion_round"] = 1
+            state["work_unit_state"]["direction-expansion:1"] = work(
+                "direction_expansion", "ready"
+            )
+            state["work_unit_state"]["direction-expansion:2"] = work(
+                "direction_expansion", "cooling_down"
+            )
+            state["work_unit_state"]["direction-expansion:2"].update(
+                {
+                    "retry_cycle": 1,
+                    "transient_failure_count": 1,
+                    "next_retry_at": "2026-07-28T08:01:00Z",
+                    "last_safe_failure_class": "transient_failure",
+                }
+            )
+
         def active_direction_without_immediate_work(state):
             candidate_work_id = next(
                 work_id
@@ -273,6 +290,7 @@ class WorkKeyTests(unittest.TestCase):
             comment_source_without_page,
             author_source_with_page,
             expansion_round_mismatch,
+            multiple_nonterminal_expansions,
             active_direction_without_immediate_work,
             soft_paused_direction_without_soft_work,
         )

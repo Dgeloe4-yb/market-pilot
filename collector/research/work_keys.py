@@ -203,6 +203,18 @@ def validate_work_graph(state: dict) -> dict[str, WorkReference]:
     references = {
         work_id: parse_work_key(work_id) for work_id in work_units
     }
+    nonterminal_expansions = [
+        work_id
+        for work_id, reference in references.items()
+        if (
+            reference.kind == "direction_expansion"
+            and isinstance(work_units.get(work_id), dict)
+            and work_units[work_id].get("status")
+            in _NONTERMINAL_WORK_STATUSES
+        )
+    ]
+    if len(nonterminal_expansions) > 1:
+        raise ValueError("multiple nonterminal expansion work units")
     for work_id, reference in references.items():
         work = work_units[work_id]
         if not isinstance(work, dict) or work.get("kind") != reference.kind:

@@ -282,8 +282,26 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
                     work_id,
                 )
             )
+
+    history = state.get("direction_history")
+    if not isinstance(history, (list, tuple)):
+        raise TypeError("direction_history must be a sequence")
+    max_directions = int(config.query_planner.max_directions)
+    active_count = sum(
+        1 for item in history
+        if isinstance(item, dict) and item.get("status") == "active"
+    )
+    active_slots = max(0, max_directions - active_count)
     if ready:
-        return ExecuteWork(sorted(ready, key=_work_sort_key)[0][0])
+        work_id, work = sorted(ready, key=_work_sort_key)[0]
+        if work["kind"] == "direction_expansion":
+            if active_slots < 1:
+                raise ValueError("expansion work has no available slot")
+            return ExpandDirections(
+                slot_count=active_slots,
+                expansion_round=references[work_id].expansion_round,
+            )
+        return ExecuteWork(work_id)
     cooling_expansion = [
         available_at
         for work_id, work in work_units.items()
@@ -298,15 +316,6 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
     if cooling_expansion:
         return RetryLater(min(cooling_expansion))
 
-    history = state.get("direction_history")
-    if not isinstance(history, (list, tuple)):
-        raise TypeError("direction_history must be a sequence")
-    max_directions = int(config.query_planner.max_directions)
-    active_count = sum(
-        1 for item in history
-        if isinstance(item, dict) and item.get("status") == "active"
-    )
-    active_slots = max(0, max_directions - active_count)
     if active_slots and not state.get("planner_exhausted", False):
         return ExpandDirections(
             slot_count=active_slots,
