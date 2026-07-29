@@ -36,7 +36,7 @@ from research.query_planner import (
     SearchDirection,
     TargetConstraint,
 )
-from research.scheduler import ExpandDirections, select_next_action
+from research.scheduler import ExecuteWork, ExpandDirections, select_next_action
 from research.work_keys import parse_work_key
 
 
@@ -1519,6 +1519,46 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "soft_paused",
         )
 
+    def test_next_search_page_content_failure_clears_frontier_and_resumes_other_direction(self):
+        failure = ProviderError("invalid_response", False, "invalid_response")
+        query_plan = plan(keywords=("keyword-1", "keyword-2"))
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            search_results={("keyword-1", "page-2"): failure},
+            query_plan=query_plan,
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = "keyword-1"
+        state["direction_state"]["direction-1"].update(
+            {
+                "search_cursor": "page-2",
+                "search_pages": 1,
+                "frontier_has_more": True,
+            }
+        )
+        state["work_unit_state"]["search:direction-1:1"] = (
+            state["work_unit_state"].pop("search:direction-1:0")
+        )
+        self._add_second_search_direction(state)
+
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "search:direction-1:1",
+            target=200,
+        )
+
+        restarted = CollectionCheckpoint.from_dict(state).to_dict()
+        direction = restarted["direction_state"]["direction-1"]
+        self.assertTrue(direction["source_exhausted"])
+        self.assertIsNone(direction["search_cursor"])
+        self.assertFalse(direction["frontier_has_more"])
+        self.assertEqual(
+            select_next_action(restarted, ctx.config, NOW),
+            ExecuteWork("search:direction-2:0"),
+        )
+
     def test_half_open_global_failure_closes_before_action_required(self):
         failure = ProviderError(
             "authentication_failed", False, "authentication_failed"
@@ -2238,6 +2278,42 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(direction["frontier_post_ids"], [])
         self.assertTrue(direction["source_exhausted"])
         self.assertEqual(state["direction_history"][0]["status"], "exhausted")
+
+    def test_hard_constraint_ineligible_profiles_retire_after_two_zero_yield_posts(self):
+        posts = tuple(
+            post(
+                f"post-{index}",
+                f"author-{index}",
+                f"expression {index}",
+            )
+            for index in range(1, 4)
+        )
+        query_plan = plan(
+            constraint=TargetConstraint("age", "range", "25-35")
+        )
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=posts,
+            details={item.source_post_id: item for item in posts},
+            comment_pages={},
+            target=200,
+            query_plan=query_plan,
+            cohort_eligibility="unknown",
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["planner_exhausted"] = True
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        direction = result.checkpoint.direction_state["direction-1"]
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(result.checkpoint.provisional_persona_ids, ())
+        self.assertEqual(direction["usable_unique_personas"], 0)
+        self.assertEqual(direction["processed_post_ids"], ["post-1", "post-2"])
+        self.assertEqual(
+            [call for call in rednote.calls if call[0] == "fetch_post"],
+            [("fetch_post", "post-1"), ("fetch_post", "post-2")],
+        )
 
     def test_post_author_profile_does_not_count_as_comment_page_gain(self):
         detail = post("post-1", "author-1", "作者的真实表达")

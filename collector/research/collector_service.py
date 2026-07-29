@@ -1012,6 +1012,7 @@ class RealtimeCollector:
                             direction_id
                         ]
                         direction_state["search_cursor"] = None
+                        direction_state["frontier_has_more"] = False
                         direction_state["source_exhausted"] = True
                     elif work["kind"] == "post":
                         reference = parse_work_key(work_id)
@@ -2974,9 +2975,6 @@ class RealtimeCollector:
                 },
             }
         )
-        credit_usable_account(
-            state, candidate.source_account_id, direction_id
-        )
         eligible = (
             not self.query_plan.target_constraints
             or len(verified_constraints)
@@ -2988,6 +2986,9 @@ class RealtimeCollector:
             and len(state["provisional_persona_ids"]) < target
         ):
             state["provisional_persona_ids"].append(persona_id)
+            credit_usable_account(
+                state, candidate.source_account_id, direction_id
+            )
         if deferred_stop is not None:
             raise deferred_stop
 
