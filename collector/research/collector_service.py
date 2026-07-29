@@ -41,7 +41,11 @@ from .scheduler import (
     select_next_action,
     select_next_work,
 )
-from .work_keys import parse_work_key, safe_fragment as _safe_fragment
+from .work_keys import (
+    parse_work_key,
+    safe_fragment as _safe_fragment,
+    validate_work_graph,
+)
 
 
 COLLECTING_ENVELOPE_SCHEMA_VERSION = 3
@@ -332,8 +336,6 @@ class CollectionCheckpoint:
 
         if not isinstance(self.work_unit_state, dict):
             raise TypeError("work_unit_state must be an object")
-        soft_work_direction_ids = set()
-        immediate_work_direction_ids = set()
         for work_key, state in self.work_unit_state.items():
             if (
                 not isinstance(work_key, str)
@@ -368,53 +370,6 @@ class CollectionCheckpoint:
                     or state["last_safe_failure_class"] is not None
                 ):
                     raise ValueError("soft-paused comment work is invalid")
-                try:
-                    _kind, _direction_id, post_and_page = work_key.split(
-                        ":", 2
-                    )
-                    post_id, page_text = post_and_page.rsplit(":", 1)
-                    post = self.post_state[post_id]
-                except (KeyError, ValueError):
-                    raise ValueError(
-                        "soft-paused comment work has no post state"
-                    ) from None
-                if (
-                    int(page_text) != post["comment_pages"]
-                    or not post["has_more"]
-                    or post["comment_cursor"] is None
-                    or post["last_page_gain"] <= 0
-                ):
-                    raise ValueError(
-                        "soft-paused comment work is not resumable"
-                    )
-                soft_work_direction_ids.add(_direction_id)
-            if state["status"] in {"ready", "cooling_down"}:
-                if state["kind"] in {"search", "post", "comments"}:
-                    try:
-                        _kind, work_direction_id, _remainder = work_key.split(
-                            ":", 2
-                        )
-                    except ValueError:
-                        raise ValueError(
-                            "direction work key is invalid"
-                        ) from None
-                    immediate_work_direction_ids.add(work_direction_id)
-                elif state["kind"] == "candidate_profile":
-                    pending = [
-                        profile_state["pending_profile"]
-                        for profile_state in self.candidate_profile_state.values()
-                        if isinstance(
-                            profile_state.get("pending_profile"), dict
-                        )
-                        and profile_state["pending_profile"].get(
-                            "work_unit_id"
-                        )
-                        == work_key
-                    ]
-                    if len(pending) == 1:
-                        immediate_work_direction_ids.add(
-                            pending[0]["direction_id"]
-                        )
             for field_name in ("retry_cycle", "transient_failure_count"):
                 if type(state[field_name]) is not int or state[field_name] < 0:
                     raise ValueError("work unit counter is invalid")
@@ -438,15 +393,6 @@ class CollectionCheckpoint:
                 raise ValueError(
                     f"{status.replace('_', '-')} direction source is not exhausted"
                 )
-            if status == "active" and direction_id not in (
-                immediate_work_direction_ids
-            ):
-                raise ValueError("active direction has no immediate work")
-            if status == "soft_paused" and (
-                direction_id not in soft_work_direction_ids
-                or direction_id in immediate_work_direction_ids
-            ):
-                raise ValueError("soft-paused direction state is invalid")
 
         if not isinstance(self.provider_circuit_state, dict):
             raise TypeError("provider_circuit_state must be an object")
@@ -454,6 +400,7 @@ class CollectionCheckpoint:
             if not isinstance(provider, str) or not provider:
                 raise ValueError("provider circuit key is invalid")
             validate_circuit(circuit)
+        validate_work_graph(self.to_dict())
 
     def validate_active_direction_limit(self, max_directions: int) -> None:
         if type(max_directions) is not int or max_directions < 1:
@@ -877,6 +824,10 @@ class RealtimeCollector:
             ) from exc
 
     def _execute_v4_work(self, ctx, state, work_id, target):
+        references = validate_work_graph(state)
+        reference = references.get(work_id)
+        if reference is None:
+            raise ValueError("scheduled work reference is missing")
         work = state["work_unit_state"].get(work_id)
         if not isinstance(work, dict):
             raise RuntimeError("scheduled work unit is missing")
@@ -886,7 +837,8 @@ class RealtimeCollector:
             raise RuntimeError("scheduled work unit is not executable")
         provider = (
             "deepseek"
-            if work["kind"] in {"candidate_profile", "direction_expansion"}
+            if reference.kind
+            in {"candidate_profile", "direction_expansion"}
             else "tikhub"
         )
         authorization = authorize_circuit_probe(
@@ -1083,8 +1035,9 @@ class RealtimeCollector:
             state["direction_state"][direction_id]["source_exhausted"] = True
 
     def _execute_v4_search(self, ctx, state, work_id) -> None:
-        _kind, direction_id, page_text = work_id.split(":", 2)
-        page_no = int(page_text)
+        reference = parse_work_key(work_id)
+        direction_id = reference.direction_id
+        page_no = reference.page_no
         direction = next(
             item
             for item in state["direction_history"]
@@ -1152,7 +1105,9 @@ class RealtimeCollector:
             ] = self._ready_work("search")
 
     def _execute_v4_post(self, ctx, state, work_id, target) -> None:
-        _kind, direction_id, post_id = work_id.split(":", 2)
+        reference = parse_work_key(work_id)
+        direction_id = reference.direction_id
+        post_id = reference.post_id
         cycle = state["work_unit_state"][work_id]["retry_cycle"]
         (detail, author), call_id, call_key = self._provider_direction_call(
             ctx,
@@ -1223,10 +1178,12 @@ class RealtimeCollector:
             ] = self._ready_work("comments")
 
     def _execute_v4_comments(self, ctx, state, work_id, target) -> None:
-        _kind, direction_id, post_and_page = work_id.split(":", 2)
-        post_id, page_text = post_and_page.rsplit(":", 1)
+        reference = parse_work_key(work_id)
+        direction_id = reference.direction_id
+        post_id = reference.post_id
+        page_no = reference.page_no
         post_state = state["post_state"][post_id]
-        if int(page_text) != post_state["comment_pages"]:
+        if page_no != post_state["comment_pages"]:
             raise RuntimeError("comment work page does not match checkpoint")
         loader = getattr(self.evidence_service, "snapshot_for_post", None)
         if not callable(loader):

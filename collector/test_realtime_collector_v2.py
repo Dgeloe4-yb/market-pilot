@@ -1405,6 +1405,28 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         ):
             CollectionCheckpoint.from_dict(payload)
 
+    def test_corrupt_work_graph_fails_before_provider_call(self):
+        collector, ctx, _repo, rednote, _evidence, _personas, profiler = build(
+            summaries=(), details={}, target=200
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
+        checkpoint["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "completed"
+        checkpoint["work_unit_state"][
+            "post:direction-1:ghost-post"
+        ] = RealtimeCollector._ready_work("post")
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        with self.assertRaises(ValueError):
+            collector.collect(ctx)
+
+        self.assertEqual(rednote.calls, [])
+        self.assertEqual(profiler.calls, [])
+
     def test_checkpoint_v4_rejects_exhausted_direction_with_open_search_source(self):
         payload = valid_v4_checkpoint()
         payload["direction_history"][0]["status"] = "exhausted"
@@ -1420,6 +1442,8 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
 
     def _comment_resume_state(self, *, pages, usable, cursor, work_status):
         state = valid_v4_checkpoint()
+        if work_status == "soft_paused":
+            state["direction_history"][0]["status"] = "soft_paused"
         state["direction_state"]["direction-1"].update(
             {
                 "processed_post_ids": ["post-1"],

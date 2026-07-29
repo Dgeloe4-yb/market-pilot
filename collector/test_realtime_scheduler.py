@@ -65,6 +65,16 @@ def work(kind, status="ready"):
     }
 
 
+def cooling_search(next_retry_at):
+    return {
+        **work("search", "cooling_down"),
+        "retry_cycle": 1,
+        "transient_failure_count": 1,
+        "next_retry_at": next_retry_at,
+        "last_safe_failure_class": "transient_failure",
+    }
+
+
 def soft_paused_action_state(*, planner_exhausted=True):
     return {
         "provisional_persona_ids": [],
@@ -181,6 +191,9 @@ class RealtimeSchedulerTests(unittest.TestCase):
                     "status": "active",
                 }
             )
+            state["work_unit_state"][f"search:{direction_id}:0"] = (
+                cooling_search(f"2026-07-28T08:{10 + index}:00Z")
+            )
 
         self.assertEqual(
             select_next_action(state, config(), NOW),
@@ -262,6 +275,32 @@ class RealtimeSchedulerTests(unittest.TestCase):
             TargetReached(),
         )
 
+    def test_scheduler_rejects_ghost_work_reference(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                "d1": direction(1, exhausted=True),
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "猫咪软便",
+                    "priority": 1,
+                    "status": "active",
+                }
+            ],
+            "post_state": {},
+            "candidate_profile_state": {},
+            "work_unit_state": {
+                "comments:d1:ghost-post:0": work("comments"),
+            },
+            "planner_exhausted": True,
+            "expansion_round": 0,
+        }
+
+        with self.assertRaises(ValueError):
+            select_next_action(state, config(), NOW)
+
     def test_transient_d04_does_not_block_ready_d05(self):
         state = {
             "provisional_persona_ids": [],
@@ -315,7 +354,7 @@ class RealtimeSchedulerTests(unittest.TestCase):
         state = {
             "provisional_persona_ids": [],
             "direction_state": {
-                f"d{index}": direction(index) for index in range(1, 6)
+                f"d{index}": direction(index) for index in range(1, 3)
             },
             "direction_history": [
                 {
@@ -324,26 +363,12 @@ class RealtimeSchedulerTests(unittest.TestCase):
                     "priority": index,
                     "status": "active",
                 }
-                for index in range(1, 6)
+                for index in range(1, 3)
             ],
             "post_state": {},
             "work_unit_state": {
-                "search:d01:0": {
-                    "kind": "search",
-                    "status": "cooling_down",
-                    "retry_cycle": 1,
-                    "transient_failure_count": 1,
-                    "next_retry_at": "2026-07-28T08:02:00Z",
-                    "last_safe_failure_class": "transient_failure",
-                },
-                "search:d02:0": {
-                    "kind": "search",
-                    "status": "cooling_down",
-                    "retry_cycle": 1,
-                    "transient_failure_count": 1,
-                    "next_retry_at": "2026-07-28T08:01:00Z",
-                    "last_safe_failure_class": "transient_failure",
-                },
+                "search:d1:0": cooling_search("2026-07-28T08:02:00Z"),
+                "search:d2:0": cooling_search("2026-07-28T08:01:00Z"),
             },
             "planner_exhausted": True,
             "expansion_round": 1,
@@ -429,7 +454,12 @@ class RealtimeSchedulerTests(unittest.TestCase):
             },
             "direction_history": history,
             "post_state": {},
-            "work_unit_state": {},
+            "work_unit_state": {
+                f"search:d{index}:0": cooling_search(
+                    f"2026-07-28T08:{10 + index}:00Z"
+                )
+                for index in range(1, 5)
+            },
             "planner_exhausted": False,
             "expansion_round": 2,
         }
@@ -461,14 +491,10 @@ class RealtimeSchedulerTests(unittest.TestCase):
             "direction_history": history,
             "post_state": {},
             "work_unit_state": {
-                "search:d1:1": {
-                    "kind": "search",
-                    "status": "cooling_down",
-                    "retry_cycle": 1,
-                    "transient_failure_count": 1,
-                    "next_retry_at": "2026-07-28T08:10:00Z",
-                    "last_safe_failure_class": "transient_failure",
-                }
+                f"search:d{index}:0": cooling_search(
+                    f"2026-07-28T08:{9 + index}:00Z"
+                )
+                for index in range(1, 6)
             },
             "planner_exhausted": False,
             "expansion_round": 3,
@@ -569,7 +595,7 @@ class RealtimeSchedulerTests(unittest.TestCase):
 
         with self.assertRaisesRegex(
             ValueError,
-            "planner is not exhausted",
+            "active direction has no immediate work",
         ):
             select_next_action(state, config(), NOW)
 

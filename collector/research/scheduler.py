@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from functools import cmp_to_key
 from typing import Literal
 
+from .work_keys import validate_work_graph
+
 
 @dataclass(frozen=True)
 class WorkUnit:
@@ -245,6 +247,7 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
     if len(set(state.get("provisional_persona_ids") or ())) >= target:
         return TargetReached()
 
+    references = validate_work_graph(state)
     canonical_now = _canonical_time(now)
     work_units = state.get("work_unit_state")
     if not isinstance(work_units, dict):
@@ -270,12 +273,8 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         elif status == "soft_paused":
             if work.get("kind") != "comments":
                 raise ValueError("only comment work can be soft paused")
-            try:
-                _kind, _direction_id, post_and_page = work_id.split(":", 2)
-                post_id, _page = post_and_page.rsplit(":", 1)
-                post = state["post_state"][post_id]
-            except (KeyError, ValueError):
-                raise ValueError("soft-paused comment work is invalid") from None
+            reference = references[work_id]
+            post = state["post_state"][reference.post_id]
             soft_paused.append(
                 (
                     -int(post["last_page_gain"]),

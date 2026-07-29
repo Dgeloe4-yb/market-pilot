@@ -15,6 +15,24 @@ WorkKind = Literal[
     "candidate_profile",
     "direction_expansion",
 ]
+_PENDING_PROFILE_FIELDS = frozenset(
+    {
+        "work_unit_id",
+        "direction_id",
+        "post_id",
+        "candidate_id",
+        "display_name",
+        "post_evidence_ref",
+        "expression_context_refs",
+        "allowed_evidence_refs",
+        "account_snapshot_id",
+        "account_evidence_id",
+        "source_kind",
+        "comment_page_no",
+    }
+)
+_NONTERMINAL_WORK_STATUSES = frozenset({"ready", "cooling_down"})
+_TERMINAL_WORK_STATUSES = frozenset({"completed", "exhausted"})
 
 
 @dataclass(frozen=True)
@@ -95,3 +113,234 @@ def parse_work_key(work_id: str) -> WorkReference:
             expansion_round=_canonical_integer(parts[1], minimum=1),
         )
     raise ValueError("work key family is unsupported")
+
+
+def _require_mapping(state: dict, field: str) -> dict:
+    value = state.get(field)
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be an object")
+    return value
+
+
+def _validate_pending_profiles(
+    state: dict,
+    references: dict[str, WorkReference],
+) -> tuple[dict[str, tuple[str, dict]], set[str]]:
+    directions = _require_mapping(state, "direction_state")
+    posts = _require_mapping(state, "post_state")
+    profiles = state.get("candidate_profile_state", {})
+    if not isinstance(profiles, dict):
+        raise ValueError("candidate_profile_state must be an object")
+    work_units = _require_mapping(state, "work_unit_state")
+    pending_by_work: dict[str, tuple[str, dict]] = {}
+    pending_directions: set[str] = set()
+    for account_id, profile_state in profiles.items():
+        if not isinstance(account_id, str) or not account_id:
+            raise ValueError("candidate account reference is invalid")
+        if not isinstance(profile_state, dict):
+            raise ValueError("candidate profile state is invalid")
+        pending = profile_state.get("pending_profile")
+        if pending is None:
+            continue
+        if (
+            not isinstance(pending, dict)
+            or frozenset(pending) != _PENDING_PROFILE_FIELDS
+        ):
+            raise ValueError("pending profile fields are invalid")
+        work_id = pending["work_unit_id"]
+        if not isinstance(work_id, str) or work_id not in references:
+            raise ValueError("pending profile work reference is missing")
+        reference = references[work_id]
+        work = work_units[work_id]
+        if (
+            reference.kind != "candidate_profile"
+            or work.get("kind") != "candidate_profile"
+            or work.get("status") not in _NONTERMINAL_WORK_STATUSES
+        ):
+            raise ValueError("pending profile work is not executable")
+        if work_id in pending_by_work:
+            raise ValueError("candidate work has duplicate pending payloads")
+        if reference.account_fragment != safe_fragment(account_id):
+            raise ValueError("candidate work account fragment does not match")
+        direction_id = pending["direction_id"]
+        post_id = pending["post_id"]
+        if direction_id not in directions:
+            raise ValueError("pending profile direction is missing")
+        post = posts.get(post_id)
+        if not isinstance(post, dict):
+            raise ValueError("pending profile post is missing")
+        if post.get("direction_id") != direction_id:
+            raise ValueError("pending profile post direction does not match")
+        source_kind = pending["source_kind"]
+        page_no = pending["comment_page_no"]
+        if source_kind == "post_author":
+            if page_no is not None:
+                raise ValueError("post author source cannot have a comment page")
+        elif source_kind == "comment_page":
+            if (
+                type(page_no) is not int
+                or page_no < 0
+                or type(post.get("comment_pages")) is not int
+                or page_no >= post["comment_pages"]
+            ):
+                raise ValueError("comment source page is invalid")
+        else:
+            raise ValueError("pending profile source kind is invalid")
+        pending_by_work[work_id] = (account_id, pending)
+        pending_directions.add(direction_id)
+    return pending_by_work, pending_directions
+
+
+def validate_work_graph(state: dict) -> dict[str, WorkReference]:
+    if not isinstance(state, dict):
+        raise TypeError("work graph state must be an object")
+    work_units = _require_mapping(state, "work_unit_state")
+    directions = _require_mapping(state, "direction_state")
+    posts = _require_mapping(state, "post_state")
+    history = state.get("direction_history")
+    if not isinstance(history, (list, tuple)):
+        raise ValueError("direction_history must be a sequence")
+    references = {
+        work_id: parse_work_key(work_id) for work_id in work_units
+    }
+    for work_id, reference in references.items():
+        work = work_units[work_id]
+        if not isinstance(work, dict) or work.get("kind") != reference.kind:
+            raise ValueError("work key kind does not match payload")
+        status = work.get("status")
+        if status not in {
+            *_NONTERMINAL_WORK_STATUSES,
+            *_TERMINAL_WORK_STATUSES,
+            "soft_paused",
+        }:
+            raise ValueError("work status is invalid")
+        if reference.kind in {"search", "post", "comments"}:
+            if reference.direction_id not in directions:
+                raise ValueError("work direction is missing")
+        if reference.kind == "search":
+            search_pages = directions[reference.direction_id].get(
+                "search_pages"
+            )
+            if type(search_pages) is not int:
+                raise ValueError("search page state is invalid")
+            if status in _NONTERMINAL_WORK_STATUSES:
+                if reference.page_no != search_pages:
+                    raise ValueError("search work page does not match cursor")
+            elif status in _TERMINAL_WORK_STATUSES:
+                if reference.page_no > search_pages:
+                    raise ValueError("terminal search work is ahead of cursor")
+            else:
+                raise ValueError("search work status is invalid")
+        elif reference.kind in {"post", "comments"}:
+            post = posts.get(reference.post_id)
+            if not isinstance(post, dict):
+                raise ValueError("work post is missing")
+            if post.get("direction_id") != reference.direction_id:
+                raise ValueError("work post direction does not match")
+            if reference.kind == "comments":
+                comment_pages = post.get("comment_pages")
+                if type(comment_pages) is not int:
+                    raise ValueError("comment page state is invalid")
+                if status in {
+                    *_NONTERMINAL_WORK_STATUSES,
+                    "soft_paused",
+                }:
+                    if reference.page_no != comment_pages:
+                        raise ValueError(
+                            "comment work page does not match cursor"
+                        )
+                elif reference.page_no > comment_pages:
+                    raise ValueError("terminal comment work is ahead of cursor")
+                if status == "soft_paused" and (
+                    post.get("has_more") is not True
+                    or not isinstance(post.get("comment_cursor"), str)
+                    or not post["comment_cursor"]
+                    or type(post.get("last_page_gain")) is not int
+                    or post["last_page_gain"] <= 0
+                    or work.get("next_retry_at") is not None
+                    or work.get("last_safe_failure_class") is not None
+                ):
+                    raise ValueError(
+                        "soft-paused comment work is not resumable"
+                    )
+        elif reference.kind == "direction_expansion":
+            current_round = state.get("expansion_round", 0)
+            if type(current_round) is not int or current_round < 0:
+                raise ValueError("expansion round state is invalid")
+            if status in _NONTERMINAL_WORK_STATUSES:
+                if reference.expansion_round not in {
+                    current_round,
+                    current_round + 1,
+                }:
+                    raise ValueError("expansion work round is invalid")
+            elif status in _TERMINAL_WORK_STATUSES:
+                if reference.expansion_round > current_round:
+                    raise ValueError("terminal expansion work round is invalid")
+            else:
+                raise ValueError("expansion work status is invalid")
+
+    pending_by_work, pending_directions = _validate_pending_profiles(
+        state, references
+    )
+    for work_id, reference in references.items():
+        if (
+            reference.kind == "candidate_profile"
+            and work_units[work_id].get("status")
+            in _NONTERMINAL_WORK_STATUSES
+            and work_id not in pending_by_work
+        ):
+            raise ValueError("candidate work has no unique pending payload")
+        if (
+            reference.kind == "candidate_profile"
+            and work_units[work_id].get("status")
+            in _TERMINAL_WORK_STATUSES
+            and work_id in pending_by_work
+        ):
+            raise ValueError("terminal candidate work still has pending payload")
+
+    immediate_directions = set(pending_directions)
+    soft_directions = set()
+    for work_id, reference in references.items():
+        work = work_units[work_id]
+        if reference.direction_id is not None and work.get(
+            "status"
+        ) in _NONTERMINAL_WORK_STATUSES:
+            immediate_directions.add(reference.direction_id)
+        if reference.kind == "comments" and work.get("status") == "soft_paused":
+            soft_directions.add(reference.direction_id)
+    history_by_id = {
+        item.get("direction_id"): item
+        for item in history
+        if isinstance(item, dict)
+    }
+    if set(history_by_id) != set(directions):
+        raise ValueError("direction history and state differ")
+    for direction_id, direction in history_by_id.items():
+        status = direction.get("status")
+        source_exhausted = directions[direction_id].get("source_exhausted")
+        if status == "active":
+            if direction_id not in immediate_directions:
+                raise ValueError("active direction has no immediate work")
+        elif status == "soft_paused":
+            if source_exhausted is not True:
+                raise ValueError(
+                    "soft-paused direction source is not exhausted"
+                )
+            if (
+                direction_id not in soft_directions
+                or direction_id in immediate_directions
+            ):
+                raise ValueError("soft-paused direction state is invalid")
+        elif status == "exhausted":
+            if source_exhausted is not True:
+                raise ValueError(
+                    "exhausted direction source is not exhausted"
+                )
+            if (
+                direction_id in immediate_directions
+                or direction_id in soft_directions
+            ):
+                raise ValueError("exhausted direction state is invalid")
+        else:
+            raise ValueError("direction history status is invalid")
+    return references

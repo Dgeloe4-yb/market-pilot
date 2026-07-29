@@ -3,9 +3,91 @@
 
 from __future__ import annotations
 
+import copy
 import unittest
 
-from research.work_keys import WorkReference, parse_work_key, safe_fragment
+from research.work_keys import (
+    WorkReference,
+    parse_work_key,
+    safe_fragment,
+    validate_work_graph,
+)
+
+
+def work(kind, status):
+    return {
+        "kind": kind,
+        "status": status,
+        "retry_cycle": 0,
+        "transient_failure_count": 0,
+        "next_retry_at": None,
+        "last_safe_failure_class": None,
+    }
+
+
+def valid_pending_graph():
+    candidate_work_id = (
+        f"candidate-profile:{safe_fragment('acct-1')}:1"
+    )
+    return {
+        "direction_state": {
+            "d1": {
+                "search_cursor": None,
+                "search_pages": 1,
+                "processed_post_ids": ["p1"],
+                "provider_calls": 3,
+                "usable_unique_personas": 0,
+                "source_exhausted": True,
+            }
+        },
+        "direction_history": [
+            {
+                "direction_id": "d1",
+                "keyword": "猫咪软便",
+                "priority": 1,
+                "status": "active",
+            }
+        ],
+        "post_state": {
+            "p1": {
+                "direction_id": "d1",
+                "comment_cursor": "page-2",
+                "comment_pages": 1,
+                "usable_unique_personas": 0,
+                "last_page_gain": 0,
+                "has_more": True,
+            }
+        },
+        "candidate_profile_state": {
+            "acct-1": {
+                "pending_profile": {
+                    "work_unit_id": candidate_work_id,
+                    "direction_id": "d1",
+                    "post_id": "p1",
+                    "candidate_id": "candidate:acct-1:source",
+                    "display_name": "用户acct-1",
+                    "post_evidence_ref": "src:post:p1",
+                    "expression_context_refs": {
+                        "ev:comment:c1": ["src:post:p1"]
+                    },
+                    "allowed_evidence_refs": [
+                        "ev:comment:c1",
+                        "src:post:p1",
+                    ],
+                    "account_snapshot_id": None,
+                    "account_evidence_id": None,
+                    "source_kind": "comment_page",
+                    "comment_page_no": 0,
+                }
+            }
+        },
+        "work_unit_state": {
+            "search:d1:0": work("search", "completed"),
+            "comments:d1:p1:0": work("comments", "completed"),
+            candidate_work_id: work("candidate_profile", "ready"),
+        },
+        "expansion_round": 0,
+    }
 
 
 class WorkKeyTests(unittest.TestCase):
@@ -59,6 +141,147 @@ class WorkKeyTests(unittest.TestCase):
             with self.subTest(work_id=work_id):
                 with self.assertRaises(ValueError):
                     parse_work_key(work_id)
+
+    def test_accepts_pending_comment_page_and_soft_paused_graphs(self):
+        pending = valid_pending_graph()
+        references = validate_work_graph(pending)
+        candidate_work_id = next(
+            work_id
+            for work_id, reference in references.items()
+            if reference.kind == "candidate_profile"
+        )
+        self.assertEqual(
+            references[candidate_work_id].account_fragment,
+            safe_fragment("acct-1"),
+        )
+
+        soft_paused = valid_pending_graph()
+        soft_paused["candidate_profile_state"] = {}
+        candidate_work_id = next(
+            work_id
+            for work_id, value in soft_paused["work_unit_state"].items()
+            if value["kind"] == "candidate_profile"
+        )
+        del soft_paused["work_unit_state"][candidate_work_id]
+        soft_paused["direction_history"][0]["status"] = "soft_paused"
+        soft_paused["post_state"]["p1"]["last_page_gain"] = 1
+        soft_paused["work_unit_state"]["comments:d1:p1:1"] = work(
+            "comments", "soft_paused"
+        )
+
+        validate_work_graph(soft_paused)
+
+    def test_rejects_cross_reference_corruption(self):
+        def kind_mismatch(state):
+            candidate_work_id = next(
+                work_id
+                for work_id, value in state["work_unit_state"].items()
+                if value["kind"] == "candidate_profile"
+            )
+            state["work_unit_state"][candidate_work_id]["kind"] = "comments"
+
+        def missing_direction(state):
+            pending = state["candidate_profile_state"]["acct-1"][
+                "pending_profile"
+            ]
+            pending["direction_id"] = "ghost"
+
+        def missing_post(state):
+            state["candidate_profile_state"]["acct-1"][
+                "pending_profile"
+            ]["post_id"] = "ghost"
+
+        def post_owned_by_other_direction(state):
+            state["direction_state"]["d2"] = {
+                **state["direction_state"]["d1"],
+                "processed_post_ids": ["p1"],
+            }
+            state["post_state"]["p1"]["direction_id"] = "d2"
+
+        def comment_page_ahead_of_cursor(state):
+            del state["work_unit_state"]["comments:d1:p1:0"]
+            state["work_unit_state"]["comments:d1:p1:2"] = work(
+                "comments", "completed"
+            )
+
+        def comment_page_behind_without_terminal_status(state):
+            state["work_unit_state"]["comments:d1:p1:0"][
+                "status"
+            ] = "ready"
+
+        def candidate_without_pending_payload(state):
+            state["candidate_profile_state"] = {}
+
+        def duplicate_pending_work(state):
+            state["candidate_profile_state"]["acct-2"] = copy.deepcopy(
+                state["candidate_profile_state"]["acct-1"]
+            )
+
+        def candidate_fragment_mismatch(state):
+            candidate_work_id = next(
+                work_id
+                for work_id, value in state["work_unit_state"].items()
+                if value["kind"] == "candidate_profile"
+            )
+            replacement = f"candidate-profile:{'0' * 20}:1"
+            state["work_unit_state"][replacement] = state[
+                "work_unit_state"
+            ].pop(candidate_work_id)
+            state["candidate_profile_state"]["acct-1"][
+                "pending_profile"
+            ]["work_unit_id"] = replacement
+
+        def comment_source_without_page(state):
+            state["candidate_profile_state"]["acct-1"][
+                "pending_profile"
+            ]["comment_page_no"] = None
+
+        def author_source_with_page(state):
+            pending = state["candidate_profile_state"]["acct-1"][
+                "pending_profile"
+            ]
+            pending["source_kind"] = "post_author"
+            pending["comment_page_no"] = 0
+
+        def expansion_round_mismatch(state):
+            state["work_unit_state"]["direction-expansion:3"] = work(
+                "direction_expansion", "ready"
+            )
+
+        def active_direction_without_immediate_work(state):
+            candidate_work_id = next(
+                work_id
+                for work_id, value in state["work_unit_state"].items()
+                if value["kind"] == "candidate_profile"
+            )
+            del state["work_unit_state"][candidate_work_id]
+            state["candidate_profile_state"] = {}
+
+        def soft_paused_direction_without_soft_work(state):
+            state["direction_history"][0]["status"] = "soft_paused"
+
+        mutations = (
+            kind_mismatch,
+            missing_direction,
+            missing_post,
+            post_owned_by_other_direction,
+            comment_page_ahead_of_cursor,
+            comment_page_behind_without_terminal_status,
+            candidate_without_pending_payload,
+            duplicate_pending_work,
+            candidate_fragment_mismatch,
+            comment_source_without_page,
+            author_source_with_page,
+            expansion_round_mismatch,
+            active_direction_without_immediate_work,
+            soft_paused_direction_without_soft_work,
+        )
+        for mutate in mutations:
+            state = valid_pending_graph()
+            mutate(state)
+            with self.subTest(mutation=mutate.__name__):
+                with self.assertRaises(ValueError):
+                    validate_work_graph(state)
 
 
 if __name__ == "__main__":
