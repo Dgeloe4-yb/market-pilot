@@ -157,6 +157,45 @@ def _nonempty_unique(values: tuple[str, ...], field: str) -> None:
         raise ValueError(f"{field} must contain unique strings")
 
 
+def _drop_empty_optional_contexts(
+    evidence,
+    contexts,
+    post_evidence_ref,
+    allowed_evidence_refs,
+):
+    expression_refs = set(contexts)
+    empty_optional_refs = {
+        ref
+        for context_refs in contexts.values()
+        for ref in context_refs
+        if (
+            ref != post_evidence_ref
+            and ref not in expression_refs
+            and not evidence[ref].strip()
+        )
+    }
+    return (
+        {
+            ref: text
+            for ref, text in evidence.items()
+            if ref not in empty_optional_refs
+        },
+        {
+            expression_ref: tuple(
+                ref
+                for ref in context_refs
+                if ref not in empty_optional_refs
+            )
+            for expression_ref, context_refs in contexts.items()
+        },
+        frozenset(
+            ref
+            for ref in allowed_evidence_refs
+            if ref not in empty_optional_refs
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class CollectionCheckpoint:
     schema_version: int
@@ -1630,6 +1669,19 @@ class RealtimeCollector:
             account_id,
             loader_contexts,
         )
+        evidence, contexts, allowed_evidence_refs = (
+            _drop_empty_optional_contexts(
+                evidence,
+                contexts,
+                post_evidence_ref,
+                pending["allowed_evidence_refs"],
+            )
+        )
+        pending["expression_context_refs"] = {
+            expression_ref: list(context_refs)
+            for expression_ref, context_refs in contexts.items()
+        }
+        pending["allowed_evidence_refs"] = sorted(allowed_evidence_refs)
         packet = CandidateEvidencePacket(
             candidate_id=pending["candidate_id"],
             source_account_id=account_id,
@@ -1637,9 +1689,7 @@ class RealtimeCollector:
             post_evidence_ref=pending["post_evidence_ref"],
             evidence_text_by_ref=evidence,
             expression_context_refs=contexts,
-            allowed_evidence_refs=frozenset(
-                pending["allowed_evidence_refs"]
-            ),
+            allowed_evidence_refs=allowed_evidence_refs,
         )
         identity_account = None
         if (
@@ -2770,11 +2820,10 @@ class RealtimeCollector:
             refs = ()
             if expression.context_snapshot_id is not None:
                 context_ref = expression.context_snapshot_id
-                evidence.setdefault(
-                    context_ref,
-                    expression.context_text or candidate.post_text,
-                )
-                refs = (context_ref,)
+                context_text = expression.context_text
+                if isinstance(context_text, str) and context_text.strip():
+                    evidence.setdefault(context_ref, context_text)
+                    refs = (context_ref,)
             if (
                 candidate.post_snapshot_id != expression.snapshot_id
                 and candidate.post_snapshot_id not in refs
@@ -2831,6 +2880,14 @@ class RealtimeCollector:
             **prior_evidence,
             **dict(packet.evidence_text_by_ref),
         }
+        evidence, contexts, allowed_evidence_refs = (
+            _drop_empty_optional_contexts(
+                evidence,
+                contexts,
+                packet.post_evidence_ref,
+                evidence,
+            )
+        )
         return CandidateEvidencePacket(
             candidate_id=packet.candidate_id,
             source_account_id=packet.source_account_id,
@@ -2838,7 +2895,7 @@ class RealtimeCollector:
             post_evidence_ref=packet.post_evidence_ref,
             evidence_text_by_ref=evidence,
             expression_context_refs=contexts,
-            allowed_evidence_refs=frozenset(evidence),
+            allowed_evidence_refs=allowed_evidence_refs,
         )
 
     def _persist_profile(

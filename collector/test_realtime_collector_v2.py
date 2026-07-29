@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 
 from research.candidate_profiles import (
+    CandidateEvidencePacket,
     CandidateProfile,
     CandidateProfileFailure,
     DimensionValue,
@@ -3208,6 +3209,214 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             ("src:comment:comment-1", "src:post:post-1"),
         )
 
+    def test_empty_parent_comment_context_is_not_queued_as_evidence(self):
+        detail = post("post-1", "author-1", "post context")
+        reply = ReplyDTO(
+            "rednote",
+            "reply-1",
+            "comment-1",
+            "post-1",
+            "reply-author",
+            "Reply author",
+            "reply expression",
+            "2026-07-27T09:01:00Z",
+            NOW,
+        )
+        parent = CommentDTO(
+            "rednote",
+            "comment-1",
+            "post-1",
+            "comment-author",
+            "Comment author",
+            "",
+            "2026-07-27T09:00:00Z",
+            NOW,
+            (reply,),
+        )
+        page = CommentPageDTO(
+            "rednote", "post-1", (parent,), None, False, NOW
+        )
+        collector, ctx, _repo, _rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=2,
+        )
+        state = valid_v4_checkpoint()
+
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=2
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=2
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=2
+        )
+        pending = state["candidate_profile_state"]["reply-author"][
+            "pending_profile"
+        ]
+        reply_expression_ref = next(iter(pending["expression_context_refs"]))
+
+        self.assertEqual(
+            pending["expression_context_refs"][reply_expression_ref],
+            ["src:post:post-1"],
+        )
+        self.assertNotIn(
+            "src:comment:comment-1", pending["allowed_evidence_refs"]
+        )
+
+    def test_stale_empty_parent_context_does_not_fail_profile_restore(self):
+        detail = post("post-1", "author-1", "post context")
+        reply = ReplyDTO(
+            "rednote",
+            "reply-1",
+            "comment-1",
+            "post-1",
+            "reply-author",
+            "Reply author",
+            "reply expression",
+            "2026-07-27T09:01:00Z",
+            NOW,
+        )
+        parent = CommentDTO(
+            "rednote",
+            "comment-1",
+            "post-1",
+            "comment-author",
+            "Comment author",
+            "",
+            "2026-07-27T09:00:00Z",
+            NOW,
+            (reply,),
+        )
+        page = CommentPageDTO(
+            "rednote", "post-1", (parent,), None, False, NOW
+        )
+        collector, ctx, _repo, _rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=2,
+        )
+        state = valid_v4_checkpoint()
+
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=2
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=2
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=2
+        )
+        pending = state["candidate_profile_state"]["reply-author"][
+            "pending_profile"
+        ]
+        reply_expression_ref = next(iter(pending["expression_context_refs"]))
+        pending["expression_context_refs"][reply_expression_ref] = [
+            "src:comment:comment-1",
+            "src:post:post-1",
+        ]
+        pending["allowed_evidence_refs"] = sorted(
+            {
+                *pending["allowed_evidence_refs"],
+                "src:comment:comment-1",
+            }
+        )
+        reply_work_id = pending["work_unit_id"]
+
+        collector._execute_v4_work(
+            ctx, state, reply_work_id, target=2
+        )
+
+        reply_packet = next(
+            packet
+            for packet in profiler.packets
+            if packet.source_account_id == "reply-author"
+        )
+        reply_expression_ref = next(iter(reply_packet.expression_context_refs))
+        self.assertEqual(
+            reply_packet.expression_context_refs[reply_expression_ref],
+            ("src:post:post-1",),
+        )
+        self.assertNotIn("", reply_packet.evidence_text_by_ref.values())
+        self.assertIn(
+            "persona:reply-author", state["provisional_persona_ids"]
+        )
+
+    def test_stale_empty_context_is_removed_from_failure_audit(self):
+        detail = post("post-1", "author-1", "post context")
+        reply = ReplyDTO(
+            "rednote",
+            "reply-1",
+            "comment-1",
+            "post-1",
+            "reply-author",
+            "Reply author",
+            "reply expression",
+            "2026-07-27T09:01:00Z",
+            NOW,
+        )
+        parent = CommentDTO(
+            "rednote",
+            "comment-1",
+            "post-1",
+            "comment-author",
+            "Comment author",
+            "",
+            "2026-07-27T09:00:00Z",
+            NOW,
+            (reply,),
+        )
+        page = CommentPageDTO(
+            "rednote", "post-1", (parent,), None, False, NOW
+        )
+        collector, ctx, repo, _rednote, _evidence, _personas, _profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=2,
+            profiler_factory=lambda repository: OutcomeProfiler(
+                repository, "content_failure"
+            ),
+        )
+        state = valid_v4_checkpoint()
+
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=2
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=2
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=2
+        )
+        pending = state["candidate_profile_state"]["reply-author"][
+            "pending_profile"
+        ]
+        reply_expression_ref = next(iter(pending["expression_context_refs"]))
+        pending["expression_context_refs"][reply_expression_ref] = [
+            "src:comment:comment-1",
+            "src:post:post-1",
+        ]
+        pending["allowed_evidence_refs"] = sorted(
+            {
+                *pending["allowed_evidence_refs"],
+                "src:comment:comment-1",
+            }
+        )
+
+        collector._execute_v4_work(
+            ctx, state, pending["work_unit_id"], target=2
+        )
+
+        audit_refs = repo.candidates["reply-author"]["audit"][
+            "allowed_evidence_refs"
+        ]
+        self.assertNotIn("src:comment:comment-1", audit_refs)
+        self.assertIn("src:post:post-1", audit_refs)
+
     def test_paid_batch_overflow_persists_all_and_caps_panel(self):
         detail = post("post-1", "author-1", "作者信号")
         comments = CommentPageDTO(
@@ -3318,6 +3527,109 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             1,
         )
         self.assertEqual(len(checkpoint.provisional_persona_ids), 1)
+
+    def test_same_account_merge_drops_stale_empty_optional_context(self):
+        collector, _ctx, _repo, _rednote, evidence, *_rest = build(
+            summaries=(), details={}, target=10
+        )
+        first_post_ref = evidence.store_snapshot(
+            post("post-1", "author-1", "first post context"),
+            "call:first-post",
+        )
+        empty_parent_ref = evidence.store_snapshot(
+            comment("comment-1", "post-1", "parent-author", ""),
+            "call:empty-parent",
+        )
+        first_reply = ReplyDTO(
+            "rednote",
+            "reply-1",
+            "comment-1",
+            "post-1",
+            "shared-account",
+            "Shared account",
+            "first expression",
+            "2026-07-27T09:01:00Z",
+            NOW,
+        )
+        first_reply_ref = evidence.store_snapshot(
+            first_reply, "call:first-reply"
+        )
+        first_expression_ref = evidence.create_person_expression(
+            "shared-account",
+            first_reply_ref,
+            first_reply.text,
+            empty_parent_ref,
+        )
+        second_post_ref = evidence.store_snapshot(
+            post("post-2", "author-2", "second post context"),
+            "call:second-post",
+        )
+        second_reply = ReplyDTO(
+            "rednote",
+            "reply-2",
+            "comment-2",
+            "post-2",
+            "shared-account",
+            "Shared account",
+            "second expression",
+            "2026-07-27T10:01:00Z",
+            NOW,
+        )
+        second_reply_ref = evidence.store_snapshot(
+            second_reply, "call:second-reply"
+        )
+        second_expression_ref = evidence.create_person_expression(
+            "shared-account",
+            second_reply_ref,
+            second_reply.text,
+            second_post_ref,
+        )
+        current_packet = CandidateEvidencePacket(
+            candidate_id="candidate:shared-account:post-2",
+            source_account_id="shared-account",
+            display_name="Shared account",
+            post_evidence_ref=second_post_ref,
+            evidence_text_by_ref={
+                second_post_ref: "second post context",
+                second_expression_ref: "second expression",
+            },
+            expression_context_refs={
+                second_expression_ref: (second_post_ref,)
+            },
+            allowed_evidence_refs=frozenset(
+                {second_post_ref, second_expression_ref}
+            ),
+        )
+        state = {
+            "candidate_profile_state": {
+                "shared-account": {
+                    "expression_context_refs": {
+                        first_expression_ref: [
+                            empty_parent_ref,
+                            first_post_ref,
+                        ]
+                    }
+                }
+            }
+        }
+
+        merged = collector._merge_prior_expressions(
+            state,
+            SimpleNamespace(source_account_id="shared-account"),
+            current_packet,
+        )
+
+        self.assertEqual(
+            merged.expression_context_refs[first_expression_ref],
+            (first_post_ref,),
+        )
+        self.assertEqual(
+            merged.expression_context_refs[second_expression_ref],
+            (second_post_ref,),
+        )
+        self.assertNotIn(empty_parent_ref, merged.evidence_text_by_ref)
+        self.assertIn("first expression", merged.evidence_text_by_ref.values())
+        self.assertIn("second expression", merged.evidence_text_by_ref.values())
 
     def test_post_detail_author_mismatch_creates_no_persona_evidence(self):
         summary = post("post-1", "summary-author", "搜索摘要")
