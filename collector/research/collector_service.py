@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -42,6 +41,7 @@ from .scheduler import (
     select_next_action,
     select_next_work,
 )
+from .work_keys import safe_fragment as _safe_fragment
 
 
 COLLECTING_ENVELOPE_SCHEMA_VERSION = 3
@@ -125,10 +125,6 @@ def _seconds_between(start: str, end: str) -> float:
         datetime.fromisoformat(end.replace("Z", "+00:00"))
         - datetime.fromisoformat(start.replace("Z", "+00:00"))
     ).total_seconds()
-
-
-def _safe_fragment(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:20]
 
 
 def _copy_json(value: Any) -> Any:
