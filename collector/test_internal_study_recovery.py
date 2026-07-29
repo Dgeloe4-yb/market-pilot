@@ -168,6 +168,35 @@ class InternalStudyRecoveryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     prepare_action_required_resume(envelope)
 
+    def test_recovery_rejects_ghost_blocked_comment_before_commit(self):
+        envelope = canonical_comment_action_required_envelope()
+        checkpoint = envelope["collection_checkpoint"]
+        checkpoint["work_unit_state"]["comments:d1:ghost-post:4"] = (
+            checkpoint["work_unit_state"].pop("comments:d1:p1:4")
+        )
+
+        class Repository:
+            committed = False
+
+            def action_required_recovery_snapshot(self, _run_id):
+                return {
+                    "checkpoint": envelope,
+                    "checkpoint_json": "corrupt-checkpoint-json",
+                    "action_required_code": "provider_authorization_required",
+                    "step_error_code": "provider_authorization_required",
+                }
+
+            def commit_action_required_recovery(self, *args):
+                self.committed = True
+                raise AssertionError("corrupt recovery must not commit")
+
+        repository = Repository()
+
+        with self.assertRaises(ValueError):
+            InternalStudyRecovery(repository).resume("run-ghost", NOW)
+
+        self.assertFalse(repository.committed)
+
     def test_service_commits_the_transformed_checkpoint_with_exact_cas_token(self):
         envelope = canonical_action_required_envelope()
 

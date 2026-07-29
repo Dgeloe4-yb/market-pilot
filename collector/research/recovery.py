@@ -33,15 +33,15 @@ def prepare_action_required_resume(envelope: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("action-required checkpoint must use schema v4")
     checkpoint_payload = checkpoint.to_dict()
     blocked = [
-        work
-        for work in checkpoint_payload["work_unit_state"].values()
+        (work_id, work)
+        for work_id, work in checkpoint_payload["work_unit_state"].items()
         if work["last_safe_failure_class"] == "global_external_failure"
     ]
     if len(blocked) != 1:
         raise ValueError(
             "action-required checkpoint needs one blocked work unit"
         )
-    work = blocked[0]
+    _blocked_work_id, work = blocked[0]
     work["retry_cycle"] += 1
     work["status"] = "ready"
     work["next_retry_at"] = None

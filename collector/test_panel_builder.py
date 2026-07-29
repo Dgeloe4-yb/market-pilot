@@ -31,6 +31,7 @@ from research.panel import (
 )
 from research.repository import StudyRepository
 from research.schema import apply_research_migrations
+from research.work_keys import safe_fragment
 
 
 NOW = "2026-07-23T09:00:00Z"
@@ -219,7 +220,7 @@ class PanelBuilderTests(unittest.TestCase):
         direction_state = {
             item["direction_id"]: {
                 "search_cursor": None,
-                "search_pages": 1,
+                "search_pages": 0 if item["status"] == "active" else 1,
                 "processed_post_ids": [],
                 "provider_calls": 0,
                 "usable_unique_personas": (
@@ -1149,6 +1150,102 @@ class PanelBuilderTests(unittest.TestCase):
 
         with self.assertRaises(PanelConfigurationMismatch):
             self.builder.build(run_id, plan, ())
+
+    def test_panel_rejects_noncanonical_candidate_pending_graph(self):
+        plan = self._plan()
+        run_id = self._create_run(plan=plan)
+        self._complete_screening(
+            run_id,
+            plan,
+            initial_history_status="active",
+        )
+        candidate_work_id = (
+            f"candidate-profile:{safe_fragment('acct-1')}:1"
+        )
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT checkpoint_json FROM study_steps "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (run_id,),
+            ).fetchone()
+            collecting = json.loads(row["checkpoint_json"])
+            checkpoint = collecting["collection_checkpoint"]
+            checkpoint["direction_state"]["direction-1"][
+                "processed_post_ids"
+            ] = ["post-1"]
+            checkpoint["post_state"]["post-1"] = {
+                "direction_id": "direction-1",
+                "comment_cursor": "page-2",
+                "comment_pages": 1,
+                "usable_unique_personas": 0,
+                "last_page_gain": 0,
+                "has_more": True,
+            }
+            checkpoint["processed_post_count"] = 1
+            checkpoint["comment_page_count"] = 1
+            pending = {
+                "work_unit_id": candidate_work_id,
+                "direction_id": "direction-1",
+                "post_id": "post-1",
+                "candidate_id": "candidate:acct-1:comment-1",
+                "display_name": "用户acct-1",
+                "post_evidence_ref": "src:post:post-1",
+                "expression_context_refs": {
+                    "ev:comment:comment-1": ["src:post:post-1"]
+                },
+                "allowed_evidence_refs": [
+                    "ev:comment:comment-1",
+                    "src:post:post-1",
+                ],
+                "account_snapshot_id": None,
+                "account_evidence_id": None,
+                "source_kind": "comment_page",
+                "comment_page_no": 0,
+            }
+            checkpoint["candidate_profile_state"] = {
+                "acct-1": {"pending_profile": pending},
+                "acct-2": {"pending_profile": dict(pending)},
+            }
+            checkpoint["work_unit_state"][candidate_work_id] = {
+                "kind": "candidate_profile",
+                "status": "ready",
+                "retry_cycle": 0,
+                "transient_failure_count": 0,
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (
+                    json.dumps(collecting, ensure_ascii=False, sort_keys=True),
+                    run_id,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        with self.assertRaises(PanelConfigurationMismatch):
+            self.builder.build(run_id, plan, ())
+
+        con = self._connect()
+        try:
+            counts = tuple(
+                con.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE study_run_id=?",
+                    (run_id,),
+                ).fetchone()[0]
+                for table in (
+                    "study_panel_snapshots",
+                    "persona_responses",
+                    "report_versions",
+                )
+            )
+        finally:
+            con.close()
+        self.assertEqual(counts, (0, 0, 0))
 
     def test_panel_rejects_mutated_initial_direction_history(self):
         persona_id = "per_mutated_initial_direction"

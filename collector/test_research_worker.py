@@ -12,6 +12,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from research.collector_service import CollectionCheckpoint
 from research.config import PipelineConfig
 from research.errors import ProviderError
 from research.pipeline import (
@@ -422,6 +423,119 @@ def run_tests():
             "internal exception code",
             internal_repo.get_run_for_user(1, internal_run)["error_code"],
             "internal_failure",
+        )
+
+        corrupt_path = allocate_database(temp_root)
+        db_paths.append(corrupt_path)
+        corrupt_repo = StudyRepository(corrupt_path)
+        corrupt_run = create_run(corrupt_repo, "corrupt-collecting-graph")
+        closed_circuit = {
+            "state": "closed",
+            "open_round": 0,
+            "next_probe_at": None,
+            "probe_work_unit_hash": None,
+            "transient_events": [],
+        }
+        corrupt_checkpoint = {
+            "schema_version": 4,
+            "direction_state": {
+                "d1": {
+                    "search_cursor": None,
+                    "search_pages": 0,
+                    "processed_post_ids": [],
+                    "provider_calls": 0,
+                    "usable_unique_personas": 0,
+                    "source_exhausted": False,
+                }
+            },
+            "post_state": {},
+            "observed_account_ids": [],
+            "candidate_profile_state": {},
+            "provisional_persona_ids": [],
+            "processed_post_count": 0,
+            "comment_page_count": 0,
+            "provider_calls_made": 0,
+            "model_calls_made": 0,
+            "recoverable_content_failure_count": 0,
+            "safe_source_observation_count": 0,
+            "stop_reason": None,
+            "started_at": NOW,
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "ghost comment",
+                    "priority": 1,
+                    "status": "active",
+                }
+            ],
+            "work_unit_state": {
+                "comments:d1:ghost-post:0": {
+                    "kind": "comments",
+                    "status": "ready",
+                    "retry_cycle": 0,
+                    "transient_failure_count": 0,
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                }
+            },
+            "provider_circuit_state": {
+                "tikhub": dict(closed_circuit),
+                "deepseek": dict(closed_circuit),
+            },
+            "expansion_round": 0,
+            "planner_exhausted": False,
+        }
+        con = sqlite3.connect(corrupt_path)
+        try:
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (
+                    json.dumps(corrupt_checkpoint, sort_keys=True),
+                    corrupt_run["id"],
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        def validate_collecting_graph(context):
+            CollectionCheckpoint.from_dict(context.run["step"]["checkpoint"])
+            raise AssertionError("corrupt graph must fail validation")
+
+        corrupt_worker = ResearchWorker(
+            corrupt_repo,
+            config(),
+            {"collecting": validate_collecting_graph},
+            "corrupt-graph-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "corrupt collecting graph fails internally",
+            corrupt_worker.run_once(),
+            "failed",
+        )
+        check(
+            "corrupt collecting graph keeps internal failure class",
+            fetch_one(
+                corrupt_path,
+                "SELECT status,current_step,error_code FROM study_runs WHERE id=?",
+                (corrupt_run["id"],),
+            ),
+            {
+                "status": "failed",
+                "current_step": "failed",
+                "error_code": "internal_failure",
+            },
+        )
+        check(
+            "corrupt collecting graph publishes no report",
+            fetch_one(
+                corrupt_path,
+                "SELECT COUNT(*) AS count FROM report_versions WHERE study_run_id=?",
+                (corrupt_run["id"],),
+            ),
+            {"count": 0},
         )
 
         race_path = allocate_database(temp_root)
