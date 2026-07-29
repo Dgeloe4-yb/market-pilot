@@ -854,6 +854,93 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(result.checkpoint.stop_reason, "target_reached")
         self.assertEqual(rednote.calls, [])
 
+    def test_v4_search_uses_rednote_logical_request_for_ledger_replay(self):
+        collector, ctx, repo, _rednote, *_ = build(
+            summaries=(),
+            details={},
+        )
+        checkpoint = valid_v4_checkpoint()
+        expected_request = {
+            "query": checkpoint["direction_history"][0]["keyword"],
+            "cursor": None,
+        }
+        observed_requests = []
+
+        def strict_completed_result(
+            _run_id,
+            call_key,
+            _stage,
+            _provider,
+            _operation,
+            request,
+            *,
+            now,
+        ):
+            del now
+            observed_requests.append(request)
+            self.assertEqual(request, expected_request)
+            if call_key not in repo.completed:
+                return None
+            return {"provider_call_id": f"call:{call_key}"}
+
+        repo.get_completed_provider_result = strict_completed_result
+
+        collector._execute_v4_search(
+            ctx,
+            checkpoint,
+            "search:direction-1:0",
+        )
+
+        self.assertEqual(
+            observed_requests,
+            [expected_request, expected_request],
+        )
+
+    def test_v4_comments_use_rednote_logical_request_for_ledger_replay(self):
+        detail = post("post-1", "author-1", "direct useful expression")
+        collector, ctx, repo, _rednote, *_ = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+        )
+        original_completed_result = repo.get_completed_provider_result
+        expected_request = {"post_id": "post-1", "cursor": None}
+        observed_requests = []
+
+        def strict_completed_result(
+            run_id,
+            call_key,
+            stage,
+            provider,
+            operation,
+            request,
+            *,
+            now,
+        ):
+            if operation == "fetch_comments":
+                observed_requests.append(request)
+                self.assertEqual(request, expected_request)
+            return original_completed_result(
+                run_id,
+                call_key,
+                stage,
+                provider,
+                operation,
+                request,
+                now=now,
+            )
+
+        repo.get_completed_provider_result = strict_completed_result
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["planner_exhausted"] = True
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        collector.collect(ctx)
+
+        self.assertEqual(
+            observed_requests,
+            [expected_request, expected_request],
+        )
+
     def test_candidate_profile_transient_resumes_without_repaying_tikhub(self):
         detail = post("post-1", "author-1", "direct useful expression")
         collector, ctx, _repo, rednote, *_ = build(
@@ -895,6 +982,44 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             completed.checkpoint.provisional_persona_ids,
             ("persona:author-1",),
         )
+
+    def test_v4_profile_restores_post_snapshot_as_context_not_expression(self):
+        detail = post("post-1", "author-1", "direct useful expression")
+        collector, ctx, _repo, _rednote, evidence, personas, _profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            target=1,
+        )
+        original_loader = evidence.load_candidate_evidence_texts
+
+        def strict_loader(account_id, expression_context_refs):
+            self.assertNotIn(
+                "src:post:post-1",
+                expression_context_refs,
+            )
+            self.assertIn(
+                "src:post:post-1",
+                {
+                    ref
+                    for refs in expression_context_refs.values()
+                    for ref in refs
+                },
+            )
+            return original_loader(account_id, expression_context_refs)
+
+        evidence.load_candidate_evidence_texts = strict_loader
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["planner_exhausted"] = True
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "target_reached")
+        self.assertEqual(
+            personas.calls[0]["evidence_ids"],
+            ("ev:src:post:post-1",),
+        )
+        self.assertIsNone(personas.calls[0]["account"])
 
     def test_v4_global_provider_failure_returns_action_required(self):
         query_plan = plan()

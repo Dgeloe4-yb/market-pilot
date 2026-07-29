@@ -1054,7 +1054,6 @@ class RealtimeCollector:
             {
                 "query": direction["keyword"],
                 "cursor": cursor,
-                "media_type": "image",
             },
             lambda key: self.rednote_client.search_posts(
                 direction["keyword"], cursor, key
@@ -1255,8 +1254,6 @@ class RealtimeCollector:
             {
                 "post_id": post_id,
                 "cursor": cursor,
-                "sort": "like_count",
-                "include_embedded_replies": True,
             },
             lambda key: self.rednote_client.fetch_comments(
                 post_id, cursor, key
@@ -1364,10 +1361,18 @@ class RealtimeCollector:
                 "expression_context_refs"
             ].items()
         }
-        loader_contexts = {
-            **contexts,
-            pending["post_evidence_ref"]: (),
-        }
+        loader_contexts = dict(contexts)
+        post_evidence_ref = pending["post_evidence_ref"]
+        if post_evidence_ref not in {
+            ref
+            for context_refs in loader_contexts.values()
+            for ref in context_refs
+        }:
+            first_expression_ref = next(iter(loader_contexts))
+            loader_contexts[first_expression_ref] = (
+                *loader_contexts[first_expression_ref],
+                post_evidence_ref,
+            )
         evidence = self.evidence_service.load_candidate_evidence_texts(
             account_id,
             loader_contexts,
@@ -2645,7 +2650,10 @@ class RealtimeCollector:
                 *packet.expression_context_refs,
                 *(
                     [account_evidence_id]
-                    if account_evidence_id is not None
+                    if (
+                        account_evidence_id is not None
+                        and identity_account is not None
+                    )
                     else []
                 ),
             ]
