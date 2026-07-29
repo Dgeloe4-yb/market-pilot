@@ -913,8 +913,72 @@ class RealtimeCollector:
         }
 
     def _complete_v4(self, ctx, state, reason) -> CollectionResult:
+        if (
+            reason == "evidence_exhausted"
+            and state["processed_post_count"]
+            >= int(ctx.config.scheduler.max_posts_per_run)
+        ):
+            self._seal_v4_post_cap(state)
         checkpoint = self._save_checkpoint(ctx, state, reason)
         return CollectionResult(reason, checkpoint)
+
+    @staticmethod
+    def _seal_v4_post_cap(state) -> None:
+        pending_post_ids = {
+            post_id
+            for post_id, post_state in state["post_state"].items()
+            if post_state["detail_status"] == "pending"
+        }
+        for post_id in pending_post_ids:
+            direction_id = state["post_state"][post_id]["direction_id"]
+            direction_state = state["direction_state"][direction_id]
+            if post_id in direction_state["attempted_post_ids"]:
+                raise RuntimeError("post cap found an attempted pending post")
+        for work_id in list(state["work_unit_state"]):
+            reference = parse_work_key(work_id)
+            if reference.post_id in pending_post_ids:
+                state["work_unit_state"].pop(work_id)
+        for post_id in pending_post_ids:
+            state["post_state"].pop(post_id)
+        for work_id in list(state["work_unit_state"]):
+            work = state["work_unit_state"][work_id]
+            if (
+                parse_work_key(work_id).kind == "direction_expansion"
+                and work["status"] in {"ready", "cooling_down"}
+            ):
+                state["work_unit_state"].pop(work_id)
+        pending = [
+            profile_state.get("pending_profile")
+            for profile_state in state["candidate_profile_state"].values()
+            if isinstance(profile_state.get("pending_profile"), dict)
+        ]
+        if pending:
+            raise RuntimeError("post cap cannot discard pending profiles")
+        for direction_state in state["direction_state"].values():
+            direction_state.update(
+                {
+                    "search_cursor": None,
+                    "frontier_post_ids": [],
+                    "frontier_has_more": False,
+                    "source_exhausted": True,
+                }
+            )
+        for direction in state["direction_history"]:
+            direction["status"] = "exhausted"
+        for work in state["work_unit_state"].values():
+            if work["status"] in {
+                "ready",
+                "cooling_down",
+                "soft_paused",
+            }:
+                work.update(
+                    {
+                        "status": "exhausted",
+                        "next_retry_at": None,
+                        "last_safe_failure_class": None,
+                    }
+                )
+        state["planner_exhausted"] = True
 
     @staticmethod
     def _public_action_code(error: ProviderError) -> str:
@@ -1136,6 +1200,16 @@ class RealtimeCollector:
             for item in state["direction_history"]
             if item["direction_id"] == direction_id
         )
+        direction_state = state["direction_state"][direction_id]
+        if (
+            direction_state["frontier_has_more"]
+            and not direction_state["frontier_post_ids"]
+        ):
+            direction_state["source_exhausted"] = False
+            state["work_unit_state"].setdefault(
+                f"search:{direction_id}:{direction_state['search_pages']}",
+                cls._ready_work("search"),
+            )
         statuses = {
             work["status"]
             for work_id, work in state["work_unit_state"].items()
@@ -1147,15 +1221,13 @@ class RealtimeCollector:
             direction["status"] = "active"
         elif "soft_paused" in statuses:
             direction["status"] = "soft_paused"
-        elif state["direction_state"][direction_id][
-            "frontier_post_ids"
-        ]:
+        elif direction_state["frontier_post_ids"]:
             direction["status"] = "active"
-        elif state["direction_state"][direction_id]["source_exhausted"]:
+        elif direction_state["source_exhausted"]:
             direction["status"] = "exhausted"
         else:
             direction["status"] = "exhausted"
-            state["direction_state"][direction_id]["source_exhausted"] = True
+            direction_state["source_exhausted"] = True
 
     def _execute_v4_search(self, ctx, state, work_id) -> None:
         reference = parse_work_key(work_id)

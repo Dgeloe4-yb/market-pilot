@@ -2431,6 +2431,214 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
                     "exhausted",
                 )
 
+    def test_profile_settlement_queues_the_next_search_page(self):
+        query_plan = plan(keywords=("keyword-1",))
+        detail = post("post-1", "author-1", "author expression")
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(),
+            details={"post-1": detail},
+            search_results={
+                ("keyword-1", None): SearchPageDTO(
+                    "rednote", (detail,), "page-2", True, NOW
+                )
+            },
+            target=200,
+            query_plan=query_plan,
+            profiler_factory=lambda repo: OutcomeProfiler(
+                repo, "ambiguous"
+            ),
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = "keyword-1"
+
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=200
+        )
+        profile_work_id = self._pending_profiles(state)[0]["work_unit_id"]
+
+        collector._execute_v4_work(
+            ctx, state, profile_work_id, target=200
+        )
+
+        direction = state["direction_state"]["direction-1"]
+        self.assertFalse(direction["source_exhausted"])
+        self.assertTrue(direction["frontier_has_more"])
+        self.assertEqual(state["direction_history"][0]["status"], "active")
+        self.assertEqual(
+            state["work_unit_state"]["search:direction-1:1"]["status"],
+            "ready",
+        )
+        CollectionCheckpoint.from_dict(state)
+
+    def test_post_cap_seals_future_work_without_a_provider_call(self):
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(), details={}, target=200
+        )
+        state = valid_v4_checkpoint()
+        post_ids = [f"post-{index}" for index in range(1, 31)]
+        direction = state["direction_state"]["direction-1"]
+        direction.update(
+            {
+                "search_cursor": "page-2",
+                "search_pages": 1,
+                "discovered_post_ids": list(post_ids),
+                "attempted_post_ids": list(post_ids),
+                "processed_post_ids": list(post_ids),
+                "frontier_has_more": True,
+            }
+        )
+        state["post_state"] = {
+            post_id: {
+                "direction_id": "direction-1",
+                "detail_status": "processed",
+                "comment_cursor": None,
+                "comment_pages": 1,
+                "settled_comment_pages": 1,
+                "usable_unique_personas": 0,
+                "last_page_gain": 0,
+                "has_more": False,
+            }
+            for post_id in post_ids
+        }
+        state["processed_post_count"] = 30
+        state["comment_page_count"] = 30
+        state["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "completed"
+        state["work_unit_state"]["search:direction-1:1"] = (
+            RealtimeCollector._ready_work("search")
+        )
+        state["work_unit_state"]["direction-expansion:1"] = (
+            RealtimeCollector._ready_work("direction_expansion")
+        )
+        ctx.run["step"]["checkpoint"] = state
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(rednote.calls, [])
+        checkpoint = result.checkpoint
+        self.assertEqual(checkpoint.processed_post_count, 30)
+        self.assertTrue(checkpoint.planner_exhausted)
+        self.assertTrue(
+            checkpoint.direction_state["direction-1"]["source_exhausted"]
+        )
+        self.assertEqual(
+            checkpoint.direction_state["direction-1"]["frontier_post_ids"],
+            [],
+        )
+        self.assertFalse(
+            checkpoint.direction_state["direction-1"]["frontier_has_more"]
+        )
+        self.assertEqual(
+            checkpoint.work_unit_state["search:direction-1:1"]["status"],
+            "exhausted",
+        )
+        self.assertNotIn(
+            "direction-expansion:1", checkpoint.work_unit_state
+        )
+
+    def test_post_cap_discards_unexecuted_next_expansion_variants(self):
+        variants = {
+            "ready": RealtimeCollector._ready_work(
+                "direction_expansion"
+            ),
+            "cooling_down": {
+                **RealtimeCollector._ready_work("direction_expansion"),
+                "status": "cooling_down",
+                "retry_cycle": 1,
+                "transient_failure_count": 1,
+                "next_retry_at": "2026-07-28T08:10:00Z",
+                "last_safe_failure_class": "transient_failure",
+            },
+            "global_failure": {
+                **RealtimeCollector._ready_work("direction_expansion"),
+                "last_safe_failure_class": "global_external_failure",
+            },
+        }
+        for name, expansion_work in variants.items():
+            with self.subTest(name=name):
+                state = valid_v4_checkpoint()
+                state["work_unit_state"]["direction-expansion:1"] = (
+                    expansion_work
+                )
+                CollectionCheckpoint.from_dict(state)
+
+                RealtimeCollector._seal_v4_post_cap(state)
+                state["stop_reason"] = "evidence_exhausted"
+
+                self.assertNotIn(
+                    "direction-expansion:1", state["work_unit_state"]
+                )
+                CollectionCheckpoint.from_dict(state)
+
+    def test_post_cap_discards_a_released_unattempted_post_without_fetching_it(self):
+        detail = post("post-31", "author-31", "must not be fetched")
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=(), details={"post-31": detail}, target=200
+        )
+        state = valid_v4_checkpoint()
+        processed = [f"post-{index}" for index in range(1, 31)]
+        direction = state["direction_state"]["direction-1"]
+        direction.update(
+            {
+                "discovered_post_ids": [*processed, "post-31"],
+                "attempted_post_ids": list(processed),
+                "processed_post_ids": list(processed),
+            }
+        )
+        state["post_state"] = {
+            **{
+                post_id: {
+                    "direction_id": "direction-1",
+                    "detail_status": "processed",
+                    "comment_cursor": None,
+                    "comment_pages": 1,
+                    "settled_comment_pages": 1,
+                    "usable_unique_personas": 0,
+                    "last_page_gain": 0,
+                    "has_more": False,
+                }
+                for post_id in processed
+            },
+            "post-31": {
+                "direction_id": "direction-1",
+                "detail_status": "pending",
+                "comment_cursor": None,
+                "comment_pages": 0,
+                "settled_comment_pages": 0,
+                "usable_unique_personas": 0,
+                "last_page_gain": 0,
+                "has_more": True,
+            },
+        }
+        state["processed_post_count"] = 30
+        state["comment_page_count"] = 30
+        state["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "completed"
+        state["work_unit_state"]["post:direction-1:post-31"] = (
+            RealtimeCollector._ready_work("post")
+        )
+        ctx.run["step"]["checkpoint"] = state
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(rednote.calls, [])
+        self.assertEqual(result.checkpoint.processed_post_count, 30)
+        self.assertNotIn("post-31", result.checkpoint.post_state)
+        self.assertNotIn(
+            "post:direction-1:post-31",
+            result.checkpoint.work_unit_state,
+        )
+
     def test_target_200_cancels_remaining_page_profiles(self):
         page = CommentPageDTO(
             "rednote",

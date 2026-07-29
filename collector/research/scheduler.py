@@ -298,6 +298,10 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         if isinstance(item, dict) and item.get("status") == "active"
     )
     active_slots = max(0, max_directions - active_count)
+    post_cap_reached = (
+        int(state.get("processed_post_count", 0))
+        >= int(config.scheduler.max_posts_per_run)
+    )
 
     ready_ids = {work_id for work_id, _work in ready}
     cooling_by_id = {
@@ -310,6 +314,12 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         )
     }
 
+    pending_profile_post_ids = {
+        pending["post_id"]
+        for profile in state.get("candidate_profile_state", {}).values()
+        for pending in [profile.get("pending_profile")]
+        if isinstance(pending, dict)
+    }
     open_chains = []
     for post_id, post in state["post_state"].items():
         detail_status = post.get("detail_status")
@@ -328,6 +338,7 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
             and (
                 comment_pages > settled_pages
                 or (settled_pages == 0 and has_first_comment_work)
+                or post_id in pending_profile_post_ids
             )
         ):
             open_chains.append(post_id)
@@ -337,12 +348,20 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         post_id = open_chains[0]
         post = state["post_state"][post_id]
         if post["detail_status"] == "pending":
+            if post_cap_reached:
+                return EvidenceExhausted()
             chain_work_ids = [
                 work_id
                 for work_id, reference in references.items()
                 if reference.kind == "post" and reference.post_id == post_id
             ]
-        elif int(post["comment_pages"]) == 0:
+        elif int(post["comment_pages"]) == 0 and any(
+            reference.kind == "comments"
+            and reference.post_id == post_id
+            and work_units[work_id].get("status")
+            in {"ready", "cooling_down", "soft_paused"}
+            for work_id, reference in references.items()
+        ):
             chain_work_ids = [
                 work_id
                 for work_id, reference in references.items()
@@ -375,6 +394,9 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         if waiting:
             return RetryLater(waiting[0])
         raise ValueError("open post chain has no executable work")
+
+    if post_cap_reached:
+        return EvidenceExhausted()
 
     priorities = {
         item["direction_id"]: int(item["priority"])

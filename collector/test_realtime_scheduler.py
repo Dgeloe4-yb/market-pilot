@@ -547,6 +547,170 @@ class RealtimeSchedulerTests(unittest.TestCase):
             TargetReached(),
         )
 
+    def test_post_cap_drains_the_open_thirtieth_post_before_stopping(self):
+        profile_work_id = (
+            f"candidate-profile:{safe_fragment('author-30')}:1"
+        )
+        post_ids = [f"post-{index}" for index in range(1, 31)]
+        state = {
+            "provisional_persona_ids": [],
+            "processed_post_count": 30,
+            "direction_state": {
+                "d1": {
+                    **direction(1),
+                    "search_cursor": "page-2",
+                    "search_pages": 1,
+                    "discovered_post_ids": list(post_ids),
+                    "attempted_post_ids": list(post_ids),
+                    "processed_post_ids": list(post_ids),
+                    "frontier_has_more": True,
+                },
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "direction one",
+                    "priority": 1,
+                    "status": "active",
+                }
+            ],
+            "post_state": {
+                "post-30": {
+                    "direction_id": "d1",
+                    "detail_status": "processed",
+                    "comment_cursor": None,
+                    "comment_pages": 0,
+                    "settled_comment_pages": 0,
+                    "usable_unique_personas": 0,
+                    "last_page_gain": 0,
+                    "has_more": False,
+                }
+            },
+            "candidate_profile_state": {
+                "author-30": {
+                    "pending_profile": {
+                        "work_unit_id": profile_work_id,
+                        "direction_id": "d1",
+                        "post_id": "post-30",
+                        "candidate_id": "candidate:author-30:post",
+                        "display_name": "Author 30",
+                        "post_evidence_ref": "src:post:post-30",
+                        "expression_context_refs": {
+                            "ev:post:post-30": [
+                                "src:post:post-30"
+                            ]
+                        },
+                        "allowed_evidence_refs": [
+                            "ev:post:post-30",
+                            "src:post:post-30",
+                        ],
+                        "account_snapshot_id": None,
+                        "account_evidence_id": None,
+                        "source_kind": "post_author",
+                        "comment_page_no": None,
+                    }
+                }
+            },
+            "work_unit_state": {
+                "comments:d1:post-30:0": {
+                    **work("comments", "exhausted"),
+                    "last_safe_failure_class": "content_failure",
+                },
+                profile_work_id: work("candidate_profile"),
+            },
+            "planner_exhausted": False,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork(profile_work_id),
+        )
+
+    def test_post_cap_stops_before_future_search_or_frontier_work(self):
+        post_ids = [f"post-{index}" for index in range(1, 31)]
+        state = {
+            "provisional_persona_ids": [],
+            "processed_post_count": 30,
+            "direction_state": {
+                "d1": {
+                    **direction(1),
+                    "search_cursor": "page-2",
+                    "search_pages": 1,
+                    "discovered_post_ids": list(post_ids),
+                    "attempted_post_ids": list(post_ids),
+                    "processed_post_ids": list(post_ids),
+                    "frontier_has_more": True,
+                },
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "direction one",
+                    "priority": 1,
+                    "status": "active",
+                }
+            ],
+            "post_state": {},
+            "candidate_profile_state": {},
+            "work_unit_state": {
+                "search:d1:1": work("search"),
+            },
+            "planner_exhausted": False,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            EvidenceExhausted(),
+        )
+
+    def test_post_cap_does_not_execute_a_locally_released_thirty_first_post(self):
+        processed = [f"post-{index}" for index in range(1, 31)]
+        state = {
+            "provisional_persona_ids": [],
+            "processed_post_count": 30,
+            "direction_state": {
+                "d1": {
+                    **direction(1),
+                    "discovered_post_ids": [*processed, "post-31"],
+                    "attempted_post_ids": list(processed),
+                    "processed_post_ids": list(processed),
+                },
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "direction one",
+                    "priority": 1,
+                    "status": "active",
+                }
+            ],
+            "post_state": {
+                "post-31": {
+                    "direction_id": "d1",
+                    "detail_status": "pending",
+                    "comment_cursor": None,
+                    "comment_pages": 0,
+                    "settled_comment_pages": 0,
+                    "usable_unique_personas": 0,
+                    "last_page_gain": 0,
+                    "has_more": True,
+                }
+            },
+            "candidate_profile_state": {},
+            "work_unit_state": {
+                "post:d1:post-31": work("post"),
+            },
+            "planner_exhausted": False,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            EvidenceExhausted(),
+        )
+
     def test_scheduler_rejects_ghost_work_reference(self):
         state = {
             "provisional_persona_ids": [],
