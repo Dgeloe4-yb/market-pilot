@@ -6,7 +6,11 @@ from __future__ import annotations
 import unittest
 from types import SimpleNamespace
 
-from research.candidate_profiles import CandidateProfile, DimensionValue
+from research.candidate_profiles import (
+    CandidateProfile,
+    CandidateProfileFailure,
+    DimensionValue,
+)
 from research.collector_service import (
     CollectionCheckpoint,
     CollectionResult,
@@ -519,6 +523,47 @@ class FailOnceProfiler(FakeProfiler):
                 "provider_unavailable",
             )
         return super().profile(packets, dimensions)
+
+
+class OutcomeProfiler(FakeProfiler):
+    def __init__(self, repo, outcome):
+        super().__init__(repo)
+        self.outcome = outcome
+
+    def profile(self, packets, dimensions):
+        packets = tuple(packets)
+        self.packets.extend(packets)
+        self.calls.append(tuple(packet.source_account_id for packet in packets))
+        self.repo.usage["model_calls_made"] += 1
+        if self.outcome == "content_failure":
+            raise ProviderError(
+                "invalid_response", False, "invalid_response"
+            )
+        if self.outcome == "ambiguous":
+            return {
+                packet.candidate_id: CandidateProfileFailure(
+                    packet.candidate_id, "relevance_model_limit"
+                )
+                for packet in packets
+            }
+        if self.outcome == "rejected":
+            return {
+                packet.candidate_id: CandidateProfile(
+                    packet.candidate_id,
+                    "invalid",
+                    "insufficient_evidence",
+                    "thin",
+                    "unknown",
+                    tuple(
+                        DimensionValue(
+                            dimension.key, None, "NA", "low", ()
+                        )
+                        for dimension in dimensions
+                    ),
+                )
+                for packet in packets
+            }
+        raise AssertionError(f"unsupported test outcome {self.outcome}")
 
 
 class NoNewDirectionPlanner:
@@ -1531,6 +1576,211 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "call:fixture",
         )
 
+    @staticmethod
+    def _pending_profiles(state):
+        return [
+            profile_state["pending_profile"]
+            for profile_state in state["candidate_profile_state"].values()
+            if isinstance(profile_state.get("pending_profile"), dict)
+        ]
+
+    def test_comment_page_waits_for_terminal_profiles_and_counts_actual_gain(self):
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-1", "post-1", "acct-1", "确实容易软便"),),
+            "page-2",
+            True,
+            NOW,
+        )
+        collector, ctx, _repo, _rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages={("post-1", None): page},
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=0,
+            usable=0,
+            cursor=None,
+            work_status="ready",
+        )
+        state["post_state"]["post-1"]["last_page_gain"] = 0
+
+        collector._execute_v4_work(ctx, state, work_id, target=200)
+
+        post_state = state["post_state"]["post-1"]
+        self.assertEqual(post_state["last_page_gain"], 0)
+        self.assertNotIn(
+            "comments:direction-1:post-1:1", state["work_unit_state"]
+        )
+        pending = self._pending_profiles(state)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["source_kind"], "comment_page")
+        self.assertEqual(pending[0]["comment_page_no"], 0)
+        self.assertEqual(state["direction_history"][0]["status"], "active")
+
+        profile_work_id = pending[0]["work_unit_id"]
+        collector._execute_v4_work(
+            ctx, state, profile_work_id, target=200
+        )
+
+        self.assertEqual(post_state["last_page_gain"], 1)
+        self.assertEqual(post_state["usable_unique_personas"], 1)
+        self.assertEqual(self._pending_profiles(state), [])
+        self.assertEqual(
+            state["work_unit_state"]["comments:direction-1:post-1:1"][
+                "status"
+            ],
+            "ready",
+        )
+
+    def test_post_author_profile_does_not_count_as_comment_page_gain(self):
+        detail = post("post-1", "author-1", "作者的真实表达")
+        collector, ctx, _repo, _rednote, _evidence, *_ = build(
+            summaries=(), details={"post-1": detail}, target=200
+        )
+        state, _comments_work_id = self._comment_resume_state(
+            pages=0,
+            usable=0,
+            cursor=None,
+            work_status="ready",
+        )
+        state["post_state"]["post-1"]["last_page_gain"] = 0
+        del state["work_unit_state"]["comments:direction-1:post-1:0"]
+        post_work_id = "post:direction-1:post-1"
+        state["work_unit_state"][post_work_id] = RealtimeCollector._ready_work(
+            "post"
+        )
+
+        collector._execute_v4_work(ctx, state, post_work_id, target=200)
+
+        pending = self._pending_profiles(state)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["source_kind"], "post_author")
+        self.assertIsNone(pending[0]["comment_page_no"])
+        collector._execute_v4_work(
+            ctx, state, pending[0]["work_unit_id"], target=200
+        )
+
+        self.assertEqual(
+            state["direction_state"]["direction-1"][
+                "usable_unique_personas"
+            ],
+            1,
+        )
+        self.assertEqual(
+            state["post_state"]["post-1"]["usable_unique_personas"], 1
+        )
+        self.assertEqual(
+            state["post_state"]["post-1"]["last_page_gain"], 0
+        )
+
+    def test_profile_content_failures_settle_comment_page_at_zero_gain(self):
+        for outcome in ("rejected", "ambiguous", "content_failure"):
+            with self.subTest(outcome=outcome):
+                page = CommentPageDTO(
+                    "rednote",
+                    "post-1",
+                    (
+                        comment(
+                            "comment-1",
+                            "post-1",
+                            "acct-1",
+                            "持续出现软便问题",
+                        ),
+                    ),
+                    "page-2",
+                    True,
+                    NOW,
+                )
+                collector, ctx, _repo, _rednote, evidence, *_ = build(
+                    summaries=(),
+                    details={},
+                    comment_pages={("post-1", None): page},
+                    target=200,
+                    profiler_factory=lambda repo, value=outcome: OutcomeProfiler(
+                        repo, value
+                    ),
+                )
+                self._seed_comment_post_context(evidence)
+                state, work_id = self._comment_resume_state(
+                    pages=0,
+                    usable=0,
+                    cursor=None,
+                    work_status="ready",
+                )
+                state["post_state"]["post-1"]["last_page_gain"] = 0
+
+                collector._execute_v4_work(
+                    ctx, state, work_id, target=200
+                )
+                pending = self._pending_profiles(state)
+                self.assertEqual(len(pending), 1)
+                collector._execute_v4_work(
+                    ctx, state, pending[0]["work_unit_id"], target=200
+                )
+
+                self.assertEqual(self._pending_profiles(state), [])
+                self.assertEqual(
+                    state["post_state"]["post-1"]["last_page_gain"], 0
+                )
+                self.assertEqual(
+                    state["work_unit_state"][
+                        "comments:direction-1:post-1:1"
+                    ]["status"],
+                    "exhausted",
+                )
+
+    def test_target_200_cancels_remaining_page_profiles(self):
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (
+                comment("comment-1", "post-1", "acct-1", "长期反复软便"),
+                comment("comment-2", "post-1", "acct-2", "换粮后仍软便"),
+            ),
+            "page-2",
+            True,
+            NOW,
+        )
+        collector, ctx, _repo, _rednote, evidence, _personas, profiler = build(
+            summaries=(),
+            details={},
+            comment_pages={("post-1", None): page},
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=0,
+            usable=0,
+            cursor=None,
+            work_status="ready",
+        )
+        state["post_state"]["post-1"]["last_page_gain"] = 0
+        state["provisional_persona_ids"] = [
+            f"persona:existing-{index}" for index in range(199)
+        ]
+
+        collector._execute_v4_work(ctx, state, work_id, target=200)
+        first_profile_work = sorted(
+            pending["work_unit_id"]
+            for pending in self._pending_profiles(state)
+        )[0]
+        collector._execute_v4_work(
+            ctx, state, first_profile_work, target=200
+        )
+
+        action = select_next_action(state, ctx.config, NOW)
+        self.assertEqual(action.stop_reason, "target_reached")
+        self.assertEqual(len(state["provisional_persona_ids"]), 200)
+        self.assertEqual(len(profiler.calls), 1)
+        self.assertEqual(len(self._pending_profiles(state)), 1)
+        self.assertNotIn(
+            "comments:direction-1:post-1:1", state["work_unit_state"]
+        )
+
     def test_fifth_comment_page_soft_pauses_without_losing_cursor(self):
         page = CommentPageDTO(
             "rednote",
@@ -1555,6 +1805,15 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
 
         collector._execute_v4_work(ctx, state, work_id, target=200)
+        profile_work_id = next(
+            key
+            for key, value in state["work_unit_state"].items()
+            if value["kind"] == "candidate_profile"
+            and value["status"] == "ready"
+        )
+        collector._execute_v4_work(
+            ctx, state, profile_work_id, target=200
+        )
 
         post_state = state["post_state"]["post-1"]
         next_work = state["work_unit_state"][

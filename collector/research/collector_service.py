@@ -388,16 +388,33 @@ class CollectionCheckpoint:
                         "soft-paused comment work is not resumable"
                     )
                 soft_work_direction_ids.add(_direction_id)
-            if state["status"] in {"ready", "cooling_down"} and state[
-                "kind"
-            ] in {"search", "post", "comments"}:
-                try:
-                    _kind, work_direction_id, _remainder = work_key.split(
-                        ":", 2
-                    )
-                except ValueError:
-                    raise ValueError("direction work key is invalid") from None
-                immediate_work_direction_ids.add(work_direction_id)
+            if state["status"] in {"ready", "cooling_down"}:
+                if state["kind"] in {"search", "post", "comments"}:
+                    try:
+                        _kind, work_direction_id, _remainder = work_key.split(
+                            ":", 2
+                        )
+                    except ValueError:
+                        raise ValueError(
+                            "direction work key is invalid"
+                        ) from None
+                    immediate_work_direction_ids.add(work_direction_id)
+                elif state["kind"] == "candidate_profile":
+                    pending = [
+                        profile_state["pending_profile"]
+                        for profile_state in self.candidate_profile_state.values()
+                        if isinstance(
+                            profile_state.get("pending_profile"), dict
+                        )
+                        and profile_state["pending_profile"].get(
+                            "work_unit_id"
+                        )
+                        == work_key
+                    ]
+                    if len(pending) == 1:
+                        immediate_work_direction_ids.add(
+                            pending[0]["direction_id"]
+                        )
             for field_name in ("retry_cycle", "transient_failure_count"):
                 if type(state[field_name]) is not int or state[field_name] < 0:
                     raise ValueError("work unit counter is invalid")
@@ -885,7 +902,8 @@ class RealtimeCollector:
             ]
             work["last_safe_failure_class"] = "transient_failure"
             self._reactivate_v4_direction(
-                state, parse_work_key(work_id).direction_id
+                state,
+                self._v4_work_direction_id(state, work_id, work["kind"]),
             )
             self._save_checkpoint(ctx, state, None)
             return None
@@ -919,8 +937,15 @@ class RealtimeCollector:
                     state["provider_circuit_state"][provider] = close_circuit(
                         state["provider_circuit_state"][provider]
                     )
+                if work["kind"] == "candidate_profile":
+                    self._record_v4_profile_content_failure(
+                        ctx, state, work_id, error.code
+                    )
+                    self._settle_v4_profile(
+                        ctx, state, work_id, gained=0, target=target
+                    )
                 direction_id = self._v4_work_direction_id(
-                    work_id, work["kind"]
+                    state, work_id, work["kind"]
                 )
                 if direction_id is not None:
                     if work["kind"] == "search":
@@ -952,7 +977,10 @@ class RealtimeCollector:
                     )
                 )
                 self._reactivate_v4_direction(
-                    state, parse_work_key(work_id).direction_id
+                    state,
+                    self._v4_work_direction_id(
+                        state, work_id, work["kind"]
+                    ),
                 )
                 self._save_checkpoint(ctx, state, None)
                 return None
@@ -965,7 +993,10 @@ class RealtimeCollector:
                     }
                 )
                 self._reactivate_v4_direction(
-                    state, parse_work_key(work_id).direction_id
+                    state,
+                    self._v4_work_direction_id(
+                        state, work_id, work["kind"]
+                    ),
                 )
                 if (
                     state["provider_circuit_state"][provider]["state"]
@@ -991,7 +1022,9 @@ class RealtimeCollector:
         state["provider_circuit_state"][provider] = close_circuit(
             state["provider_circuit_state"][provider]
         )
-        direction_id = self._v4_work_direction_id(work_id, work["kind"])
+        direction_id = self._v4_work_direction_id(
+            state, work_id, work["kind"]
+        )
         if direction_id is not None:
             self._refresh_v4_direction_status(state, direction_id)
         self._save_checkpoint(ctx, state, None)
@@ -1008,22 +1041,22 @@ class RealtimeCollector:
         )
         direction["status"] = "active"
 
-    @staticmethod
-    def _v4_work_direction_id(work_id, kind):
-        if kind not in {"search", "post", "comments"}:
+    @classmethod
+    def _v4_work_direction_id(cls, state, work_id, kind):
+        if kind in {"search", "post", "comments"}:
+            return parse_work_key(work_id).direction_id
+        if kind != "candidate_profile":
             return None
-        _kind, direction_id, _remainder = work_id.split(":", 2)
-        return direction_id
+        found = cls._find_v4_pending_profile(state, work_id)
+        return found[1]["direction_id"] if found is not None else None
 
-    @staticmethod
-    def _v4_work_belongs_to_direction(work_id, work, direction_id):
-        if work.get("kind") not in {"search", "post", "comments"}:
-            return False
-        try:
-            _kind, work_direction_id, _remainder = work_id.split(":", 2)
-        except ValueError:
-            return False
-        return work_direction_id == direction_id
+    @classmethod
+    def _v4_work_belongs_to_direction(
+        cls, state, work_id, work, direction_id
+    ):
+        return cls._v4_work_direction_id(
+            state, work_id, work.get("kind")
+        ) == direction_id
 
     @classmethod
     def _refresh_v4_direction_status(cls, state, direction_id):
@@ -1036,7 +1069,7 @@ class RealtimeCollector:
             work["status"]
             for work_id, work in state["work_unit_state"].items()
             if cls._v4_work_belongs_to_direction(
-                work_id, work, direction_id
+                state, work_id, work, direction_id
             )
         }
         if statuses & {"ready", "cooling_down"}:
@@ -1180,7 +1213,9 @@ class RealtimeCollector:
                 author_snapshot,
                 author_evidence,
             ),
-            target,
+            source_kind="post_author",
+            comment_page_no=None,
+            target=target,
         )
         if len(state["provisional_persona_ids"]) < target:
             state["work_unit_state"][
@@ -1199,18 +1234,11 @@ class RealtimeCollector:
                 "resuming comment pagination requires post context lookup"
             )
         post_snapshot, post_text = loader(ctx.run["id"], post_id)
-        self._collect_v4_comment_page(
+        queued = self._collect_v4_comment_page(
             ctx, state, direction_id, post_id, post_snapshot, post_text
         )
-        if len(state["provisional_persona_ids"]) < target:
-            next_work_id = (
-                f"comments:{direction_id}:{post_id}:"
-                f"{post_state['comment_pages']}"
-            )
-            state["work_unit_state"][next_work_id] = self._ready_work(
-                "comments"
-            )
-            self._refresh_v4_comment_work_status(
+        if queued == 0 and len(state["provisional_persona_ids"]) < target:
+            self._finalize_v4_comment_page(
                 ctx, state, direction_id, post_id
             )
 
@@ -1256,7 +1284,7 @@ class RealtimeCollector:
         post_id,
         post_snapshot,
         post_text,
-    ) -> None:
+    ) -> int:
         post_state = state["post_state"][post_id]
         cursor = post_state["comment_cursor"]
         page_no = post_state["comment_pages"]
@@ -1297,12 +1325,15 @@ class RealtimeCollector:
             direction_id,
             post_id,
             candidates,
+            source_kind="comment_page",
+            comment_page_no=page_no,
         )
         post_state["comment_pages"] += 1
         state["comment_page_count"] += 1
         post_state["comment_cursor"] = page.cursor if page.has_more else None
         post_state["has_more"] = bool(page.has_more)
-        post_state["last_page_gain"] = queued
+        post_state["last_page_gain"] = 0
+        return queued
 
     def _queue_v4_profile_candidates(
         self,
@@ -1311,6 +1342,9 @@ class RealtimeCollector:
         direction_id,
         post_id,
         candidates,
+        *,
+        source_kind,
+        comment_page_no,
         target=None,
     ) -> int:
         if target is None:
@@ -1353,6 +1387,8 @@ class RealtimeCollector:
                 ),
                 "account_snapshot_id": candidate.account_snapshot_id,
                 "account_evidence_id": candidate.account_evidence_id,
+                "source_kind": source_kind,
+                "comment_page_no": comment_page_no,
             }
             state["work_unit_state"][work_id] = self._ready_work(
                 "candidate_profile"
@@ -1361,21 +1397,10 @@ class RealtimeCollector:
         return queued
 
     def _execute_v4_profile(self, ctx, state, work_id, target) -> None:
-        account_id = None
-        pending = None
-        for candidate_account_id, profile_state in (
-            state["candidate_profile_state"].items()
-        ):
-            candidate_pending = profile_state.get("pending_profile")
-            if (
-                isinstance(candidate_pending, dict)
-                and candidate_pending.get("work_unit_id") == work_id
-            ):
-                account_id = candidate_account_id
-                pending = candidate_pending
-                break
-        if account_id is None or pending is None:
+        found = self._find_v4_pending_profile(state, work_id)
+        if found is None:
             raise RuntimeError("candidate profile work has no durable payload")
+        account_id, pending = found
         contexts = {
             ref: tuple(context_refs)
             for ref, context_refs in pending[
@@ -1450,6 +1475,7 @@ class RealtimeCollector:
                 },
             )
             self._mark_observed(state, account_id, "technical_failure")
+            gained = 0
         else:
             before = state["direction_state"][pending["direction_id"]][
                 "usable_unique_personas"
@@ -1469,22 +1495,120 @@ class RealtimeCollector:
                 ]
                 - before
             )
-            if pending["post_id"] in state["post_state"]:
-                state["post_state"][pending["post_id"]][
-                    "usable_unique_personas"
-                ] += gained
-                self._refresh_v4_comment_work_status(
-                    ctx,
-                    state,
-                    pending["direction_id"],
-                    pending["post_id"],
-                )
-                self._refresh_v4_direction_status(
-                    state,
-                    pending["direction_id"],
-                )
+        self._settle_v4_profile(
+            ctx, state, work_id, gained=gained, target=target
+        )
+
+    @staticmethod
+    def _find_v4_pending_profile(state, work_id):
+        found = [
+            (account_id, profile_state["pending_profile"])
+            for account_id, profile_state in state[
+                "candidate_profile_state"
+            ].items()
+            if isinstance(profile_state.get("pending_profile"), dict)
+            and profile_state["pending_profile"].get("work_unit_id")
+            == work_id
+        ]
+        if len(found) > 1:
+            raise RuntimeError("candidate profile work has duplicate payloads")
+        return found[0] if found else None
+
+    @staticmethod
+    def _pending_v4_comment_profiles(
+        state, direction_id, post_id, page_no
+    ):
+        return [
+            profile_state["pending_profile"]
+            for profile_state in state["candidate_profile_state"].values()
+            if isinstance(profile_state.get("pending_profile"), dict)
+            and profile_state["pending_profile"].get("source_kind")
+            == "comment_page"
+            and profile_state["pending_profile"].get("direction_id")
+            == direction_id
+            and profile_state["pending_profile"].get("post_id") == post_id
+            and profile_state["pending_profile"].get("comment_page_no")
+            == page_no
+        ]
+
+    def _record_v4_profile_content_failure(
+        self, ctx, state, work_id, error_code
+    ):
+        found = self._find_v4_pending_profile(state, work_id)
+        if found is None:
+            raise RuntimeError("candidate profile work has no durable payload")
+        account_id, pending = found
+        candidate = _Candidate(
+            account_id,
+            pending["display_name"],
+            "",
+            pending["post_evidence_ref"],
+            "",
+            [],
+            account_snapshot_id=pending["account_snapshot_id"],
+            account_evidence_id=pending["account_evidence_id"],
+        )
+        self._record_candidate(
+            ctx,
+            candidate,
+            "ambiguous",
+            error_code,
+            None,
+            {
+                "filter_stage": "candidate_profile",
+                "allowed_evidence_refs": sorted(
+                    pending["allowed_evidence_refs"]
+                ),
+            },
+        )
+        self._mark_observed(state, account_id, "technical_failure")
+
+    def _settle_v4_profile(
+        self, ctx, state, work_id, *, gained, target
+    ):
+        found = self._find_v4_pending_profile(state, work_id)
+        if found is None:
+            raise RuntimeError("candidate profile work has no durable payload")
+        account_id, pending = found
+        direction_id = pending["direction_id"]
+        post_id = pending["post_id"]
+        source_kind = pending["source_kind"]
+        page_no = pending["comment_page_no"]
+        post_state = state["post_state"].get(post_id)
+        if post_state is not None:
+            post_state["usable_unique_personas"] += gained
+            if source_kind == "comment_page":
+                post_state["last_page_gain"] += gained
         state["candidate_profile_state"][account_id].pop(
             "pending_profile", None
+        )
+        if source_kind != "comment_page":
+            self._refresh_v4_direction_status(state, direction_id)
+            return
+        if self._pending_v4_comment_profiles(
+            state, direction_id, post_id, page_no
+        ):
+            self._refresh_v4_direction_status(state, direction_id)
+            return
+        if len(state["provisional_persona_ids"]) >= target:
+            self._refresh_v4_direction_status(state, direction_id)
+            return
+        self._finalize_v4_comment_page(ctx, state, direction_id, post_id)
+        self._refresh_v4_direction_status(state, direction_id)
+
+    def _finalize_v4_comment_page(
+        self, ctx, state, direction_id, post_id
+    ):
+        post_state = state["post_state"][post_id]
+        next_work_id = (
+            f"comments:{direction_id}:{post_id}:"
+            f"{post_state['comment_pages']}"
+        )
+        state["work_unit_state"].setdefault(
+            next_work_id, self._ready_work("comments")
+        )
+        self._refresh_v4_comment_work_status(
+            ctx, state, direction_id, post_id
         )
 
     def _execute_v4_expansion(self, ctx, state, action):
