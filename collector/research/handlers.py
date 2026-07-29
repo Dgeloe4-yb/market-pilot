@@ -33,6 +33,8 @@ from .pipeline import (
 )
 from .projection import project_report
 from .query_planner import (
+    PLANNER_VALIDATION_CODES,
+    PlannerOutputInvalid,
     QueryPlan,
     QueryPlanner,
     restore_query_plan,
@@ -60,6 +62,41 @@ _PLAN_FIELDS = {
     "persona_dimension_schema",
     "search_directions",
 }
+_PLANNER_RETRY_FIELDS = {
+    "schema_version",
+    "kind",
+    "retry_cycle",
+    "validation_codes",
+}
+
+
+def _planner_retry_checkpoint(error: PlannerOutputInvalid) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "kind": "query_planner_retry",
+        "retry_cycle": error.next_retry_cycle,
+        "validation_codes": list(error.validation_codes),
+    }
+
+
+def _restore_planner_retry_checkpoint(value: Any) -> int:
+    if not isinstance(value, dict) or set(value) != _PLANNER_RETRY_FIELDS:
+        raise ValueError("planner retry checkpoint fields are invalid")
+    if value["schema_version"] != 1 or type(value["schema_version"]) is not int:
+        raise ValueError("planner retry checkpoint schema is invalid")
+    if value["kind"] != "query_planner_retry":
+        raise ValueError("planner retry checkpoint kind is invalid")
+    retry_cycle = value["retry_cycle"]
+    codes = value["validation_codes"]
+    if type(retry_cycle) is not int or retry_cycle < 1:
+        raise ValueError("planner retry cycle is invalid")
+    if (
+        not isinstance(codes, list)
+        or len(codes) != 3
+        or any(code not in PLANNER_VALIDATION_CODES for code in codes)
+    ):
+        raise ValueError("planner validation codes are invalid")
+    return retry_cycle
 
 
 @dataclass(frozen=True)
@@ -464,7 +501,11 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         ):
             raise ValueError("collecting handler requires a real collecting run")
         raw_checkpoint = ((ctx.run.get("step") or {}).get("checkpoint"))
-        if raw_checkpoint:
+        planner_retry = (
+            isinstance(raw_checkpoint, dict)
+            and raw_checkpoint.get("kind") == "query_planner_retry"
+        )
+        if raw_checkpoint and not planner_retry:
             plan, checkpoint = _restore_envelope(
                 raw_checkpoint,
                 ctx.plan,
@@ -480,9 +521,28 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         else:
             model = deps.model_client_factory(ctx.run["id"], "collecting")
             planner = deps.query_planner_factory(model, ctx.run["id"])
-            plan = planner.plan(
-                ctx.plan["research_question"], ctx.plan["output_locale"]
+            retry_cycle = (
+                _restore_planner_retry_checkpoint(raw_checkpoint)
+                if planner_retry
+                else 0
             )
+            try:
+                if retry_cycle:
+                    plan = planner.plan(
+                        ctx.plan["research_question"],
+                        ctx.plan["output_locale"],
+                        retry_cycle=retry_cycle,
+                    )
+                else:
+                    plan = planner.plan(
+                        ctx.plan["research_question"],
+                        ctx.plan["output_locale"],
+                    )
+            except PlannerOutputInvalid as error:
+                raise StepActionRequired(
+                    "planner_output_invalid",
+                    _planner_retry_checkpoint(error),
+                ) from None
             plan = _deserialize_plan(
                 _serialize_plan(plan),
                 ctx.plan,

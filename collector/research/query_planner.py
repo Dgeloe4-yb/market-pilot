@@ -83,7 +83,10 @@ _QUERY_PLAN_SCHEMA = {
                     "allow_na",
                 ],
                 "properties": {
-                    "key": {"type": "string"},
+                    "key": {
+                        "type": "string",
+                        "pattern": r"^[a-z][a-z0-9_]{0,63}$",
+                    },
                     "label": {"type": "string"},
                     "description": {"type": "string"},
                     "value_type": {
@@ -286,6 +289,29 @@ class DirectionExpansion:
 
 def _invalid_response() -> ProviderError:
     return ProviderError("invalid_response", False, "invalid_response")
+
+
+def _initial_plan_validation_code(data: Any, original_query: str) -> str:
+    if not isinstance(data, dict):
+        return "response_not_object"
+    required = set(_QUERY_PLAN_SCHEMA["required"])
+    if not required.issubset(data):
+        return "missing_required_field"
+    directions = data.get("search_directions")
+    if isinstance(directions, list):
+        normalized_keywords: set[str] = set()
+        for direction in directions:
+            if not isinstance(direction, dict):
+                continue
+            try:
+                _validated_keyword(
+                    direction.get("keyword"),
+                    original_query,
+                    normalized_keywords,
+                )
+            except (TypeError, ValueError):
+                return "keyword_invalid"
+    return "invalid_field_type"
 
 
 def _required_text(value: Any) -> str:
@@ -969,11 +995,18 @@ class QueryPlanner:
         self.max_persona_dimensions = max_persona_dimensions
         self.max_tokens = max_tokens
 
-    def plan(self, query: str, output_locale: str) -> QueryPlan:
+    def plan(
+        self,
+        query: str,
+        output_locale: str,
+        retry_cycle: int = 0,
+    ) -> QueryPlan:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
         if output_locale not in {"en", "zh-CN"}:
             raise ValueError("output_locale must be en or zh-CN")
+        if type(retry_cycle) is not int or retry_cycle < 0:
+            raise ValueError("retry_cycle must be a non-negative integer")
         query = query.strip()
         assert_frozen_plan = getattr(
             self.model_client, "assert_frozen_plan", None
@@ -983,54 +1016,83 @@ class QueryPlanner:
                 "ModelClient must validate the live run's frozen plan"
             )
         assert_frozen_plan(query, output_locale)
-        request = ModelRequest(
-            call_key=f"query-planner:{self.study_run_id}:v2",
-            operation="query_plan",
-            messages=(
-                {
-                    "role": "system",
-                    "content": (
-                        "Use the complete original research question only for "
-                        "planning. Return 1 to 5 short Chinese REDnote search "
-                        "keywords. Each keyword is passed verbatim to "
-                        "search_notes.keyword and must not contain the complete "
-                        "question, explanations, punctuation sentences, or "
-                        "internal markers. Design up to 8 Study-specific Persona "
-                        "dimensions that generalize to the question. Interpret an "
-                        "author from their image-post text and a commenter/replier "
-                        "from their own expression together with the same post "
-                        "context. Every dimension must allow NA. Keep internal "
-                        "intent and expected-signal text separate from keywords. "
-                        "Return strict JSON only."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"output_locale={output_locale}\n"
-                        "evidence_boundary=REDnote image posts, their authors, "
-                        "comments and embedded replies\n"
-                        f"maximum_search_directions={self.max_directions}\n"
-                        "maximum_persona_dimensions="
-                        f"{self.max_persona_dimensions}\n"
-                        f"original_research_question={query}"
-                    ),
-                },
-            ),
-            max_tokens=self.max_tokens,
-            temperature=0,
-            json_schema=_QUERY_PLAN_SCHEMA,
-        )
-        result = self.model_client.generate_json(request)
-        try:
-            return _project_v2_plan(
-                result.data,
-                query,
-                self.max_directions,
-                self.max_persona_dimensions,
+        validation_codes = []
+        for attempt in range(3):
+            cycle = retry_cycle + attempt
+            feedback = ""
+            if validation_codes:
+                feedback = (
+                    "\nprevious_validation_codes="
+                    + json.dumps(validation_codes, separators=(",", ":"))
+                    + "\nReturn one complete JSON object matching the schema. "
+                    "Do not explain."
+                )
+            request = ModelRequest(
+                call_key=(
+                    f"query-planner:{self.study_run_id}:cycle:{cycle}:v3"
+                ),
+                operation="query_plan",
+                messages=(
+                    {
+                        "role": "system",
+                        "content": (
+                            "Use the complete original research question only for "
+                            "planning. Return 1 to 5 short Chinese REDnote search "
+                            "keywords. Each keyword is passed verbatim to "
+                            "search_notes.keyword and must not contain the complete "
+                            "question, explanations, punctuation sentences, or "
+                            "internal markers. Design up to 8 Study-specific Persona "
+                            "dimensions that generalize to the question. Each "
+                            "dimension key must be stable ASCII snake_case matching "
+                            "^[a-z][a-z0-9_]{0,63}$; localized human-readable text "
+                            "belongs in label. Interpret an author from their "
+                            "image-post text and a commenter/replier from their own "
+                            "expression together with the same post context. Every "
+                            "dimension must allow NA. Keep internal intent and "
+                            "expected-signal text separate from keywords. Return "
+                            "strict JSON only."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"output_locale={output_locale}\n"
+                            "evidence_boundary=REDnote image posts, their authors, "
+                            "comments and embedded replies\n"
+                            f"maximum_search_directions={self.max_directions}\n"
+                            "maximum_persona_dimensions="
+                            f"{self.max_persona_dimensions}\n"
+                            f"original_research_question={query}"
+                            f"{feedback}"
+                        ),
+                    },
+                ),
+                max_tokens=self.max_tokens,
+                temperature=0,
+                json_schema=_QUERY_PLAN_SCHEMA,
             )
-        except (TypeError, ValueError, KeyError):
-            raise _invalid_response() from None
+            try:
+                result = self.model_client.generate_json(request)
+            except ProviderError as error:
+                if error.code != "invalid_response":
+                    raise
+                validation_codes.append("invalid_field_type")
+                continue
+            try:
+                return _project_v2_plan(
+                    result.data,
+                    query,
+                    self.max_directions,
+                    self.max_persona_dimensions,
+                )
+            except (TypeError, ValueError, KeyError):
+                validation_codes.append(
+                    _initial_plan_validation_code(result.data, query)
+                )
+        raise PlannerOutputInvalid(
+            retry_cycle + 3,
+            tuple(validation_codes),
+        )
 
     def expand(
         self,

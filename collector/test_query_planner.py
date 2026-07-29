@@ -7,7 +7,6 @@ import copy
 import unittest
 from types import SimpleNamespace
 
-from research.errors import ProviderError
 from research.query_planner import (
     DirectionExpansion,
     PlannerOutputInvalid,
@@ -179,6 +178,44 @@ class QueryPlannerV2Tests(unittest.TestCase):
         self.assertIn("maximum_search_directions=5", prompt)
         self.assertIn("maximum_persona_dimensions=8", prompt)
 
+    def test_plan_contract_guides_stable_ascii_snake_case_dimension_keys(self):
+        planner, client = self.planner()
+
+        planner.plan(QUESTION, "zh-CN")
+
+        request = client.requests[0]
+        prompt = "\n".join(message["content"] for message in request.messages)
+        key_schema = request.json_schema["properties"][
+            "persona_dimension_schema"
+        ]["items"]["properties"]["key"]
+        self.assertIn("ASCII snake_case", prompt)
+        self.assertIn("localized human-readable text belongs in label", prompt)
+        self.assertEqual(key_schema["pattern"], r"^[a-z][a-z0-9_]{0,63}$")
+
+    def test_plan_repairs_chinese_dimension_key_with_distinct_cycles(self):
+        invalid = valid_payload()
+        invalid["persona_dimension_schema"][0]["key"] = "装修风格偏好"
+        planner, client = self.planner([invalid, valid_payload()])
+
+        plan = planner.plan(QUESTION, "zh-CN")
+
+        self.assertEqual(plan.persona_dimension_schema[0].key, "stance")
+        self.assertEqual(
+            [request.call_key for request in client.requests],
+            [
+                "query-planner:run-v2-planner:cycle:0:v3",
+                "query-planner:run-v2-planner:cycle:1:v3",
+            ],
+        )
+        self.assertNotIn(
+            "previous_validation_codes=",
+            client.requests[0].messages[1]["content"],
+        )
+        self.assertIn(
+            'previous_validation_codes=["invalid_field_type"]',
+            client.requests[1].messages[1]["content"],
+        )
+
     def test_keyword_contract_rejects_polluted_search_text(self):
         cases = {
             "too_long": "猫咪肠胃敏感功能性零食真实痛点购买决策包装建议超长关键词",
@@ -189,9 +226,9 @@ class QueryPlannerV2Tests(unittest.TestCase):
             with self.subTest(name=name):
                 payload = valid_payload()
                 payload["search_directions"][0]["keyword"] = keyword
-                with self.assertRaises(ProviderError) as raised:
+                with self.assertRaises(PlannerOutputInvalid) as raised:
                     self.planner(payload)[0].plan(QUESTION, "zh-CN")
-                self.assertEqual(raised.exception.code, "invalid_response")
+                self.assertEqual(len(raised.exception.validation_codes), 3)
 
     def test_plan_limits_and_dimension_contract_are_strict(self):
         cases = []
@@ -241,9 +278,24 @@ class QueryPlannerV2Tests(unittest.TestCase):
 
         for index, payload in enumerate(cases):
             with self.subTest(index=index):
-                with self.assertRaises(ProviderError) as raised:
+                with self.assertRaises(PlannerOutputInvalid) as raised:
                     self.planner(payload)[0].plan(QUESTION, "zh-CN")
-                self.assertEqual(raised.exception.code, "invalid_response")
+                self.assertEqual(len(raised.exception.validation_codes), 3)
+
+    def test_plan_three_invalid_dimension_keys_raise_safe_error(self):
+        invalid = valid_payload()
+        invalid["persona_dimension_schema"][0]["key"] = "装修风格偏好"
+        planner, client = self.planner([invalid, invalid, invalid])
+
+        with self.assertRaises(PlannerOutputInvalid) as raised:
+            planner.plan(QUESTION, "zh-CN")
+
+        self.assertEqual(raised.exception.next_retry_cycle, 3)
+        self.assertEqual(
+            raised.exception.validation_codes,
+            ("invalid_field_type",) * 3,
+        )
+        self.assertEqual(len(client.requests), 3)
 
     def test_restore_requires_the_exact_canonical_v2_payload(self):
         planner, _client = self.planner()

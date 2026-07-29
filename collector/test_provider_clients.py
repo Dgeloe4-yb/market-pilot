@@ -1920,6 +1920,19 @@ class ProviderClientTests(unittest.TestCase):
                 {"decision": "other"},
             ),
             (
+                "pattern",
+                {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "pattern": r"^[a-z][a-z0-9_]{0,63}$",
+                        }
+                    },
+                },
+                {"key": "装修风格偏好"},
+            ),
+            (
                 "items",
                 {
                     "type": "object",

@@ -65,7 +65,15 @@ _SCHEMA_TYPES = frozenset(
     {"object", "array", "string", "integer", "number", "boolean", "null"}
 )
 _SCHEMA_KEYWORDS = frozenset(
-    {"type", "required", "properties", "additionalProperties", "items", "enum"}
+    {
+        "type",
+        "required",
+        "properties",
+        "additionalProperties",
+        "items",
+        "enum",
+        "pattern",
+    }
 )
 
 
@@ -107,6 +115,16 @@ def _validate_schema_definition(schema: Any, path: str = "$") -> None:
         raise ValueError(f"{path} object keywords require type=object")
     if "items" in schema and schema_type != "array":
         raise ValueError(f"{path}.items requires type=array")
+    if "pattern" in schema:
+        pattern = schema["pattern"]
+        if schema_type != "string":
+            raise ValueError(f"{path}.pattern requires type=string")
+        if not isinstance(pattern, str) or not pattern:
+            raise TypeError(f"{path}.pattern must be a non-empty string")
+        try:
+            re.compile(pattern)
+        except re.error:
+            raise ValueError(f"{path}.pattern must be a valid regex") from None
 
     if "required" in schema:
         required = schema["required"]
@@ -183,6 +201,10 @@ def _validate_schema_instance(value: Any, schema: Mapping[str, Any], path: str =
         }
         if identity not in enum_identities:
             raise ValueError(f"{path} is not an allowed enum value")
+
+    if schema_type == "string" and "pattern" in schema:
+        if re.search(schema["pattern"], value) is None:
+            raise ValueError(f"{path} does not match schema pattern")
 
     if schema_type == "object":
         for name in schema.get("required", ()):

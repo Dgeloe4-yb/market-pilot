@@ -38,6 +38,7 @@ from research.pipeline import (
 )
 from research.query_planner import (
     PersonaDimension,
+    PlannerOutputInvalid,
     QueryPlan,
     QueryPlanner,
     RequestedSource,
@@ -122,6 +123,23 @@ class MalformedPlanner(CountingPlanner):
                 ),
             ),
         )
+
+
+class RepairingInitialPlanner(CountingPlanner):
+    def __init__(self):
+        super().__init__()
+        self.retry_cycles = []
+
+    def plan(self, query, output_locale, retry_cycle=0):
+        self.calls += 1
+        self.retry_cycles.append(retry_cycle)
+        if retry_cycle == 0:
+            raise PlannerOutputInvalid(
+                3,
+                ("invalid_field_type",) * 3,
+            )
+        self.calls -= 1
+        return super().plan(query, output_locale)
 
 
 class RecordingCollector:
@@ -729,6 +747,37 @@ class HandlerContractTests(unittest.TestCase):
         self.assertEqual(planner.calls, 1)
         self.assertEqual(collector.seen_checkpoints, [])
         self.assertIsNone(self.repo.get_step(self.run["id"], "collecting"))
+
+    def test_initial_planner_contract_failure_is_owner_resumable(self):
+        planner = RepairingInitialPlanner()
+        collector = RecordingCollector(
+            initial_checkpoint(stop_reason="evidence_exhausted")
+        )
+        handler = build_handlers(self.dependencies(planner, collector))["collecting"]
+
+        with self.assertRaises(StepActionRequired) as raised:
+            handler(context(self.repo, self.run, self.config))
+
+        self.assertEqual(raised.exception.public_code, "planner_output_invalid")
+        self.assertEqual(
+            raised.exception.checkpoint,
+            {
+                "schema_version": 1,
+                "kind": "query_planner_retry",
+                "retry_cycle": 3,
+                "validation_codes": ["invalid_field_type"] * 3,
+            },
+        )
+        resumed = handler(
+            context(
+                self.repo,
+                self.run,
+                self.config,
+                checkpoint=raised.exception.checkpoint,
+            )
+        )
+        self.assertEqual(planner.retry_cycles, [0, 3])
+        self.assertEqual(resumed.next_status, "screening")
 
     def test_collecting_rejects_a_malformed_checkpoint_before_factories(self):
         seed_planner = CountingPlanner()
