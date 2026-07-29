@@ -434,6 +434,7 @@ class _ProviderClientBase:
         parse: Callable[[Any, str, str], Any],
         success_usage: Callable[[Any], tuple[int, int, int]],
         failure_request_units: int,
+        failure_usage: Callable[[Any], tuple[int, int] | None] | None = None,
         reserved_input_tokens: int = 0,
         reserved_output_tokens: int = 0,
     ) -> Any:
@@ -546,6 +547,12 @@ class _ProviderClientBase:
                     provider_error = _as_provider_error(error)
                     if completed_at is None:
                         completed_at = self.now()
+                    failed_input_tokens = None
+                    failed_output_tokens = None
+                    if raw_response is not None and failure_usage is not None:
+                        failed_usage = failure_usage(raw_response)
+                        if failed_usage is not None:
+                            failed_input_tokens, failed_output_tokens = failed_usage
                     self.repository.record_provider_attempt(
                         self.study_run_id,
                         call_key,
@@ -559,6 +566,8 @@ class _ProviderClientBase:
                         completed_at,
                         now=completed_at,
                         request_units=failure_request_units,
+                        input_tokens=failed_input_tokens,
+                        output_tokens=failed_output_tokens,
                         error_code=provider_error.code,
                         failure_scope=provider_error.scope,
                         safe_failure_subtype=provider_error.safe_subtype,
@@ -807,6 +816,22 @@ class ModelClient(_ProviderClientBase):
                     ) from None
             return ModelResult(data, input_tokens, output_tokens, provider_call_id)
 
+        def failure_usage(raw_response: Any) -> tuple[int, int] | None:
+            try:
+                usage = raw_response["usage"]
+                input_tokens = usage["prompt_tokens"]
+                output_tokens = usage["completion_tokens"]
+            except (KeyError, TypeError):
+                return None
+            if (
+                type(input_tokens) is not int
+                or input_tokens < 0
+                or type(output_tokens) is not int
+                or output_tokens < 0
+            ):
+                return None
+            return input_tokens, output_tokens
+
         return self._execute(
             operation=request.operation,
             call_key=request.call_key,
@@ -819,6 +844,7 @@ class ModelClient(_ProviderClientBase):
                 result.output_tokens,
             ),
             failure_request_units=0,
+            failure_usage=failure_usage,
             reserved_input_tokens=_conservative_input_token_reservation(body),
             reserved_output_tokens=request.max_tokens,
         )

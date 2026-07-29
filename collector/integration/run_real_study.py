@@ -326,11 +326,12 @@ def orchestrate_run(
             continue
         if child.exit_code != 0:
             state["status"] = "incomplete"
-            state["reason"] = (
-                "provider_unavailable"
-                if child.worker_result == "retry_wait"
-                else "worker_process_failed"
-            )
+            if child.worker_result == "retry_wait":
+                state["reason"] = "provider_unavailable"
+            elif child.worker_result == "deadline":
+                state["reason"] = "run_deadline_exhausted"
+            else:
+                state["reason"] = "worker_process_failed"
             _atomic_json(checkpoint_path, state)
             return dict(state)
     else:

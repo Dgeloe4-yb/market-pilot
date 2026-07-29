@@ -856,6 +856,67 @@ class ProviderClientTests(unittest.TestCase):
             "request_units": 0,
         }])
 
+    def test_orphaned_model_attempt_preserves_reserved_token_budget(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        safe_request = {"messages": [{"role": "user", "content": "fixture"}]}
+        request_hash = provider_request_hash(safe_request)
+        reservation = self.repo.reserve_provider_attempt(
+            self.run["id"], "model:orphaned-budget", "collecting", "deepseek",
+            "candidate_profile_batch", request_hash, 1, NOW,
+            budget_config=config,
+            reserved_input_tokens=123,
+            reserved_output_tokens=456,
+        )
+
+        restarted_repo = StudyRepository(self.db_path)
+        restarted_repo.claim_next("model-orphan-restart", later(NOW, 601), 600)
+        reconciled = restarted_repo.reserve_provider_attempt(
+            self.run["id"], "model:orphaned-budget", "collecting", "deepseek",
+            "candidate_profile_batch", request_hash, 1, later(NOW, 601),
+            budget_config=config,
+            reserved_input_tokens=123,
+            reserved_output_tokens=456,
+        )
+
+        self.assertFalse(reconciled["should_execute"])
+        self.assertEqual(reconciled["reconciliation_status"], "orphaned_reservation")
+        self.assertEqual(rows(
+            self.db_path,
+            "SELECT final_status,error_code,input_tokens,output_tokens "
+            "FROM usage_ledger WHERE provider_call_id=?",
+            (reservation["id"],),
+        ), [{
+            "final_status": "technical_failure",
+            "error_code": "orphaned_reservation",
+            "input_tokens": 123,
+            "output_tokens": 456,
+        }])
+
+    def test_report_localization_is_not_blocked_by_collection_deadline(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        con = sqlite3.connect(self.db_path)
+        con.row_factory = sqlite3.Row
+        try:
+            StudyRepository._assert_provider_budget_in_connection(
+                con,
+                self.run["id"],
+                "deepseek",
+                "localize_report",
+                config,
+                stage="report_localization",
+                attempt_started_at=later(
+                    NOW, config.collection.time_limit_seconds + 1
+                ),
+                reserved_input_tokens=1,
+                reserved_output_tokens=1,
+            )
+        finally:
+            con.close()
+
     def test_cancel_budget_and_missing_live_claim_block_http_before_reservation(self):
         self.repo.request_cancel(1, self.run["id"], NOW)
         cancelled, cancelled_handler = self.rednote([load_fixture("search_page.json")])
@@ -1905,13 +1966,16 @@ class ProviderClientTests(unittest.TestCase):
                 self.assertEqual(len(handler.requests), 1)
                 self.assertEqual(rows(
                     self.db_path,
-                    "SELECT u.final_status,u.error_code FROM usage_ledger u "
+                    "SELECT u.final_status,u.error_code,u.input_tokens,u.output_tokens "
+                    "FROM usage_ledger u "
                     "JOIN provider_calls pc ON pc.id=u.provider_call_id "
                     "WHERE pc.idempotency_key=?",
                     (call_key,),
                 ), [{
                     "final_status": "technical_failure",
                     "error_code": "invalid_response",
+                    "input_tokens": 2,
+                    "output_tokens": 1,
                 }])
                 self.assertEqual(rows(
                     self.db_path,

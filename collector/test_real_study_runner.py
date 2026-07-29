@@ -558,6 +558,36 @@ raise SystemExit(exit_code)
             self.assertEqual(launches, ["child"])
             self.assertEqual(result["reason"], "provider_unavailable")
 
+    def test_child_deadline_stops_with_deadline_reason(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            database = root / "study.sqlite"
+            database.touch()
+            authorized = self._authorized(root, database)
+            launches = []
+
+            def launch(_run_id, _interrupt_after):
+                launches.append("child")
+                return ChildResult(123, 78, "deadline")
+
+            result = orchestrate_run(
+                authorized,
+                submit=lambda _request: "run-child-deadline",
+                progress=lambda _run_id: RunProgress(
+                    "collecting", "collecting", 0, 0, 0
+                ),
+                launch_child=launch,
+                call_snapshot=lambda _run_id: {},
+                wait_for_recovery=lambda _run_id: None,
+                audit=lambda *_args: self.fail(
+                    "deadline stop is not an acceptance pass"
+                ),
+            )
+
+            self.assertEqual(launches, ["child"])
+            self.assertEqual(result["status"], "incomplete")
+            self.assertEqual(result["reason"], "run_deadline_exhausted")
+
     def test_one_persona_can_restart_after_its_durable_answer_and_finish(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

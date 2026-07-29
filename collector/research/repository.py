@@ -37,6 +37,9 @@ TERMINAL_STATUSES = ("report_ready", "cancelled", "failed")
 RESERVATION_REF_TYPE = "reservation_claim_epoch"
 ORPHANED_RESERVATION = "orphaned_reservation"
 REPORT_LOCALIZATION_STAGE = "report_localization"
+RUN_DEADLINE_STAGES = frozenset(
+    {"collecting", "screening", "building_panel", "answering", "synthesizing"}
+)
 RETRYABLE_PROVIDER_ERRORS = frozenset(
     {"timeout", "rate_limited", "provider_unavailable"}
 )
@@ -3214,6 +3217,7 @@ class StudyRepository:
         operation,
         config,
         *,
+        stage=None,
         attempt_started_at=None,
         reserved_input_tokens=0,
         reserved_output_tokens=0,
@@ -3223,7 +3227,11 @@ class StudyRepository:
             raise ValueError("reserved_input_tokens must be a non-negative integer")
         if type(reserved_output_tokens) is not int or reserved_output_tokens < 0:
             raise ValueError("reserved_output_tokens must be a non-negative integer")
-        if attempt_started_at is not None and config.schema_version >= 3:
+        if (
+            attempt_started_at is not None
+            and config.schema_version >= 3
+            and stage in RUN_DEADLINE_STAGES
+        ):
             created = con.execute(
                 "SELECT created_at FROM study_runs WHERE id=?", (run_id,)
             ).fetchone()
@@ -3553,7 +3561,7 @@ class StudyRepository:
                     ):
                         con.execute(
                             "UPDATE usage_ledger SET final_status='technical_failure',"
-                            "request_units=0,input_tokens=0,output_tokens=0,"
+                            "request_units=0,"
                             "estimated_cost_microusd=0,completed_at=?,error_code=? "
                             "WHERE provider_call_id=? AND final_status='reserved'",
                             (started_at, ORPHANED_RESERVATION, provider_call_id),
@@ -3646,6 +3654,7 @@ class StudyRepository:
                         provider,
                         operation,
                         budget_config,
+                        stage=stage,
                         attempt_started_at=started_at,
                         reserved_input_tokens=reserved_input_tokens,
                         reserved_output_tokens=reserved_output_tokens,
@@ -3706,8 +3715,8 @@ class StudyRepository:
         *,
         now,
         request_units=0,
-        input_tokens=0,
-        output_tokens=0,
+        input_tokens=None,
+        output_tokens=None,
         estimated_cost_microusd=0,
         error_code=None,
         failure_scope=None,
@@ -3742,6 +3751,12 @@ class StudyRepository:
             type(retry_cycle) is not int or retry_cycle < 0
         ):
             raise ValueError("retry_cycle must be a non-negative integer")
+        for value, name in (
+            (input_tokens, "input_tokens"),
+            (output_tokens, "output_tokens"),
+        ):
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"{name} must be a non-negative integer or None")
         if work_unit_hash is not None and (
             not isinstance(work_unit_hash, str)
             or re.fullmatch(r"[0-9a-f]{64}", work_unit_hash) is None
@@ -3798,8 +3813,10 @@ class StudyRepository:
             ):
                 raise LeaseOwnershipError("provider reservation belongs to a stale claim epoch")
             cursor = con.execute(
-                "UPDATE usage_ledger SET final_status=?,request_units=?,input_tokens=?,"
-                "output_tokens=?,estimated_cost_microusd=?,started_at=?,completed_at=?,"
+                "UPDATE usage_ledger SET final_status=?,request_units=?,"
+                "input_tokens=COALESCE(?,input_tokens),"
+                "output_tokens=COALESCE(?,output_tokens),"
+                "estimated_cost_microusd=?,started_at=?,completed_at=?,"
                 "error_code=?,failure_scope=?,safe_failure_subtype=?,"
                 "http_status_code=?,retry_cycle=?,work_unit_hash=? "
                 "WHERE provider_call_id=? AND attempt_no=? "
