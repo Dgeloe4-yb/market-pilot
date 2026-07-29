@@ -76,6 +76,42 @@ def canonical_action_required_envelope():
     }
 
 
+def canonical_comment_action_required_envelope():
+    envelope = canonical_action_required_envelope()
+    checkpoint = envelope["collection_checkpoint"]
+    checkpoint["direction_state"]["d1"].update(
+        {
+            "processed_post_ids": ["p1"],
+            "source_exhausted": True,
+        }
+    )
+    checkpoint["post_state"]["p1"] = {
+        "direction_id": "d1",
+        "comment_cursor": "cursor-4",
+        "comment_pages": 4,
+        "usable_unique_personas": 3,
+        "last_page_gain": 1,
+        "has_more": True,
+    }
+    checkpoint["processed_post_count"] = 1
+    checkpoint["comment_page_count"] = 4
+    checkpoint["work_unit_state"]["search:d1:0"].update(
+        {
+            "status": "completed",
+            "last_safe_failure_class": None,
+        }
+    )
+    checkpoint["work_unit_state"]["comments:d1:p1:4"] = {
+        "kind": "comments",
+        "status": "ready",
+        "retry_cycle": 2,
+        "transient_failure_count": 1,
+        "next_retry_at": None,
+        "last_safe_failure_class": "global_external_failure",
+    }
+    return envelope
+
+
 class InternalStudyRecoveryTests(unittest.TestCase):
     def test_prepare_resume_increments_only_unique_blocked_work_cycle(self):
         envelope = canonical_action_required_envelope()
@@ -185,6 +221,71 @@ class InternalStudyRecoveryTests(unittest.TestCase):
             ]["retry_cycle"],
             1,
         )
+
+    def test_comment_resume_preserves_page_cursor_and_cas_identity(self):
+        envelope = canonical_comment_action_required_envelope()
+        original = copy.deepcopy(envelope)
+
+        class Repository:
+            committed = None
+
+            def action_required_recovery_snapshot(self, run_id):
+                return {
+                    "checkpoint": envelope,
+                    "checkpoint_json": "exact-comment-checkpoint-json",
+                    "action_required_code": "provider_authorization_required",
+                    "step_error_code": "provider_authorization_required",
+                }
+
+            def commit_action_required_recovery(
+                self,
+                run_id,
+                expected_action_required_code,
+                expected_step_error_code,
+                expected_checkpoint_json,
+                resumed,
+                now,
+            ):
+                self.committed = (
+                    run_id,
+                    expected_action_required_code,
+                    expected_step_error_code,
+                    expected_checkpoint_json,
+                    resumed,
+                    now,
+                )
+                return {"id": run_id, "status": "collecting"}
+
+        repository = Repository()
+        result = InternalStudyRecovery(repository).resume("run-1", NOW)
+        resumed = repository.committed[4]
+        resumed_checkpoint = resumed["collection_checkpoint"]
+        resumed_work = resumed_checkpoint["work_unit_state"][
+            "comments:d1:p1:4"
+        ]
+
+        self.assertEqual(result, {"id": "run-1", "status": "collecting"})
+        self.assertEqual(
+            repository.committed[0:4],
+            (
+                "run-1",
+                "provider_authorization_required",
+                "provider_authorization_required",
+                "exact-comment-checkpoint-json",
+            ),
+        )
+        self.assertEqual(
+            tuple(resumed_checkpoint["work_unit_state"]),
+            tuple(original["collection_checkpoint"]["work_unit_state"]),
+        )
+        self.assertEqual(
+            resumed_checkpoint["post_state"]["p1"]["comment_cursor"],
+            "cursor-4",
+        )
+        self.assertEqual(resumed_work["retry_cycle"], 3)
+        self.assertEqual(resumed_work["status"], "ready")
+        self.assertIsNone(resumed_work["last_safe_failure_class"])
+        self.assertEqual(envelope, original)
 
     def test_service_returns_none_when_no_action_required_snapshot_exists(self):
         class Repository:

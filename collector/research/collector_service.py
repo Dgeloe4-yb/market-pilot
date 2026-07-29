@@ -41,7 +41,7 @@ from .scheduler import (
     select_next_action,
     select_next_work,
 )
-from .work_keys import safe_fragment as _safe_fragment
+from .work_keys import parse_work_key, safe_fragment as _safe_fragment
 
 
 COLLECTING_ENVELOPE_SCHEMA_VERSION = 3
@@ -884,6 +884,9 @@ class RealtimeCollector:
                 "next_probe_at"
             ]
             work["last_safe_failure_class"] = "transient_failure"
+            self._reactivate_v4_direction(
+                state, parse_work_key(work_id).direction_id
+            )
             self._save_checkpoint(ctx, state, None)
             return None
         try:
@@ -948,10 +951,22 @@ class RealtimeCollector:
                         ctx.config.resilience,
                     )
                 )
+                self._reactivate_v4_direction(
+                    state, parse_work_key(work_id).direction_id
+                )
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "global_external_failure":
-                work["last_safe_failure_class"] = "global_external_failure"
+                work.update(
+                    {
+                        "status": "ready",
+                        "next_retry_at": None,
+                        "last_safe_failure_class": "global_external_failure",
+                    }
+                )
+                self._reactivate_v4_direction(
+                    state, parse_work_key(work_id).direction_id
+                )
                 if (
                     state["provider_circuit_state"][provider]["state"]
                     == "half_open"
@@ -981,6 +996,17 @@ class RealtimeCollector:
             self._refresh_v4_direction_status(state, direction_id)
         self._save_checkpoint(ctx, state, None)
         return None
+
+    @staticmethod
+    def _reactivate_v4_direction(state, direction_id):
+        if direction_id is None:
+            return
+        direction = next(
+            item
+            for item in state["direction_history"]
+            if item["direction_id"] == direction_id
+        )
+        direction["status"] = "active"
 
     @staticmethod
     def _v4_work_direction_id(work_id, kind):

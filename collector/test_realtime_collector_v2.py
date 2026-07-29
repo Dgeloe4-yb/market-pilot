@@ -33,6 +33,7 @@ from research.query_planner import (
     TargetConstraint,
 )
 from research.scheduler import ExpandDirections, select_next_action
+from research.work_keys import parse_work_key
 
 
 NOW = "2026-07-28T08:00:00Z"
@@ -1399,6 +1400,129 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "status": work_status,
         }
         return state, work_id
+
+    def _assert_resumable_comment_failure(
+        self, checkpoint, work_id, expected_status, expected_failure
+    ):
+        work = checkpoint["work_unit_state"][work_id]
+        self.assertEqual(work["status"], expected_status)
+        self.assertEqual(work["last_safe_failure_class"], expected_failure)
+        direction_id = parse_work_key(work_id).direction_id
+        self.assertIsNotNone(direction_id)
+        history = {
+            item["direction_id"]: item
+            for item in checkpoint["direction_history"]
+        }
+        self.assertEqual(history[direction_id]["status"], "active")
+        CollectionCheckpoint.from_dict(checkpoint)
+
+    def test_soft_paused_comment_transient_failure_reactivates_direction(self):
+        collector, ctx, repo, _rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages={
+                ("post-1", "page-6"): ProviderError(
+                    "timeout", True, "timeout"
+                )
+            },
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=5,
+            usable=4,
+            cursor="page-6",
+            work_status="soft_paused",
+        )
+        state["direction_history"][0]["status"] = "soft_paused"
+
+        result = collector._execute_v4_work(
+            ctx, state, work_id, target=200
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(state["post_state"]["post-1"]["comment_pages"], 5)
+        self.assertEqual(
+            state["post_state"]["post-1"]["comment_cursor"], "page-6"
+        )
+        self.assertEqual(
+            state["work_unit_state"][work_id]["retry_cycle"], 1
+        )
+        self._assert_resumable_comment_failure(
+            state, work_id, "cooling_down", "transient_failure"
+        )
+        self.assertEqual(repo.checkpoints[-1][2], state)
+
+    def test_soft_paused_comment_circuit_cooling_reactivates_direction(self):
+        collector, ctx, repo, _rednote, _evidence, *_ = build(
+            summaries=(), details={}, target=200
+        )
+        state, work_id = self._comment_resume_state(
+            pages=5,
+            usable=4,
+            cursor="page-6",
+            work_status="soft_paused",
+        )
+        state["direction_history"][0]["status"] = "soft_paused"
+        state["provider_circuit_state"]["tikhub"] = {
+            "state": "open",
+            "open_round": 1,
+            "next_probe_at": "2026-07-28T09:00:00Z",
+            "probe_work_unit_hash": None,
+            "transient_events": [],
+        }
+
+        result = collector._execute_v4_work(
+            ctx, state, work_id, target=200
+        )
+
+        self.assertIsNone(result)
+        self._assert_resumable_comment_failure(
+            state, work_id, "cooling_down", "transient_failure"
+        )
+        self.assertEqual(repo.checkpoints[-1][2], state)
+
+    def test_soft_paused_comment_global_failure_is_resumable(self):
+        collector, ctx, repo, _rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages={
+                ("post-1", "page-6"): ProviderError(
+                    "authentication_failed",
+                    False,
+                    "authentication_failed",
+                )
+            },
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, work_id = self._comment_resume_state(
+            pages=5,
+            usable=4,
+            cursor="page-6",
+            work_status="soft_paused",
+        )
+        state["direction_history"][0]["status"] = "soft_paused"
+
+        result = collector._execute_v4_work(
+            ctx, state, work_id, target=200
+        )
+
+        self.assertEqual(result.disposition, "action_required")
+        self.assertEqual(
+            result.public_code, "provider_authorization_required"
+        )
+        self.assertEqual(state["post_state"]["post-1"]["comment_pages"], 5)
+        self.assertEqual(
+            state["post_state"]["post-1"]["comment_cursor"], "page-6"
+        )
+        self.assertEqual(
+            state["work_unit_state"][work_id]["retry_cycle"], 0
+        )
+        self._assert_resumable_comment_failure(
+            state, work_id, "ready", "global_external_failure"
+        )
+        self.assertEqual(repo.checkpoints[-1][2], state)
 
     @staticmethod
     def _seed_comment_post_context(evidence):
