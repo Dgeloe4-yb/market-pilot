@@ -247,6 +247,30 @@ def validate_work_graph(state: dict) -> dict[str, WorkReference]:
             "soft_paused",
         }:
             raise ValueError("work status is invalid")
+        next_retry_at = work.get("next_retry_at")
+        failure_class = work.get("last_safe_failure_class")
+        valid_failure_state = {
+            "ready": (
+                next_retry_at is None
+                and failure_class in {None, "global_external_failure"}
+            ),
+            "cooling_down": (
+                isinstance(next_retry_at, str)
+                and failure_class == "transient_failure"
+            ),
+            "soft_paused": (
+                next_retry_at is None and failure_class is None
+            ),
+            "completed": (
+                next_retry_at is None and failure_class is None
+            ),
+            "exhausted": (
+                next_retry_at is None
+                and failure_class in {None, "content_failure"}
+            ),
+        }[status]
+        if not valid_failure_state:
+            raise ValueError("work status and failure state are inconsistent")
         if reference.kind in {"search", "post", "comments"}:
             if reference.direction_id not in directions:
                 raise ValueError("work direction is missing")

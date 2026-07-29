@@ -976,6 +976,14 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         checkpoint["work_unit_state"]["search:direction-1:0"][
             "status"
         ] = "exhausted"
+        checkpoint["work_unit_state"]["direction-expansion:1"] = {
+            **RealtimeCollector._ready_work("direction_expansion"),
+            "status": "cooling_down",
+            "retry_cycle": 2,
+            "transient_failure_count": 1,
+            "next_retry_at": NOW,
+            "last_safe_failure_class": "transient_failure",
+        }
         self._open_due_circuit(checkpoint, "deepseek")
         ctx.run["step"]["checkpoint"] = checkpoint
 
@@ -985,6 +993,8 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(result.disposition, "action_required")
         self.assertEqual(result.public_code, "planner_output_invalid")
         self.assertEqual(work["retry_cycle"], 3)
+        self.assertEqual(work["status"], "ready")
+        self.assertIsNone(work["next_retry_at"])
         self.assertEqual(
             work["last_safe_failure_class"],
             "global_external_failure",
@@ -1202,6 +1212,41 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             state["provider_circuit_state"]["deepseek"]["state"],
             "closed",
         )
+
+    def test_retried_expansion_success_clears_failure_state(self):
+        planner = NoNewDirectionPlanner()
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=planner,
+        )
+        state = valid_v4_checkpoint()
+        state["direction_state"]["direction-1"]["source_exhausted"] = True
+        state["direction_history"][0]["status"] = "exhausted"
+        state["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+        state["work_unit_state"]["direction-expansion:1"] = {
+            **RealtimeCollector._ready_work("direction_expansion"),
+            "status": "cooling_down",
+            "retry_cycle": 1,
+            "transient_failure_count": 1,
+            "next_retry_at": NOW,
+            "last_safe_failure_class": "transient_failure",
+        }
+
+        result = collector._execute_v4_expansion(
+            ctx,
+            state,
+            ExpandDirections(slot_count=4, expansion_round=1),
+        )
+
+        work = state["work_unit_state"]["direction-expansion:1"]
+        self.assertIsNone(result)
+        self.assertEqual(work["status"], "completed")
+        self.assertIsNone(work["next_retry_at"])
+        self.assertIsNone(work["last_safe_failure_class"])
+        self.assertEqual(planner.calls[0][5], 1)
 
     def test_half_open_expansion_global_failure_closes_before_action_required(self):
         failure = ProviderError(

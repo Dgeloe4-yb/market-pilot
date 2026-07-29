@@ -46,6 +46,9 @@ def prepare_action_required_resume(envelope: dict[str, Any]) -> dict[str, Any]:
     work["status"] = "ready"
     work["next_retry_at"] = None
     work["last_safe_failure_class"] = None
+    checkpoint_payload = CollectionCheckpoint.from_dict(
+        checkpoint_payload
+    ).to_dict()
     return {
         "schema_version": COLLECTING_ENVELOPE_SCHEMA_VERSION,
         "query_plan": deepcopy(envelope["query_plan"]),

@@ -1617,8 +1617,14 @@ class RealtimeCollector:
             )
         except PlannerOutputInvalid as error:
             work = state["work_unit_state"][work_id]
-            work["retry_cycle"] = error.next_retry_cycle
-            work["last_safe_failure_class"] = "global_external_failure"
+            work.update(
+                {
+                    "retry_cycle": error.next_retry_cycle,
+                    "status": "ready",
+                    "next_retry_at": None,
+                    "last_safe_failure_class": "global_external_failure",
+                }
+            )
             if state["provider_circuit_state"]["deepseek"]["state"] == "half_open":
                 state["provider_circuit_state"]["deepseek"] = close_circuit(
                     state["provider_circuit_state"]["deepseek"]
@@ -1672,7 +1678,13 @@ class RealtimeCollector:
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "global_external_failure":
-                work["last_safe_failure_class"] = "global_external_failure"
+                work.update(
+                    {
+                        "status": "ready",
+                        "next_retry_at": None,
+                        "last_safe_failure_class": "global_external_failure",
+                    }
+                )
                 if (
                     state["provider_circuit_state"]["deepseek"]["state"]
                     == "half_open"
@@ -1710,7 +1722,13 @@ class RealtimeCollector:
             state["work_unit_state"][
                 f"search:{direction.direction_id}:0"
             ] = self._ready_work("search")
-        state["work_unit_state"][work_id]["status"] = "completed"
+        state["work_unit_state"][work_id].update(
+            {
+                "status": "completed",
+                "next_retry_at": None,
+                "last_safe_failure_class": None,
+            }
+        )
         state["provider_circuit_state"]["deepseek"] = close_circuit(
             state["provider_circuit_state"]["deepseek"]
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import unittest
+from unittest.mock import patch
 
 from research.recovery import InternalStudyRecovery, prepare_action_required_resume
 from resume_study import _parser
@@ -196,6 +197,54 @@ class InternalStudyRecoveryTests(unittest.TestCase):
             InternalStudyRecovery(repository).resume("run-ghost", NOW)
 
         self.assertFalse(repository.committed)
+
+    def test_recovery_rejects_terminal_global_failure_before_commit(self):
+        envelope = canonical_comment_action_required_envelope()
+        checkpoint = envelope["collection_checkpoint"]
+        checkpoint["direction_history"][0]["status"] = "exhausted"
+        checkpoint["work_unit_state"]["comments:d1:p1:4"][
+            "status"
+        ] = "completed"
+
+        class Repository:
+            committed = False
+
+            def action_required_recovery_snapshot(self, _run_id):
+                return {
+                    "checkpoint": envelope,
+                    "checkpoint_json": "terminal-global-json",
+                    "action_required_code": "provider_authorization_required",
+                    "step_error_code": "provider_authorization_required",
+                }
+
+            def commit_action_required_recovery(self, *args):
+                self.committed = True
+                raise AssertionError("invalid recovery must not commit")
+
+        repository = Repository()
+
+        with self.assertRaises(ValueError):
+            InternalStudyRecovery(repository).resume("run-terminal", NOW)
+
+        self.assertFalse(repository.committed)
+
+    def test_prepare_resume_revalidates_transformed_checkpoint(self):
+        envelope = canonical_action_required_envelope()
+
+        with patch(
+            "research.recovery.CollectionCheckpoint.from_dict",
+            wraps=__import__(
+                "research.collector_service",
+                fromlist=["CollectionCheckpoint"],
+            ).CollectionCheckpoint.from_dict,
+        ) as from_dict:
+            resumed = prepare_action_required_resume(envelope)
+
+        self.assertEqual(from_dict.call_count, 2)
+        self.assertEqual(
+            from_dict.call_args_list[1].args[0],
+            resumed["collection_checkpoint"],
+        )
 
     def test_service_commits_the_transformed_checkpoint_with_exact_cas_token(self):
         envelope = canonical_action_required_envelope()

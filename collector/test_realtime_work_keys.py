@@ -180,6 +180,37 @@ class WorkKeyTests(unittest.TestCase):
             )
             state["work_unit_state"][candidate_work_id]["kind"] = "comments"
 
+        def completed_with_global_failure(state):
+            state["work_unit_state"]["search:d1:0"][
+                "last_safe_failure_class"
+            ] = "global_external_failure"
+
+        def ready_with_transient_failure(state):
+            candidate_work_id = next(
+                work_id
+                for work_id, value in state["work_unit_state"].items()
+                if value["kind"] == "candidate_profile"
+            )
+            state["work_unit_state"][candidate_work_id][
+                "last_safe_failure_class"
+            ] = "transient_failure"
+
+        def cooling_with_global_failure(state):
+            candidate_work_id = next(
+                work_id
+                for work_id, value in state["work_unit_state"].items()
+                if value["kind"] == "candidate_profile"
+            )
+            state["work_unit_state"][candidate_work_id].update(
+                {
+                    "status": "cooling_down",
+                    "retry_cycle": 1,
+                    "transient_failure_count": 1,
+                    "next_retry_at": "2026-07-28T08:01:00Z",
+                    "last_safe_failure_class": "global_external_failure",
+                }
+            )
+
         def missing_direction(state):
             pending = state["candidate_profile_state"]["acct-1"][
                 "pending_profile"
@@ -291,6 +322,9 @@ class WorkKeyTests(unittest.TestCase):
 
         mutations = (
             kind_mismatch,
+            completed_with_global_failure,
+            ready_with_transient_failure,
+            cooling_with_global_failure,
             missing_direction,
             missing_post,
             post_owned_by_other_direction,
