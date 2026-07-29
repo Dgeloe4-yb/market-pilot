@@ -236,6 +236,18 @@ class WorkKeyTests(unittest.TestCase):
                 "pending_profile"
             ]["comment_page_no"] = None
 
+        def comment_pending_without_completed_source_page(state):
+            del state["work_unit_state"]["comments:d1:p1:0"]
+
+        def old_comment_pending_with_later_work(state):
+            state["post_state"]["p1"]["comment_pages"] = 2
+            state["work_unit_state"]["comments:d1:p1:1"] = work(
+                "comments", "completed"
+            )
+            state["work_unit_state"]["comments:d1:p1:2"] = work(
+                "comments", "ready"
+            )
+
         def author_source_with_page(state):
             pending = state["candidate_profile_state"]["acct-1"][
                 "pending_profile"
@@ -288,6 +300,8 @@ class WorkKeyTests(unittest.TestCase):
             duplicate_pending_work,
             candidate_fragment_mismatch,
             comment_source_without_page,
+            comment_pending_without_completed_source_page,
+            old_comment_pending_with_later_work,
             author_source_with_page,
             expansion_round_mismatch,
             multiple_nonterminal_expansions,

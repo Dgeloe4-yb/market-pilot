@@ -181,9 +181,30 @@ def _validate_pending_profiles(
                 type(page_no) is not int
                 or page_no < 0
                 or type(post.get("comment_pages")) is not int
-                or page_no >= post["comment_pages"]
+                or post["comment_pages"] < 1
+                or page_no != post["comment_pages"] - 1
             ):
                 raise ValueError("comment source page is invalid")
+            source_work_id = (
+                f"comments:{direction_id}:{post_id}:{page_no}"
+            )
+            source_work = work_units.get(source_work_id)
+            if (
+                not isinstance(source_work, dict)
+                or source_work.get("kind") != "comments"
+                or source_work.get("status") != "completed"
+            ):
+                raise ValueError(
+                    "comment pending source page is not completed"
+                )
+            if any(
+                other.kind == "comments"
+                and other.direction_id == direction_id
+                and other.post_id == post_id
+                and other.page_no > page_no
+                for other in references.values()
+            ):
+                raise ValueError("comment pending overlaps later page work")
         else:
             raise ValueError("pending profile source kind is invalid")
         pending_by_work[work_id] = (account_id, pending)
