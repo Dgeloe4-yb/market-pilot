@@ -379,7 +379,7 @@ class PublicProgressContractTests(unittest.TestCase):
         self.assertEqual(
             metrics,
             {
-                "content_count": 32,
+                "content_count": 12,
                 "comment_page_count": 21,
                 "provisional_persona_count": 1,
                 "panel_actual": 1,
@@ -392,6 +392,40 @@ class PublicProgressContractTests(unittest.TestCase):
                 "comment_sort": "like_count",
                 "independent_reply_pagination": False,
             },
+        )
+
+    def test_search_summaries_do_not_inflate_public_content_count(self):
+        con = _build_case_connection()
+        row = con.execute(
+            "SELECT checkpoint_json FROM study_steps "
+            "WHERE study_run_id=? AND step_name='collecting'",
+            (RUN_ID,),
+        ).fetchone()
+        checkpoint = json.loads(row["checkpoint_json"])
+        checkpoint["collection_checkpoint"].update(
+            {
+                "schema_version": 4,
+                "processed_post_count": 1,
+                "comment_page_count": 1,
+            }
+        )
+        con.execute(
+            "UPDATE study_steps SET checkpoint_json=? "
+            "WHERE study_run_id=? AND step_name='collecting'",
+            (json.dumps(checkpoint), RUN_ID),
+        )
+        con.commit()
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            NOW,
+            runtime_target_size=200,
+        )
+
+        self.assertEqual(snapshot["metrics"]["content_count"], 1)
+        self.assertEqual(
+            snapshot["steps"][2]["metrics"]["content_count"], 1
         )
 
     def test_evidence_exhaustion_is_distinct_from_a_configured_limit(self):

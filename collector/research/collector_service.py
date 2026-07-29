@@ -35,6 +35,7 @@ from .scheduler import (
     EvidenceExhausted,
     ExecuteWork,
     ExpandDirections,
+    ReleaseFrontier,
     RetryLater,
     TargetReached,
     credit_usable_account,
@@ -88,6 +89,12 @@ _DIRECTION_FIELDS = {
     "usable_unique_personas",
     "source_exhausted",
 }
+_V4_DIRECTION_FIELDS = _DIRECTION_FIELDS | {
+    "discovered_post_ids",
+    "attempted_post_ids",
+    "frontier_post_ids",
+    "frontier_has_more",
+}
 _POST_FIELDS = {
     "direction_id",
     "comment_cursor",
@@ -95,6 +102,10 @@ _POST_FIELDS = {
     "usable_unique_personas",
     "last_page_gain",
     "has_more",
+}
+_V4_POST_FIELDS = _POST_FIELDS | {
+    "detail_status",
+    "settled_comment_pages",
 }
 _DIRECTION_HISTORY_FIELDS = {
     "direction_id",
@@ -196,12 +207,20 @@ class CollectionCheckpoint:
         if not isinstance(self.direction_state, dict) or not self.direction_state:
             raise ValueError("checkpoint requires direction state")
         processed_post_ids: list[str] = []
+        discovered_post_ids: list[str] = []
+        attempted_post_ids: list[str] = []
+        frontier_post_ids: list[str] = []
+        direction_fields = (
+            _V4_DIRECTION_FIELDS
+            if self.schema_version == 4
+            else _DIRECTION_FIELDS
+        )
         for direction_id, state in self.direction_state.items():
             if (
                 not isinstance(direction_id, str)
                 or not direction_id
                 or not isinstance(state, dict)
-                or set(state) != _DIRECTION_FIELDS
+                or set(state) != direction_fields
             ):
                 raise ValueError("checkpoint direction state is invalid")
             cursor = state["search_cursor"]
@@ -224,48 +243,131 @@ class CollectionCheckpoint:
             if len(ids) != len(set(ids)):
                 raise ValueError("processed post identifiers are duplicated")
             processed_post_ids.extend(ids)
+            if self.schema_version == 4:
+                discovered = state["discovered_post_ids"]
+                attempted = state["attempted_post_ids"]
+                frontier = state["frontier_post_ids"]
+                for field_name, values in (
+                    ("discovered_post_ids", discovered),
+                    ("attempted_post_ids", attempted),
+                    ("frontier_post_ids", frontier),
+                ):
+                    if not isinstance(values, list):
+                        raise TypeError(f"{field_name} must be an array")
+                    if any(
+                        not isinstance(item, str) or not item
+                        for item in values
+                    ):
+                        raise ValueError(f"{field_name} is invalid")
+                    if len(values) != len(set(values)):
+                        raise ValueError(f"{field_name} contains duplicates")
+                discovered_set = set(discovered)
+                attempted_set = set(attempted)
+                processed_set = set(ids)
+                frontier_set = set(frontier)
+                if not processed_set <= attempted_set <= discovered_set:
+                    raise ValueError("post attempt facts are inconsistent")
+                if not frontier_set <= discovered_set:
+                    raise ValueError("frontier references an undiscovered post")
+                if frontier_set & attempted_set:
+                    raise ValueError("frontier overlaps attempted posts")
+                if type(state["frontier_has_more"]) is not bool:
+                    raise TypeError("frontier_has_more must be a boolean")
+                if state["source_exhausted"] and (
+                    frontier or state["frontier_has_more"]
+                ):
+                    raise ValueError("exhausted direction still has frontier work")
+                discovered_post_ids.extend(discovered)
+                attempted_post_ids.extend(attempted)
+                frontier_post_ids.extend(frontier)
         if len(processed_post_ids) != len(set(processed_post_ids)):
             raise ValueError("a post cannot belong to multiple directions")
+        if self.schema_version == 4:
+            for values, label in (
+                (discovered_post_ids, "discovered"),
+                (attempted_post_ids, "attempted"),
+                (frontier_post_ids, "frontier"),
+            ):
+                if len(values) != len(set(values)):
+                    raise ValueError(
+                        f"a post cannot belong to multiple {label} directions"
+                    )
         if self.processed_post_count != len(processed_post_ids):
             raise ValueError(
                 "processed post count does not match direction state"
             )
         if not isinstance(self.post_state, dict):
             raise TypeError("post_state must be an object")
+        post_fields = _V4_POST_FIELDS if self.schema_version == 4 else _POST_FIELDS
         for post_id, state in self.post_state.items():
             if (
                 not isinstance(post_id, str)
                 or not post_id
-                or post_id not in processed_post_ids
+                or (
+                    self.schema_version != 4
+                    and post_id not in processed_post_ids
+                )
                 or not isinstance(state, dict)
-                or set(state) != _POST_FIELDS
+                or set(state) != post_fields
             ):
                 raise ValueError("checkpoint post state is invalid")
             direction_id = state["direction_id"]
             if (
                 direction_id not in self.direction_state
-                or post_id
-                not in self.direction_state[direction_id][
-                    "processed_post_ids"
-                ]
             ):
+                raise ValueError("post state direction does not match")
+            if self.schema_version == 4:
+                direction = self.direction_state[direction_id]
+                discovered = set(direction["discovered_post_ids"])
+                attempted = set(direction["attempted_post_ids"])
+                processed = set(direction["processed_post_ids"])
+                frontier = set(direction["frontier_post_ids"])
+                status = state["detail_status"]
+                if post_id not in discovered or post_id in frontier:
+                    raise ValueError("post state is not released from frontier")
+                if status == "pending":
+                    if post_id in attempted or post_id in processed:
+                        raise ValueError("pending post has settled attempt facts")
+                elif status == "processed":
+                    if post_id not in attempted or post_id not in processed:
+                        raise ValueError("processed post facts are inconsistent")
+                elif status == "content_failed":
+                    if post_id not in attempted or post_id in processed:
+                        raise ValueError("failed post facts are inconsistent")
+                else:
+                    raise ValueError("post detail status is invalid")
+            elif post_id not in self.direction_state[direction_id][
+                "processed_post_ids"
+            ]:
                 raise ValueError("post state direction does not match")
             cursor = state["comment_cursor"]
             if cursor is not None and not isinstance(cursor, str):
                 raise TypeError("comment cursor must be a nullable string")
             for field in (
                 "comment_pages",
+                *(("settled_comment_pages",) if self.schema_version == 4 else ()),
                 "usable_unique_personas",
                 "last_page_gain",
             ):
                 if type(state[field]) is not int or state[field] < 0:
                     raise ValueError("post counters must be non-negative")
+            if (
+                self.schema_version == 4
+                and state["settled_comment_pages"] > state["comment_pages"]
+            ):
+                raise ValueError("settled comment pages exceed fetched pages")
             if type(state["has_more"]) is not bool:
                 raise TypeError("has_more must be a boolean")
         if self.comment_page_count != sum(
             state["comment_pages"] for state in self.post_state.values()
         ):
             raise ValueError("comment page count does not match post state")
+        if self.schema_version == 4:
+            post_ids = set(self.post_state)
+            if set(attempted_post_ids) - post_ids:
+                raise ValueError("attempted post has no post state")
+            if post_ids - set(discovered_post_ids):
+                raise ValueError("post state is not discovered")
         _nonempty_unique(self.observed_account_ids, "observed_account_ids")
         _nonempty_unique(
             self.provisional_persona_ids, "provisional_persona_ids"
@@ -776,6 +878,11 @@ class RealtimeCollector:
                 if result is not None:
                     return result
                 continue
+            if isinstance(action, ReleaseFrontier):
+                self._execute_v4_release_frontier(
+                    ctx, state, action.direction_id
+                )
+                continue
             if isinstance(action, ExpandDirections):
                 result = self._execute_v4_expansion(ctx, state, action)
                 if result is not None:
@@ -906,6 +1013,17 @@ class RealtimeCollector:
                         ]
                         direction_state["search_cursor"] = None
                         direction_state["source_exhausted"] = True
+                    elif work["kind"] == "post":
+                        reference = parse_work_key(work_id)
+                        self._settle_v4_post_detail(
+                            state,
+                            direction_id,
+                            reference.post_id,
+                            processed=False,
+                        )
+                        self._release_v4_frontier_post(
+                            state, direction_id
+                        )
                     self._refresh_v4_direction_status(state, direction_id)
                 self._save_checkpoint(ctx, state, None)
                 return None
@@ -1028,6 +1146,10 @@ class RealtimeCollector:
             direction["status"] = "active"
         elif "soft_paused" in statuses:
             direction["status"] = "soft_paused"
+        elif state["direction_state"][direction_id][
+            "frontier_post_ids"
+        ]:
+            direction["status"] = "active"
         elif state["direction_state"][direction_id]["source_exhausted"]:
             direction["status"] = "exhausted"
         else:
@@ -1063,11 +1185,12 @@ class RealtimeCollector:
                 f"{page_no}:cycle:{cycle}:v3"
             ),
         )
-        processed = {
+        discovered = {
             post_id
             for item in state["direction_state"].values()
-            for post_id in item["processed_post_ids"]
+            for post_id in item["discovered_post_ids"]
         }
+        page_post_ids = []
         for summary in page.posts:
             self._persist_source(
                 ctx,
@@ -1079,29 +1202,74 @@ class RealtimeCollector:
                 call_key,
             )
             post_id = summary.source_post_id
-            if post_id in processed or not self._image_summary(summary):
+            if post_id in discovered or not self._image_summary(summary):
                 continue
-            direction_state["processed_post_ids"].append(post_id)
-            state["processed_post_count"] += 1
+            direction_state["discovered_post_ids"].append(post_id)
+            page_post_ids.append(post_id)
+            discovered.add(post_id)
+        direction_state["search_pages"] += 1
+        direction_state["frontier_post_ids"].extend(page_post_ids)
+        direction_state["search_cursor"] = page.cursor if page.has_more else None
+        direction_state["frontier_has_more"] = bool(page.has_more)
+        direction_state["source_exhausted"] = False
+        self._release_v4_frontier_post(state, direction_id)
+
+    @classmethod
+    def _release_v4_frontier_post(cls, state, direction_id) -> bool:
+        direction_state = state["direction_state"][direction_id]
+        frontier = direction_state["frontier_post_ids"]
+        if frontier:
+            post_id = frontier.pop(0)
             state["post_state"][post_id] = {
                 "direction_id": direction_id,
+                "detail_status": "pending",
                 "comment_cursor": None,
                 "comment_pages": 0,
+                "settled_comment_pages": 0,
                 "usable_unique_personas": 0,
                 "last_page_gain": 0,
                 "has_more": True,
             }
             state["work_unit_state"][
                 f"post:{direction_id}:{post_id}"
-            ] = self._ready_work("post")
-            processed.add(post_id)
-        direction_state["search_pages"] += 1
-        direction_state["search_cursor"] = page.cursor if page.has_more else None
-        direction_state["source_exhausted"] = not page.has_more
-        if page.has_more:
-            state["work_unit_state"][
-                f"search:{direction_id}:{page_no + 1}"
-            ] = self._ready_work("search")
+            ] = cls._ready_work("post")
+            direction_state["source_exhausted"] = False
+            return True
+        if direction_state["frontier_has_more"]:
+            state["work_unit_state"].setdefault(
+                f"search:{direction_id}:{direction_state['search_pages']}",
+                cls._ready_work("search"),
+            )
+            direction_state["source_exhausted"] = False
+            return False
+        direction_state["source_exhausted"] = True
+        return False
+
+    def _execute_v4_release_frontier(
+        self, ctx, state, direction_id
+    ) -> None:
+        if not self._release_v4_frontier_post(state, direction_id):
+            raise RuntimeError("frontier release found no local post")
+        self._refresh_v4_direction_status(state, direction_id)
+        self._save_checkpoint(ctx, state, None)
+
+    @staticmethod
+    def _settle_v4_post_detail(
+        state, direction_id, post_id, *, processed
+    ) -> None:
+        direction_state = state["direction_state"][direction_id]
+        post_state = state["post_state"][post_id]
+        if post_id not in direction_state["attempted_post_ids"]:
+            direction_state["attempted_post_ids"].append(post_id)
+        if processed:
+            if post_id not in direction_state["processed_post_ids"]:
+                direction_state["processed_post_ids"].append(post_id)
+                state["processed_post_count"] += 1
+            post_state["detail_status"] = "processed"
+            return
+        post_state["detail_status"] = "content_failed"
+        post_state["comment_cursor"] = None
+        post_state["has_more"] = False
 
     def _execute_v4_post(self, ctx, state, work_id, target) -> None:
         reference = parse_work_key(work_id)
@@ -1128,7 +1296,10 @@ class RealtimeCollector:
                 "invalid_response", False, "invalid_response"
             )
         if "video" in detail.media_types:
-            state["post_state"][post_id]["has_more"] = False
+            self._settle_v4_post_detail(
+                state, direction_id, post_id, processed=False
+            )
+            self._release_v4_frontier_post(state, direction_id)
             return
         post_snapshot = self._persist_source(
             ctx,
@@ -1152,6 +1323,9 @@ class RealtimeCollector:
             author.source_account_id,
             author_snapshot,
             self._now(),
+        )
+        self._settle_v4_post_detail(
+            state, direction_id, post_id, processed=True
         )
         post_text = detail.body_text or detail.title
         self._queue_v4_profile_candidates(
@@ -1193,7 +1367,13 @@ class RealtimeCollector:
         queued = self._collect_v4_comment_page(
             ctx, state, direction_id, post_id, post_snapshot, post_text
         )
-        if queued == 0 and len(state["provisional_persona_ids"]) < target:
+        if (
+            queued == 0
+            and len(state["provisional_persona_ids"]) < target
+            and not self._pending_v4_post_profiles(
+                state, direction_id, post_id
+            )
+        ):
             self._finalize_v4_comment_page(
                 ctx, state, direction_id, post_id
             )
@@ -1388,6 +1568,16 @@ class RealtimeCollector:
                 pending["allowed_evidence_refs"]
             ),
         )
+        identity_account = None
+        if (
+            pending["account_snapshot_id"] is not None
+            and pending["account_evidence_id"] is not None
+        ):
+            identity_account = self.evidence_service.load_account_identity(
+                account_id,
+                pending["account_snapshot_id"],
+                pending["account_evidence_id"],
+            )
         candidate = _Candidate(
             account_id,
             pending["display_name"],
@@ -1395,6 +1585,7 @@ class RealtimeCollector:
             pending["post_evidence_ref"],
             evidence[pending["post_evidence_ref"]],
             [],
+            account=identity_account,
             account_snapshot_id=pending["account_snapshot_id"],
             account_evidence_id=pending["account_evidence_id"],
         )
@@ -1477,20 +1668,14 @@ class RealtimeCollector:
         return found[0] if found else None
 
     @staticmethod
-    def _pending_v4_comment_profiles(
-        state, direction_id, post_id, page_no
-    ):
+    def _pending_v4_post_profiles(state, direction_id, post_id):
         return [
             profile_state["pending_profile"]
             for profile_state in state["candidate_profile_state"].values()
             if isinstance(profile_state.get("pending_profile"), dict)
-            and profile_state["pending_profile"].get("source_kind")
-            == "comment_page"
             and profile_state["pending_profile"].get("direction_id")
             == direction_id
             and profile_state["pending_profile"].get("post_id") == post_id
-            and profile_state["pending_profile"].get("comment_page_no")
-            == page_no
         ]
 
     def _record_v4_profile_content_failure(
@@ -1535,7 +1720,6 @@ class RealtimeCollector:
         direction_id = pending["direction_id"]
         post_id = pending["post_id"]
         source_kind = pending["source_kind"]
-        page_no = pending["comment_page_no"]
         post_state = state["post_state"].get(post_id)
         if post_state is not None:
             post_state["usable_unique_personas"] += gained
@@ -1544,24 +1728,50 @@ class RealtimeCollector:
         state["candidate_profile_state"][account_id].pop(
             "pending_profile", None
         )
-        if source_kind != "comment_page":
-            self._refresh_v4_direction_status(state, direction_id)
-            return
-        if self._pending_v4_comment_profiles(
-            state, direction_id, post_id, page_no
-        ):
+        if self._pending_v4_post_profiles(state, direction_id, post_id):
             self._refresh_v4_direction_status(state, direction_id)
             return
         if len(state["provisional_persona_ids"]) >= target:
             self._refresh_v4_direction_status(state, direction_id)
             return
-        self._finalize_v4_comment_page(ctx, state, direction_id, post_id)
+        if (
+            post_state is not None
+            and post_state["comment_pages"]
+            > post_state["settled_comment_pages"]
+        ):
+            self._finalize_v4_comment_page(
+                ctx, state, direction_id, post_id
+            )
         self._refresh_v4_direction_status(state, direction_id)
 
     def _finalize_v4_comment_page(
         self, ctx, state, direction_id, post_id
     ):
         post_state = state["post_state"][post_id]
+        if (
+            post_state["comment_pages"]
+            != post_state["settled_comment_pages"] + 1
+        ):
+            raise RuntimeError("comment page settlement is not atomic")
+        post_state["settled_comment_pages"] += 1
+        direction_state = state["direction_state"][direction_id]
+        processed_post_ids = direction_state["processed_post_ids"]
+        if (
+            len(processed_post_ids)
+            >= int(ctx.config.scheduler.initial_posts_per_direction)
+            and direction_state["usable_unique_personas"] == 0
+            and all(
+                state["post_state"][processed_post_id][
+                    "settled_comment_pages"
+                ]
+                >= 1
+                for processed_post_id in processed_post_ids
+            )
+        ):
+            self._retire_v4_zero_yield_direction(
+                state, direction_id
+            )
+            return
         next_work_id = (
             f"comments:{direction_id}:{post_id}:"
             f"{post_state['comment_pages']}"
@@ -1572,6 +1782,34 @@ class RealtimeCollector:
         self._refresh_v4_comment_work_status(
             ctx, state, direction_id, post_id
         )
+
+    @classmethod
+    def _retire_v4_zero_yield_direction(cls, state, direction_id):
+        direction_state = state["direction_state"][direction_id]
+        direction_state["frontier_post_ids"] = []
+        direction_state["frontier_has_more"] = False
+        direction_state["search_cursor"] = None
+        direction_state["source_exhausted"] = True
+        direction = next(
+            item
+            for item in state["direction_history"]
+            if item["direction_id"] == direction_id
+        )
+        direction["status"] = "exhausted"
+        for work_id, work in state["work_unit_state"].items():
+            reference = parse_work_key(work_id)
+            if (
+                reference.direction_id == direction_id
+                and reference.kind in {"search", "post", "comments"}
+                and work["status"] in {"ready", "cooling_down", "soft_paused"}
+            ):
+                work.update(
+                    {
+                        "status": "exhausted",
+                        "next_retry_at": None,
+                        "last_safe_failure_class": None,
+                    }
+                )
 
     def _execute_v4_expansion(self, ctx, state, action):
         work_id = f"direction-expansion:{action.expansion_round}"
@@ -1719,7 +1957,11 @@ class RealtimeCollector:
             state["direction_state"][direction.direction_id] = {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": False,

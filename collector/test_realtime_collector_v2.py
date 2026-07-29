@@ -50,7 +50,11 @@ def valid_v4_checkpoint():
             "direction-1": {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": False,
@@ -114,7 +118,7 @@ def config(*, target=10, soft_provider_calls=100):
         scheduler=SimpleNamespace(
             initial_posts_per_direction=2,
             post_probe_target=10,
-            max_initial_comment_pages_per_post=3,
+            max_initial_comment_pages_per_post=1,
             max_comment_pages_per_post=5,
             max_posts_per_run=30,
         ),
@@ -460,6 +464,22 @@ class FakeEvidence:
             )
         return result
 
+    def load_account_identity(
+        self, account_id, account_snapshot_id, account_evidence_id
+    ):
+        evidence_account_id, evidence_snapshot_id = self.evidence[
+            account_evidence_id
+        ]
+        if (
+            evidence_account_id != account_id
+            or evidence_snapshot_id != account_snapshot_id
+        ):
+            raise ValueError("account identity evidence is misattributed")
+        account_dto = self.snapshots[account_snapshot_id]
+        if not isinstance(account_dto, AccountDTO):
+            raise ValueError("account identity snapshot is invalid")
+        return account_dto
+
     def snapshot_for_post(self, _run_id, post_id):
         return self.post_context[post_id]
 
@@ -688,7 +708,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         state["direction_state"]["direction-2"] = {
             "search_cursor": None,
             "search_pages": 0,
+            "discovered_post_ids": [],
+            "attempted_post_ids": [],
             "processed_post_ids": [],
+            "frontier_post_ids": [],
+            "frontier_has_more": False,
             "provider_calls": 0,
             "usable_unique_personas": 0,
             "source_exhausted": False,
@@ -768,7 +792,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             f"direction-{index}": {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": index <= 3,
@@ -896,6 +924,191 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             [expected_request, expected_request],
         )
 
+    def test_v4_search_page_releases_one_post_without_prefetching_next_page(self):
+        summaries = tuple(
+            post(f"post-{index:02d}", f"author-{index:02d}", "direct signal")
+            for index in range(20)
+        )
+        collector, ctx, _repo, rednote, *_ = build(
+            summaries=summaries,
+            details={},
+        )
+        state = valid_v4_checkpoint()
+
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "search:direction-1:0",
+            10,
+        )
+
+        ready_posts = [
+            work_id
+            for work_id, work_state in state["work_unit_state"].items()
+            if work_state["kind"] == "post"
+            and work_state["status"] == "ready"
+        ]
+        self.assertEqual(ready_posts, ["post:direction-1:post-00"])
+        self.assertEqual(
+            state["direction_state"]["direction-1"]["frontier_post_ids"],
+            [f"post-{index:02d}" for index in range(1, 20)],
+        )
+        self.assertEqual(state["processed_post_count"], 0)
+        self.assertNotIn("search:direction-1:1", state["work_unit_state"])
+        self.assertEqual(
+            [call[0] for call in rednote.calls],
+            ["search_posts"],
+        )
+
+    def test_v4_post_counts_only_successfully_persisted_image_detail(self):
+        summary = post("post-1", "author-1", "summary signal")
+        detail = post("post-1", "author-1", "direct useful expression")
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(summary,),
+            details={"post-1": detail},
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "search:direction-1:0",
+            10,
+        )
+
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "post:direction-1:post-1",
+            10,
+        )
+
+        direction = state["direction_state"]["direction-1"]
+        self.assertEqual(direction["attempted_post_ids"], ["post-1"])
+        self.assertEqual(direction["processed_post_ids"], ["post-1"])
+        self.assertEqual(state["processed_post_count"], 1)
+        self.assertEqual(
+            state["post_state"]["post-1"]["detail_status"],
+            "processed",
+        )
+        self.assertIn(
+            "comments:direction-1:post-1:0",
+            state["work_unit_state"],
+        )
+
+    def test_v4_video_detail_is_attempted_but_not_processed(self):
+        summary = post("post-1", "author-1", "summary signal")
+        video_detail = post(
+            "post-1",
+            "author-1",
+            "video drift",
+            media="video",
+        )
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(summary,),
+            details={"post-1": video_detail},
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "search:direction-1:0",
+            10,
+        )
+
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "post:direction-1:post-1",
+            10,
+        )
+
+        direction = state["direction_state"]["direction-1"]
+        self.assertEqual(direction["attempted_post_ids"], ["post-1"])
+        self.assertEqual(direction["processed_post_ids"], [])
+        self.assertEqual(state["processed_post_count"], 0)
+        self.assertEqual(
+            state["post_state"]["post-1"]["detail_status"],
+            "content_failed",
+        )
+        self.assertNotIn(
+            "comments:direction-1:post-1:0",
+            state["work_unit_state"],
+        )
+
+    def test_v4_post_content_failure_releases_next_frontier_post(self):
+        summaries = (
+            post("post-1", "author-1", "first summary"),
+            post("post-2", "author-2", "second summary"),
+        )
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=summaries,
+            details={
+                "post-1": ProviderError(
+                    "invalid_response", False, "invalid_response"
+                ),
+            },
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "search:direction-1:0",
+            10,
+        )
+
+        collector._execute_v4_work(
+            ctx,
+            state,
+            "post:direction-1:post-1",
+            10,
+        )
+
+        direction = state["direction_state"]["direction-1"]
+        self.assertEqual(direction["attempted_post_ids"], ["post-1"])
+        self.assertEqual(direction["processed_post_ids"], [])
+        self.assertEqual(state["processed_post_count"], 0)
+        self.assertEqual(
+            state["post_state"]["post-1"]["detail_status"],
+            "content_failed",
+        )
+        self.assertEqual(direction["frontier_post_ids"], [])
+        self.assertFalse(direction["source_exhausted"])
+        self.assertEqual(
+            state["post_state"]["post-2"]["detail_status"],
+            "pending",
+        )
+        self.assertEqual(
+            state["work_unit_state"]["post:direction-1:post-2"]["status"],
+            "ready",
+        )
+
+    def test_v4_release_frontier_action_is_local_and_persisted(self):
+        collector, ctx, repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+        )
+        state = valid_v4_checkpoint()
+        state["direction_state"]["direction-1"].update(
+            {
+                "discovered_post_ids": ["post-1"],
+                "frontier_post_ids": ["post-1"],
+            }
+        )
+        state["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "completed"
+
+        collector._execute_v4_release_frontier(
+            ctx, state, "direction-1"
+        )
+
+        self.assertEqual(rednote.calls, [])
+        self.assertEqual(
+            state["work_unit_state"]["post:direction-1:post-1"]["status"],
+            "ready",
+        )
+        self.assertEqual(repo.checkpoints[-1][2], state)
+
     def test_v4_comments_use_rednote_logical_request_for_ledger_replay(self):
         detail = post("post-1", "author-1", "direct useful expression")
         collector, ctx, repo, _rednote, *_ = build(
@@ -1017,9 +1230,15 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(result.disposition, "target_reached")
         self.assertEqual(
             personas.calls[0]["evidence_ids"],
-            ("ev:src:post:post-1",),
+            (
+                "ev:src:post:post-1",
+                "ev:account:src:account:author-1",
+            ),
         )
-        self.assertIsNone(personas.calls[0]["account"])
+        self.assertEqual(
+            personas.calls[0]["account"].source_account_id,
+            "author-1",
+        )
 
     def test_v4_global_provider_failure_returns_action_required(self):
         query_plan = plan()
@@ -1187,7 +1406,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             state["direction_state"][direction_id] = {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": False,
@@ -1244,13 +1467,17 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             {
                 "search_cursor": "page-2",
                 "search_pages": 1,
+                "discovered_post_ids": ["post-1"],
+                "attempted_post_ids": ["post-1"],
                 "processed_post_ids": ["post-1"],
             }
         )
         state["post_state"]["post-1"] = {
             "direction_id": "direction-1",
+            "detail_status": "processed",
             "comment_cursor": "comment-page-6",
             "comment_pages": 5,
+            "settled_comment_pages": 5,
             "usable_unique_personas": 4,
             "last_page_gain": 2,
             "has_more": True,
@@ -1429,6 +1656,62 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(checkpoint.to_dict(), payload)
         self.assertEqual(checkpoint.schema_version, 4)
 
+    def test_checkpoint_v4_round_trips_bounded_frontier_facts(self):
+        payload = valid_v4_checkpoint()
+        direction = payload["direction_state"]["direction-1"]
+        direction.update(
+            {
+                "search_cursor": "page-2",
+                "search_pages": 1,
+                "discovered_post_ids": ["post-1", "post-2", "post-3"],
+                "attempted_post_ids": ["post-1"],
+                "frontier_post_ids": ["post-2", "post-3"],
+                "frontier_has_more": True,
+            }
+        )
+        direction["processed_post_ids"] = ["post-1"]
+        payload["post_state"]["post-1"] = {
+            "direction_id": "direction-1",
+            "detail_status": "processed",
+            "comment_cursor": None,
+            "comment_pages": 1,
+            "settled_comment_pages": 1,
+            "usable_unique_personas": 0,
+            "last_page_gain": 0,
+            "has_more": False,
+        }
+        payload["processed_post_count"] = 1
+        payload["comment_page_count"] = 1
+        payload["work_unit_state"]["search:direction-1:0"]["status"] = "completed"
+
+        self.assertEqual(CollectionCheckpoint.from_dict(payload).to_dict(), payload)
+
+    def test_checkpoint_v4_rejects_frontier_overlap_and_false_processed_count(self):
+        overlap = valid_v4_checkpoint()
+        overlap["direction_state"]["direction-1"].update(
+            {
+                "discovered_post_ids": ["post-1"],
+                "attempted_post_ids": ["post-1"],
+                "frontier_post_ids": ["post-1"],
+                "frontier_has_more": False,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "frontier"):
+            CollectionCheckpoint.from_dict(overlap)
+
+        wrong_count = valid_v4_checkpoint()
+        wrong_count["direction_state"]["direction-1"].update(
+            {
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
+            }
+        )
+        wrong_count["processed_post_count"] = 1
+        with self.assertRaisesRegex(ValueError, "processed post count"):
+            CollectionCheckpoint.from_dict(wrong_count)
+
     def test_checkpoint_v4_rejects_orphan_history_and_duplicate_normalized_keyword(self):
         orphan = valid_v4_checkpoint()
         orphan["direction_history"].append(
@@ -1446,7 +1729,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         duplicate["direction_state"]["direction-2"] = {
             "search_cursor": None,
             "search_pages": 0,
+            "discovered_post_ids": [],
+            "attempted_post_ids": [],
             "processed_post_ids": [],
+            "frontier_post_ids": [],
+            "frontier_has_more": False,
             "provider_calls": 0,
             "usable_unique_personas": 0,
             "source_exhausted": True,
@@ -1478,7 +1765,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             state["direction_state"][direction_id] = {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": False,
@@ -1509,6 +1800,8 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         payload = valid_v4_checkpoint()
         payload["direction_state"]["direction-1"].update(
             {
+                "discovered_post_ids": ["post-1"],
+                "attempted_post_ids": ["post-1"],
                 "processed_post_ids": ["post-1"],
                 "source_exhausted": True,
             }
@@ -1516,8 +1809,10 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         payload["direction_history"][0]["status"] = "soft_paused"
         payload["post_state"]["post-1"] = {
             "direction_id": "direction-1",
+            "detail_status": "processed",
             "comment_cursor": "page-6",
             "comment_pages": 5,
+            "settled_comment_pages": 5,
             "usable_unique_personas": 4,
             "last_page_gain": 2,
             "has_more": True,
@@ -1616,14 +1911,18 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             state["direction_history"][0]["status"] = "soft_paused"
         state["direction_state"]["direction-1"].update(
             {
+                "discovered_post_ids": ["post-1"],
+                "attempted_post_ids": ["post-1"],
                 "processed_post_ids": ["post-1"],
                 "source_exhausted": True,
             }
         )
         state["post_state"]["post-1"] = {
             "direction_id": "direction-1",
+            "detail_status": "processed",
             "comment_cursor": cursor,
             "comment_pages": pages,
+            "settled_comment_pages": pages,
             "usable_unique_personas": usable,
             "last_page_gain": 1,
             "has_more": True,
@@ -1830,9 +2129,119 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "ready",
         )
 
+    def test_first_page_waits_for_author_and_comment_profiles_before_rotation(self):
+        detail = post("post-1", "author-1", "author expression")
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-1", "post-1", "acct-1", "comment signal"),),
+            "page-2",
+            True,
+            NOW,
+        )
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=200,
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=200
+        )
+        pending = {
+            item["source_kind"]: item["work_unit_id"]
+            for item in self._pending_profiles(state)
+        }
+        self.assertEqual(set(pending), {"post_author", "comment_page"})
+
+        collector._execute_v4_work(
+            ctx, state, pending["comment_page"], target=200
+        )
+
+        post_state = state["post_state"]["post-1"]
+        self.assertEqual(post_state["settled_comment_pages"], 0)
+        self.assertNotIn(
+            "comments:direction-1:post-1:1",
+            state["work_unit_state"],
+        )
+
+        collector._execute_v4_work(
+            ctx, state, pending["post_author"], target=200
+        )
+
+        self.assertEqual(post_state["settled_comment_pages"], 1)
+        self.assertEqual(post_state["last_page_gain"], 1)
+        self.assertEqual(
+            state["work_unit_state"]["comments:direction-1:post-1:1"][
+                "status"
+            ],
+            "ready",
+        )
+
+    def test_two_zero_yield_successful_posts_retire_direction(self):
+        first = post("post-1", "author-1", "first expression")
+        second = post("post-2", "author-2", "second expression")
+        third = post("post-3", "author-3", "third expression")
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(first, second, third),
+            details={"post-1": first, "post-2": second},
+            comment_pages={},
+            target=200,
+            profiler_factory=lambda repo: OutcomeProfiler(repo, "rejected"),
+        )
+        state = valid_v4_checkpoint()
+
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=200
+        )
+        first_profile = self._pending_profiles(state)[0]["work_unit_id"]
+        collector._execute_v4_work(
+            ctx, state, first_profile, target=200
+        )
+
+        direction = state["direction_state"]["direction-1"]
+        self.assertEqual(
+            direction["frontier_post_ids"], ["post-2", "post-3"]
+        )
+        self.assertFalse(direction["source_exhausted"])
+        self.assertEqual(state["direction_history"][0]["status"], "active")
+
+        collector._execute_v4_release_frontier(
+            ctx, state, "direction-1"
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-2", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-2:0", target=200
+        )
+        second_profile = self._pending_profiles(state)[0]["work_unit_id"]
+        collector._execute_v4_work(
+            ctx, state, second_profile, target=200
+        )
+
+        self.assertEqual(direction["processed_post_ids"], ["post-1", "post-2"])
+        self.assertEqual(direction["usable_unique_personas"], 0)
+        self.assertEqual(direction["frontier_post_ids"], [])
+        self.assertTrue(direction["source_exhausted"])
+        self.assertEqual(state["direction_history"][0]["status"], "exhausted")
+
     def test_post_author_profile_does_not_count_as_comment_page_gain(self):
         detail = post("post-1", "author-1", "作者的真实表达")
-        collector, ctx, _repo, _rednote, _evidence, *_ = build(
+        collector, ctx, _repo, _rednote, _evidence, personas, _profiler = build(
             summaries=(), details={"post-1": detail}, target=200
         )
         state, _comments_work_id = self._comment_resume_state(
@@ -1843,6 +2252,20 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
         state["post_state"]["post-1"]["last_page_gain"] = 0
         del state["work_unit_state"]["comments:direction-1:post-1:0"]
+        state["direction_state"]["direction-1"].update(
+            {
+                "attempted_post_ids": [],
+                "processed_post_ids": [],
+                "source_exhausted": False,
+            }
+        )
+        state["post_state"]["post-1"].update(
+            {
+                "detail_status": "pending",
+                "settled_comment_pages": 0,
+            }
+        )
+        state["processed_post_count"] = 0
         post_work_id = "post:direction-1:post-1"
         state["work_unit_state"][post_work_id] = RealtimeCollector._ready_work(
             "post"
@@ -1856,6 +2279,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertIsNone(pending[0]["comment_page_no"])
         collector._execute_v4_work(
             ctx, state, pending[0]["work_unit_id"], target=200
+        )
+
+        self.assertEqual(
+            personas.calls[0]["account"].source_account_id,
+            "author-1",
         )
 
         self.assertEqual(

@@ -267,7 +267,11 @@ def _initial_checkpoint(plan: QueryPlan, now: Any) -> CollectionCheckpoint:
             direction_id: {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": False,

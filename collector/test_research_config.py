@@ -178,6 +178,20 @@ checks = [
         True,
     ),
     check(
+        "v3 bounded-frontier config has a new claim version",
+        getattr(v3_cfg, "config_version", None),
+        "realtime-pipeline-v3-bounded-frontier-1",
+    ),
+    check(
+        "v3 first pass fetches one comment page",
+        getattr(
+            getattr(v3_cfg, "scheduler", None),
+            "max_initial_comment_pages_per_post",
+            None,
+        ),
+        1,
+    ),
+    check(
         "v3 rednote has no in-client retry setting",
         hasattr(getattr(v3_cfg, "rednote", None), "max_retries"),
         False,

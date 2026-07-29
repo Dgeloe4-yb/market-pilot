@@ -55,7 +55,7 @@ QUESTION = "研究咖啡订阅用户体验"
 PLAN = {
     "research_question": QUESTION,
     "output_locale": "zh-CN",
-    "config_version": "realtime-pipeline-v3-resilient-candidate-1",
+    "config_version": "realtime-pipeline-v3-bounded-frontier-1",
 }
 
 
@@ -270,7 +270,11 @@ def initial_checkpoint(*, stop_reason=None):
             "direction-1": {
                 "search_cursor": None,
                 "search_pages": 0,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": 0,
                 "source_exhausted": False,

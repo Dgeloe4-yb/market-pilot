@@ -34,7 +34,11 @@ def valid_pending_graph():
             "d1": {
                 "search_cursor": None,
                 "search_pages": 1,
+                "discovered_post_ids": ["p1"],
+                "attempted_post_ids": ["p1"],
                 "processed_post_ids": ["p1"],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 3,
                 "usable_unique_personas": 0,
                 "source_exhausted": True,
@@ -51,8 +55,10 @@ def valid_pending_graph():
         "post_state": {
             "p1": {
                 "direction_id": "d1",
+                "detail_status": "processed",
                 "comment_cursor": "page-2",
                 "comment_pages": 1,
+                "settled_comment_pages": 0,
                 "usable_unique_personas": 0,
                 "last_page_gain": 0,
                 "has_more": True,
@@ -165,11 +171,57 @@ class WorkKeyTests(unittest.TestCase):
         del soft_paused["work_unit_state"][candidate_work_id]
         soft_paused["direction_history"][0]["status"] = "soft_paused"
         soft_paused["post_state"]["p1"]["last_page_gain"] = 1
+        soft_paused["post_state"]["p1"]["settled_comment_pages"] = 1
         soft_paused["work_unit_state"]["comments:d1:p1:1"] = work(
             "comments", "soft_paused"
         )
 
         validate_work_graph(soft_paused)
+
+    def test_rejects_comments_for_pending_post_and_ghost_frontier_reference(self):
+        pending_post = valid_pending_graph()
+        pending_post["post_state"]["p1"].update(
+            {
+                "detail_status": "pending",
+                "settled_comment_pages": 0,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "processed post"):
+            validate_work_graph(pending_post)
+
+        ghost_frontier = valid_pending_graph()
+        ghost_frontier["direction_state"]["d1"].update(
+            {
+                "discovered_post_ids": ["p1"],
+                "attempted_post_ids": ["p1"],
+                "frontier_post_ids": ["ghost"],
+                "frontier_has_more": False,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "frontier"):
+            validate_work_graph(ghost_frontier)
+
+    def test_rejects_next_comment_page_before_previous_page_settles(self):
+        state = valid_pending_graph()
+        candidate_work_id = next(
+            work_id
+            for work_id, value in state["work_unit_state"].items()
+            if value["kind"] == "candidate_profile"
+        )
+        del state["work_unit_state"][candidate_work_id]
+        state["candidate_profile_state"] = {}
+        state["post_state"]["p1"].update(
+            {
+                "comment_pages": 1,
+                "settled_comment_pages": 0,
+            }
+        )
+        state["work_unit_state"]["comments:d1:p1:1"] = work(
+            "comments", "ready"
+        )
+
+        with self.assertRaisesRegex(ValueError, "settled"):
+            validate_work_graph(state)
 
     def test_rejects_cross_reference_corruption(self):
         def kind_mismatch(state):

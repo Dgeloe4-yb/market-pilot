@@ -467,6 +467,77 @@ class EvidenceService:
         finally:
             con.close()
 
+    def load_account_identity(
+        self,
+        account_id: str,
+        account_snapshot_id: str,
+        account_evidence_id: str,
+    ) -> AccountDTO:
+        """Restore one already-persisted account identity without provider I/O."""
+
+        account_id = _required_text(account_id, "account_id")
+        account_snapshot_id = _required_text(
+            account_snapshot_id, "account_snapshot_id"
+        )
+        account_evidence_id = _required_text(
+            account_evidence_id, "account_evidence_id"
+        )
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT snapshot.structured_json,snapshot.fetched_at "
+                "FROM evidence_items evidence "
+                "JOIN source_snapshots snapshot "
+                "ON snapshot.id=evidence.source_snapshot_id "
+                "WHERE evidence.id=? AND snapshot.id=? "
+                "AND evidence.evidence_type='account_metadata' "
+                "AND evidence.attributed_source_account_id=? "
+                "AND snapshot.source_platform='rednote' "
+                "AND snapshot.source_type='account' "
+                "AND snapshot.source_object_id=? "
+                "AND snapshot.author_source_account_id=? "
+                "AND evidence.text=snapshot.content_text",
+                (
+                    account_evidence_id,
+                    account_snapshot_id,
+                    account_id,
+                    account_id,
+                    account_id,
+                ),
+            ).fetchone()
+            if row is None:
+                raise EvidenceValidationError(
+                    "checkpointed account identity is unavailable"
+                )
+            try:
+                structured = json.loads(row["structured_json"])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raise EvidenceValidationError(
+                    "checkpointed account identity is invalid"
+                ) from None
+            if (
+                type(structured) is not dict
+                or structured.get("source_platform") != "rednote"
+                or structured.get("source_type") != "account"
+                or structured.get("source_account_id") != account_id
+            ):
+                raise EvidenceValidationError(
+                    "checkpointed account identity is invalid"
+                )
+            return AccountDTO(
+                source_platform="rednote",
+                source_account_id=account_id,
+                nickname=structured.get("nickname"),
+                bio_text=structured.get("bio_text"),
+                ip_location=structured.get("ip_location"),
+                follower_count=structured.get("follower_count"),
+                following_count=structured.get("following_count"),
+                likes_count=structured.get("likes_count"),
+                fetched_at=row["fetched_at"],
+            )
+        finally:
+            con.close()
+
     def load_candidate_evidence_texts(
         self,
         account_id: str,

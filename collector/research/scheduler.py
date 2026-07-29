@@ -23,6 +23,11 @@ class ExecuteWork:
 
 
 @dataclass(frozen=True)
+class ReleaseFrontier:
+    direction_id: str
+
+
+@dataclass(frozen=True)
 class ExpandDirections:
     slot_count: int
     expansion_round: int
@@ -51,6 +56,7 @@ class EvidenceExhausted:
 
 SchedulerAction = (
     ExecuteWork
+    | ReleaseFrontier
     | ExpandDirections
     | RetryLater
     | TargetReached
@@ -292,6 +298,166 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         if isinstance(item, dict) and item.get("status") == "active"
     )
     active_slots = max(0, max_directions - active_count)
+
+    ready_ids = {work_id for work_id, _work in ready}
+    cooling_by_id = {
+        work_id: _canonical_time(work["next_retry_at"])
+        for work_id, work in work_units.items()
+        if (
+            work.get("status") == "cooling_down"
+            and isinstance(work.get("next_retry_at"), str)
+            and _canonical_time(work["next_retry_at"]) > canonical_now
+        )
+    }
+
+    open_chains = []
+    for post_id, post in state["post_state"].items():
+        detail_status = post.get("detail_status")
+        comment_pages = int(post.get("comment_pages", 0))
+        settled_pages = int(post.get("settled_comment_pages", 0))
+        has_first_comment_work = any(
+            reference.kind == "comments"
+            and reference.post_id == post_id
+            and reference.page_no == 0
+            and work_units[work_id].get("status")
+            in {"ready", "cooling_down", "soft_paused"}
+            for work_id, reference in references.items()
+        )
+        if detail_status == "pending" or (
+            detail_status == "processed"
+            and (
+                comment_pages > settled_pages
+                or (settled_pages == 0 and has_first_comment_work)
+            )
+        ):
+            open_chains.append(post_id)
+    if len(open_chains) > 1:
+        raise ValueError("multiple open post chains")
+    if open_chains:
+        post_id = open_chains[0]
+        post = state["post_state"][post_id]
+        if post["detail_status"] == "pending":
+            chain_work_ids = [
+                work_id
+                for work_id, reference in references.items()
+                if reference.kind == "post" and reference.post_id == post_id
+            ]
+        elif int(post["comment_pages"]) == 0:
+            chain_work_ids = [
+                work_id
+                for work_id, reference in references.items()
+                if (
+                    reference.kind == "comments"
+                    and reference.post_id == post_id
+                    and reference.page_no == 0
+                )
+            ]
+        else:
+            chain_work_ids = [
+                pending["work_unit_id"]
+                for profile in state.get(
+                    "candidate_profile_state", {}
+                ).values()
+                for pending in [profile.get("pending_profile")]
+                if isinstance(pending, dict)
+                and pending.get("post_id") == post_id
+            ]
+        due = sorted(
+            work_id for work_id in chain_work_ids if work_id in ready_ids
+        )
+        if due:
+            return ExecuteWork(due[0])
+        waiting = sorted(
+            cooling_by_id[work_id]
+            for work_id in chain_work_ids
+            if work_id in cooling_by_id
+        )
+        if waiting:
+            return RetryLater(waiting[0])
+        raise ValueError("open post chain has no executable work")
+
+    priorities = {
+        item["direction_id"]: int(item["priority"])
+        for item in history
+        if isinstance(item, dict) and item.get("status") == "active"
+    }
+    breadth_directions = sorted(
+        (
+            len(state["direction_state"][direction_id]["processed_post_ids"]),
+            priority,
+            direction_id,
+        )
+        for direction_id, priority in priorities.items()
+        if (
+            not state["direction_state"][direction_id]["source_exhausted"]
+            and len(
+                state["direction_state"][direction_id][
+                    "processed_post_ids"
+                ]
+            )
+            < int(config.scheduler.initial_posts_per_direction)
+        )
+    )
+    for _posts, _priority, direction_id in breadth_directions:
+        if state["direction_state"][direction_id]["frontier_post_ids"]:
+            return ReleaseFrontier(direction_id)
+        search_ids = sorted(
+            work_id
+            for work_id, reference in references.items()
+            if (
+                reference.kind == "search"
+                and reference.direction_id == direction_id
+            )
+        )
+        due = [work_id for work_id in search_ids if work_id in ready_ids]
+        if due:
+            return ExecuteWork(due[0])
+
+    if not breadth_directions:
+        adaptive = sorted(
+            (
+                _direction_stats(
+                    direction_id,
+                    state["direction_state"][direction_id],
+                    priorities,
+                )
+                for direction_id in priorities
+                if not state["direction_state"][direction_id][
+                    "source_exhausted"
+                ]
+            ),
+            key=cmp_to_key(_compare_direction),
+        )
+        for selected in adaptive:
+            direction_id = selected.direction_id
+            continuations = _eligible_continuations(
+                state, direction_id, config.scheduler
+            )
+            for post in continuations:
+                work_id = (
+                    f"comments:{direction_id}:{post.post_id}:"
+                    f"{post.comment_pages}"
+                )
+                if work_id in ready_ids:
+                    return ExecuteWork(work_id)
+            if state["direction_state"][direction_id][
+                "frontier_post_ids"
+            ]:
+                return ReleaseFrontier(direction_id)
+            search_ids = sorted(
+                work_id
+                for work_id, reference in references.items()
+                if (
+                    reference.kind == "search"
+                    and reference.direction_id == direction_id
+                )
+            )
+            due = [
+                work_id for work_id in search_ids if work_id in ready_ids
+            ]
+            if due:
+                return ExecuteWork(due[0])
+
     if ready:
         work_id, work = sorted(ready, key=_work_sort_key)[0]
         if work["kind"] == "direction_expansion":

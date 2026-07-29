@@ -440,7 +440,7 @@ def project_public_progress(
     )
     finding_count = int(finding_counts.get("finding_count") or 0)
     metrics = {
-        "content_count": int(source_counts.get("content_count") or 0),
+        "content_count": int(collecting.get("processed_post_count") or 0),
         "comment_page_count": int(collecting.get("comment_page_count") or 0),
         "provisional_persona_count": len(
             collecting.get("provisional_persona_ids") or ()

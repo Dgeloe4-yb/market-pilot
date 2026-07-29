@@ -221,7 +221,11 @@ class PanelBuilderTests(unittest.TestCase):
             item["direction_id"]: {
                 "search_cursor": None,
                 "search_pages": 0 if item["status"] == "active" else 1,
+                "discovered_post_ids": [],
+                "attempted_post_ids": [],
                 "processed_post_ids": [],
+                "frontier_post_ids": [],
+                "frontier_has_more": False,
                 "provider_calls": 0,
                 "usable_unique_personas": (
                     len(persona_ids)
@@ -753,7 +757,11 @@ class PanelBuilderTests(unittest.TestCase):
                 "direction-1": {
                     "search_cursor": None,
                     "search_pages": 1,
+                    "discovered_post_ids": [],
+                    "attempted_post_ids": [],
                     "processed_post_ids": [],
+                    "frontier_post_ids": [],
+                    "frontier_has_more": False,
                     "provider_calls": 1,
                     "usable_unique_personas": 3,
                     "source_exhausted": True,
@@ -1060,6 +1068,8 @@ class PanelBuilderTests(unittest.TestCase):
             checkpoint["direction_history"][0]["status"] = "soft_paused"
             checkpoint["direction_state"]["direction-1"].update(
                 {
+                    "discovered_post_ids": ["post-1"],
+                    "attempted_post_ids": ["post-1"],
                     "processed_post_ids": ["post-1"],
                     "source_exhausted": False,
                 }
@@ -1071,6 +1081,8 @@ class PanelBuilderTests(unittest.TestCase):
                 "usable_unique_personas": 1,
                 "last_page_gain": 1,
                 "has_more": True,
+                "detail_status": "processed",
+                "settled_comment_pages": 5,
             }
             checkpoint["processed_post_count"] = 1
             checkpoint["comment_page_count"] = 5

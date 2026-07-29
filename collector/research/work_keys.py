@@ -224,6 +224,33 @@ def validate_work_graph(state: dict) -> dict[str, WorkReference]:
     references = {
         work_id: parse_work_key(work_id) for work_id in work_units
     }
+    discovered: set[str] = set()
+    for direction_id, direction in directions.items():
+        if not isinstance(direction_id, str) or not isinstance(direction, dict):
+            raise ValueError("direction state is invalid")
+        required = (
+            "discovered_post_ids",
+            "attempted_post_ids",
+            "processed_post_ids",
+            "frontier_post_ids",
+        )
+        if any(not isinstance(direction.get(field), list) for field in required):
+            raise ValueError("bounded frontier state is missing")
+        direction_discovered = set(direction["discovered_post_ids"])
+        direction_attempted = set(direction["attempted_post_ids"])
+        direction_processed = set(direction["processed_post_ids"])
+        direction_frontier = set(direction["frontier_post_ids"])
+        if len(direction_discovered) != len(direction["discovered_post_ids"]):
+            raise ValueError("discovered post ids are duplicated")
+        if not direction_processed <= direction_attempted <= direction_discovered:
+            raise ValueError("post attempt facts are inconsistent")
+        if not direction_frontier <= direction_discovered:
+            raise ValueError("frontier references an undiscovered post")
+        if direction_frontier & direction_attempted:
+            raise ValueError("frontier overlaps attempted posts")
+        if discovered & direction_discovered:
+            raise ValueError("discovered post belongs to multiple directions")
+        discovered |= direction_discovered
     nonterminal_expansions = [
         work_id
         for work_id, reference in references.items()
@@ -294,6 +321,20 @@ def validate_work_graph(state: dict) -> dict[str, WorkReference]:
                 raise ValueError("work post is missing")
             if post.get("direction_id") != reference.direction_id:
                 raise ValueError("work post direction does not match")
+            if reference.kind == "post":
+                detail_status = post.get("detail_status")
+                if (
+                    status in _NONTERMINAL_WORK_STATUSES
+                    and detail_status != "pending"
+                ):
+                    raise ValueError("post work does not reference a pending post")
+                if (
+                    status in _TERMINAL_WORK_STATUSES
+                    and detail_status not in {"processed", "content_failed"}
+                ):
+                    raise ValueError("terminal post work is not settled")
+            elif post.get("detail_status") != "processed":
+                raise ValueError("comment work requires a processed post")
             if reference.kind == "comments":
                 comment_pages = post.get("comment_pages")
                 if type(comment_pages) is not int:
@@ -305,6 +346,10 @@ def validate_work_graph(state: dict) -> dict[str, WorkReference]:
                     if reference.page_no != comment_pages:
                         raise ValueError(
                             "comment work page does not match cursor"
+                        )
+                    if post.get("settled_comment_pages") != comment_pages:
+                        raise ValueError(
+                            "next comment page requires the prior page settled"
                         )
                 elif reference.page_no > comment_pages:
                     raise ValueError("terminal comment work is ahead of cursor")
@@ -356,6 +401,11 @@ def validate_work_graph(state: dict) -> dict[str, WorkReference]:
             raise ValueError("terminal candidate work still has pending payload")
 
     immediate_directions = set(pending_directions)
+    immediate_directions.update(
+        direction_id
+        for direction_id, direction in directions.items()
+        if direction.get("frontier_post_ids")
+    )
     soft_directions = set()
     for work_id, reference in references.items():
         work = work_units[work_id]

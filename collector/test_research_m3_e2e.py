@@ -239,12 +239,16 @@ class M3WorkerE2ETests(unittest.TestCase):
                 ],
             }
             collection_checkpoint = CollectionCheckpoint(
-                schema_version=3,
+                schema_version=4,
                 direction_state={
                     "direction-1": {
                         "search_cursor": None,
                         "search_pages": 1,
+                        "discovered_post_ids": [],
+                        "attempted_post_ids": [],
                         "processed_post_ids": [],
+                        "frontier_post_ids": [],
+                        "frontier_has_more": False,
                         "provider_calls": 0,
                         "usable_unique_personas": 0,
                         "source_exhausted": True,
@@ -256,17 +260,49 @@ class M3WorkerE2ETests(unittest.TestCase):
                 provisional_persona_ids=(),
                 processed_post_count=0,
                 comment_page_count=0,
-                stop_reason="low_yield",
+                stop_reason="evidence_exhausted",
                 provider_calls_made=0,
                 model_calls_made=0,
                 recoverable_content_failure_count=0,
                 safe_source_observation_count=0,
                 started_at=NOW,
+                direction_history=(
+                    {
+                        "direction_id": "direction-1",
+                        "keyword": query_plan["search_directions"][0][
+                            "keyword"
+                        ],
+                        "priority": 1,
+                        "status": "exhausted",
+                    },
+                ),
+                work_unit_state={
+                    "search:direction-1:0": {
+                        "kind": "search",
+                        "status": "exhausted",
+                        "retry_cycle": 0,
+                        "transient_failure_count": 0,
+                        "next_retry_at": None,
+                        "last_safe_failure_class": None,
+                    }
+                },
+                provider_circuit_state={
+                    provider: {
+                        "state": "closed",
+                        "open_round": 0,
+                        "next_probe_at": None,
+                        "probe_work_unit_hash": None,
+                        "transient_events": [],
+                    }
+                    for provider in ("tikhub", "deepseek")
+                },
+                expansion_round=0,
+                planner_exhausted=True,
             ).to_dict()
             for step_name in ("collecting", "screening"):
                 checkpoint = (
                     {
-                        "schema_version": 2,
+                        "schema_version": 3,
                         "query_plan": query_plan,
                         "collection_checkpoint": collection_checkpoint,
                     }
@@ -274,7 +310,7 @@ class M3WorkerE2ETests(unittest.TestCase):
                     else {
                         "schema_version": 1,
                         "source_step": "collecting",
-                        "collection_stop_reason": "low_yield",
+                        "collection_stop_reason": "evidence_exhausted",
                         "query_plan": query_plan,
                         "observation_ids": [],
                         "persona_ids": [],

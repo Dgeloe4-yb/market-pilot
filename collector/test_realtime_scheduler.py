@@ -14,6 +14,7 @@ from research.scheduler import (
     ExecuteWork,
     ExpandDirections,
     PostState,
+    ReleaseFrontier,
     RetryLater,
     TargetReached,
     WorkUnit,
@@ -24,6 +25,7 @@ from research.scheduler import (
     select_next_action,
     select_next_work,
 )
+from research.work_keys import safe_fragment
 
 
 NOW = "2026-07-28T08:00:00Z"
@@ -34,7 +36,7 @@ def config():
         scheduler=SimpleNamespace(
             initial_posts_per_direction=2,
             post_probe_target=10,
-            max_initial_comment_pages_per_post=3,
+            max_initial_comment_pages_per_post=1,
             max_comment_pages_per_post=5,
             max_posts_per_run=30,
         ),
@@ -44,10 +46,15 @@ def config():
 
 
 def direction(priority, *, posts=0, calls=0, usable=0, exhausted=False):
+    post_ids = [f"p-{priority}-{i}" for i in range(posts)]
     return {
         "search_cursor": None,
         "search_pages": 0,
-        "processed_post_ids": [f"p-{priority}-{i}" for i in range(posts)],
+        "discovered_post_ids": list(post_ids),
+        "attempted_post_ids": list(post_ids),
+        "processed_post_ids": post_ids,
+        "frontier_post_ids": [],
+        "frontier_has_more": False,
         "provider_calls": calls,
         "usable_unique_personas": usable,
         "source_exhausted": exhausted,
@@ -79,7 +86,12 @@ def soft_paused_action_state(*, planner_exhausted=True):
     return {
         "provisional_persona_ids": [],
         "direction_state": {
-            "d1": direction(1, posts=1, calls=6, usable=4, exhausted=True),
+            "d1": {
+                **direction(1, calls=6, usable=4, exhausted=True),
+                "discovered_post_ids": ["p-high"],
+                "attempted_post_ids": ["p-high"],
+                "processed_post_ids": ["p-high"],
+            },
         },
         "direction_history": [
             {
@@ -92,8 +104,10 @@ def soft_paused_action_state(*, planner_exhausted=True):
         "post_state": {
             "p-high": {
                 "direction_id": "d1",
+                "detail_status": "processed",
                 "comment_cursor": "page-6",
                 "comment_pages": 5,
+                "settled_comment_pages": 5,
                 "usable_unique_personas": 4,
                 "last_page_gain": 2,
                 "has_more": True,
@@ -152,6 +166,250 @@ def checkpoint_payload(**changes):
 
 
 class RealtimeSchedulerTests(unittest.TestCase):
+    def test_open_post_chain_beats_every_other_direction_search(self):
+        profile_work_id = (
+            f"candidate-profile:{safe_fragment('author-1')}:1"
+        )
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                "d1": {
+                    **direction(1, posts=1, exhausted=True),
+                    "discovered_post_ids": ["p1"],
+                    "attempted_post_ids": ["p1"],
+                    "processed_post_ids": ["p1"],
+                },
+                "d2": direction(2),
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "方向一",
+                    "priority": 1,
+                    "status": "active",
+                },
+                {
+                    "direction_id": "d2",
+                    "keyword": "方向二",
+                    "priority": 2,
+                    "status": "active",
+                },
+            ],
+            "post_state": {
+                "p1": {
+                    "direction_id": "d1",
+                    "detail_status": "processed",
+                    "comment_cursor": None,
+                    "comment_pages": 0,
+                    "settled_comment_pages": 0,
+                    "usable_unique_personas": 0,
+                    "last_page_gain": 0,
+                    "has_more": True,
+                }
+            },
+            "candidate_profile_state": {
+                "author-1": {
+                    "pending_profile": {
+                        "work_unit_id": profile_work_id,
+                        "direction_id": "d1",
+                        "post_id": "p1",
+                        "candidate_id": "candidate:author-1:post",
+                        "display_name": "作者",
+                        "post_evidence_ref": "src:post:p1",
+                        "expression_context_refs": {
+                            "ev:post:p1": ["src:post:p1"]
+                        },
+                        "allowed_evidence_refs": [
+                            "ev:post:p1",
+                            "src:post:p1",
+                        ],
+                        "account_snapshot_id": "src:account:author-1",
+                        "account_evidence_id": "ev:account:author-1",
+                        "source_kind": "post_author",
+                        "comment_page_no": None,
+                    }
+                }
+            },
+            "work_unit_state": {
+                "post:d1:p1": work("post", "completed"),
+                "comments:d1:p1:0": work("comments"),
+                profile_work_id: work("candidate_profile"),
+                "search:d2:0": work("search"),
+            },
+            "planner_exhausted": True,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork("comments:d1:p1:0"),
+        )
+        state["work_unit_state"]["comments:d1:p1:0"][
+            "status"
+        ] = "completed"
+        state["post_state"]["p1"]["comment_pages"] = 1
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork(profile_work_id),
+        )
+
+    def test_breadth_selection_releases_one_frontier_post_locally(self):
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {
+                "d1": {
+                    **direction(1),
+                    "discovered_post_ids": ["d1-p1", "d1-p2"],
+                    "frontier_post_ids": ["d1-p1", "d1-p2"],
+                },
+                "d2": direction(2),
+            },
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "方向一",
+                    "priority": 1,
+                    "status": "active",
+                },
+                {
+                    "direction_id": "d2",
+                    "keyword": "方向二",
+                    "priority": 2,
+                    "status": "active",
+                },
+            ],
+            "post_state": {},
+            "candidate_profile_state": {},
+            "work_unit_state": {"search:d2:0": work("search")},
+            "planner_exhausted": True,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ReleaseFrontier("d1"),
+        )
+
+    def test_five_directions_rotate_by_successful_post_count(self):
+        direction_ids = [f"d0{index}" for index in range(1, 6)]
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {},
+            "direction_history": [],
+            "post_state": {},
+            "candidate_profile_state": {},
+            "work_unit_state": {},
+            "planner_exhausted": True,
+            "expansion_round": 0,
+        }
+        for priority, direction_id in enumerate(direction_ids, start=1):
+            post_ids = [f"{direction_id}-p1", f"{direction_id}-p2"]
+            state["direction_state"][direction_id] = {
+                **direction(priority),
+                "discovered_post_ids": list(post_ids),
+                "frontier_post_ids": list(post_ids),
+            }
+            state["direction_history"].append(
+                {
+                    "direction_id": direction_id,
+                    "keyword": f"方向{priority}",
+                    "priority": priority,
+                    "status": "active",
+                }
+            )
+
+        selected = []
+        for index in range(10):
+            action = select_next_action(state, config(), NOW)
+            self.assertIsInstance(action, ReleaseFrontier)
+            direction_id = action.direction_id
+            selected.append(direction_id)
+            direction_state = state["direction_state"][direction_id]
+            post_id = direction_state["frontier_post_ids"].pop(0)
+            direction_state["attempted_post_ids"].append(post_id)
+            direction_state["processed_post_ids"].append(post_id)
+            state["post_state"][post_id] = {
+                "direction_id": direction_id,
+                "detail_status": "processed",
+                "comment_cursor": None,
+                "comment_pages": 1,
+                "settled_comment_pages": 1,
+                "usable_unique_personas": 0,
+                "last_page_gain": 0,
+                "has_more": False,
+            }
+            if not direction_state["frontier_post_ids"] and index < 9:
+                direction_state["source_exhausted"] = True
+                next(
+                    item
+                    for item in state["direction_history"]
+                    if item["direction_id"] == direction_id
+                )["status"] = "exhausted"
+
+        self.assertEqual(
+            selected,
+            [
+                "d01", "d02", "d03", "d04", "d05",
+                "d01", "d02", "d03", "d04", "d05",
+            ],
+        )
+
+    def test_adaptive_action_uses_roi_then_productive_comment_page(self):
+        d1 = direction(1, posts=2, calls=10, usable=1)
+        d1["discovered_post_ids"].append("d1-next")
+        d1["frontier_post_ids"] = ["d1-next"]
+        d2 = direction(2, posts=2, calls=4, usable=2)
+        d2["discovered_post_ids"].append("d2-next")
+        d2["frontier_post_ids"] = ["d2-next"]
+        state = {
+            "provisional_persona_ids": [],
+            "direction_state": {"d1": d1, "d2": d2},
+            "direction_history": [
+                {
+                    "direction_id": "d1",
+                    "keyword": "方向一",
+                    "priority": 1,
+                    "status": "active",
+                },
+                {
+                    "direction_id": "d2",
+                    "keyword": "方向二",
+                    "priority": 2,
+                    "status": "active",
+                },
+            ],
+            "post_state": {},
+            "candidate_profile_state": {},
+            "work_unit_state": {},
+            "planner_exhausted": True,
+            "expansion_round": 0,
+        }
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ReleaseFrontier("d2"),
+        )
+
+        state["post_state"]["p-2-0"] = {
+            "direction_id": "d2",
+            "detail_status": "processed",
+            "comment_cursor": "page-2",
+            "comment_pages": 1,
+            "settled_comment_pages": 1,
+            "usable_unique_personas": 2,
+            "last_page_gain": 1,
+            "has_more": True,
+        }
+        state["work_unit_state"]["comments:d2:p-2-0:1"] = work(
+            "comments"
+        )
+
+        self.assertEqual(
+            select_next_action(state, config(), NOW),
+            ExecuteWork("comments:d2:p-2-0:1"),
+        )
+
     def test_ready_breadth_work_wins_over_soft_paused_comments(self):
         state = soft_paused_action_state()
         state["direction_state"]["d2"] = direction(2)
@@ -207,20 +465,34 @@ class RealtimeSchedulerTests(unittest.TestCase):
             "p-fewer",
             "p-lower",
         ]
+        state["direction_state"]["d1"]["discovered_post_ids"] = [
+            "p-high",
+            "p-fewer",
+            "p-lower",
+        ]
+        state["direction_state"]["d1"]["attempted_post_ids"] = [
+            "p-high",
+            "p-fewer",
+            "p-lower",
+        ]
         state["post_state"].update(
             {
                 "p-fewer": {
                     "direction_id": "d1",
+                    "detail_status": "processed",
                     "comment_cursor": "next",
                     "comment_pages": 4,
+                    "settled_comment_pages": 4,
                     "usable_unique_personas": 3,
                     "last_page_gain": 2,
                     "has_more": True,
                 },
                 "p-lower": {
                     "direction_id": "d1",
+                    "detail_status": "processed",
                     "comment_cursor": "next",
                     "comment_pages": 3,
+                    "settled_comment_pages": 3,
                     "usable_unique_personas": 3,
                     "last_page_gain": 1,
                     "has_more": True,

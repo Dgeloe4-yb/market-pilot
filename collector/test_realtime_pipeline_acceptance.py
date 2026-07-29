@@ -27,6 +27,7 @@ from research.model_client import ModelResult
 from research.personas import PersonaService
 from research.preflight import PreflightService
 from research.query_planner import (
+    DirectionExpansion,
     PersonaDimension,
     QueryPlan,
     RequestedSource,
@@ -88,7 +89,7 @@ class FixturePlanner:
         )
 
     def expand(self, *_args, **_kwargs):
-        return ()
+        return DirectionExpansion((), True)
 
 
 class FixtureModelState:
@@ -495,7 +496,7 @@ class RealtimePipelineAcceptanceTests(unittest.TestCase):
             ]
         finally:
             con.close()
-        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8])
 
     def test_full_pipeline_restarts_idempotently_and_projects_traceable_safe_output(self):
         preflight = PreflightService(self.repo, self.config.config_version)
@@ -618,8 +619,8 @@ class RealtimePipelineAcceptanceTests(unittest.TestCase):
             )
         final_run = answer_repo.get_run_for_user(1, run["id"])
         self.assertEqual(final_run["status"], "report_ready")
-        self.assertEqual(len(self.model_state.answer_keys), 30)
-        self.assertEqual(len(set(self.model_state.answer_keys)), 30)
+        self.assertEqual(len(self.model_state.answer_keys), 37)
+        self.assertEqual(len(set(self.model_state.answer_keys)), 37)
 
         con = self.connect()
         try:
@@ -675,16 +676,30 @@ class RealtimePipelineAcceptanceTests(unittest.TestCase):
             con.close()
 
         report = json.loads(raw_report)
-        self.assertEqual(snapshot["actual_size"], 30)
-        self.assertEqual(response_counts, {"success": 27, "technical_failure": 3})
-        self.assertEqual(report["viewpoint_stats"]["denominator"], 27)
+        operations = []
+        for provider_request in self.rednote_http_requests:
+            path = provider_request.url.path
+            if path.endswith("search_notes"):
+                operations.append("search_posts")
+            elif path.endswith("get_image_note_detail"):
+                operations.append("fetch_post")
+            elif path.endswith("get_note_comments"):
+                operations.append("fetch_comments")
+        self.assertEqual(
+            operations[:3],
+            ["search_posts", "fetch_post", "fetch_comments"],
+        )
+        self.assertNotEqual(operations[:10], ["search_posts"] * 10)
+        self.assertEqual(snapshot["actual_size"], 37)
+        self.assertEqual(response_counts, {"success": 34, "technical_failure": 3})
+        self.assertEqual(report["viewpoint_stats"]["denominator"], 34)
         self.assertEqual(
             sum(group["count"] for group in report["viewpoint_stats"]["groups"]),
-            27,
+            34,
         )
         self.assertGreater(observations, 0)
-        self.assertEqual(panel_trace_count, 30)
-        self.assertEqual(tuple(finding_trace), (1, 27, 1))
+        self.assertEqual(panel_trace_count, 37)
+        self.assertEqual(tuple(finding_trace), (1, 34, 1))
 
         request = self._request()
         user = {"id": 1, "preferred_locale": "en"}
@@ -707,14 +722,14 @@ class RealtimePipelineAcceptanceTests(unittest.TestCase):
         for source_id in all_source_ids:
             self.assertNotIn(source_id, serialized)
         for forbidden in (
-            *[f"PublicAlias{index:03d}" for index in range(1, 31)],
+            *[f"PublicAlias{index:03d}" for index in range(1, 38)],
             "Shanghai",
             "xiaohongshu.com",
             "https://",
         ):
             self.assertNotIn(forbidden, serialized)
-        self.assertEqual(panel["actual_size"], 30)
-        self.assertEqual(len(panel["members"]), 30)
+        self.assertEqual(panel["actual_size"], 37)
+        self.assertEqual(len(panel["members"]), 37)
         self.assertTrue(all(set(item).isdisjoint({"persona_id", "persona_version_id"}) for item in panel["members"]))
         self.assertEqual(evidence["evidence_id"], evidence_id)
 
