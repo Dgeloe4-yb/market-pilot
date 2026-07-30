@@ -99,6 +99,7 @@ EXPECTED_COLUMNS = {
         "lease_owner", "lease_expires_at", "heartbeat_at",
         "cancel_requested_at", "report_id", "error_code", "created_at",
         "updated_at", "completed_at", "run_target_size",
+        "action_required_code", "action_required_at",
     ],
     "study_steps": [
         "id", "study_run_id", "step_name", "status", "idempotency_key",
@@ -115,7 +116,9 @@ EXPECTED_COLUMNS = {
         "id", "study_run_id", "provider_call_id", "attempt_no", "stage",
         "provider", "operation", "final_status", "request_units",
         "input_tokens", "output_tokens", "estimated_cost_microusd",
-        "started_at", "completed_at", "error_code",
+        "started_at", "completed_at", "error_code", "failure_scope",
+        "safe_failure_subtype", "http_status_code", "retry_cycle",
+        "work_unit_hash",
     ],
     "provider_cache": [
         "cache_key", "provider", "operation", "request_json", "response_json",
@@ -543,7 +546,11 @@ def run_tests():
             check("wal", con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             check("foreign keys", con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
             check("busy timeout", con.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
-            check("migration versions", migration_versions(con), [1, 2, 3, 4, 5, 6, 7])
+            check(
+                "migration versions",
+                migration_versions(con),
+                [1, 2, 3, 4, 5, 6, 7, 8],
+            )
             check("idempotent schema", table_names(con), EXPECTED_TABLES)
 
             legacy_user = con.execute(
@@ -753,7 +760,7 @@ def run_tests():
             check(
                 "migration 006 applies after 005",
                 migration_versions(upgrade_con),
-                [1, 2, 3, 4, 5, 6, 7],
+                [1, 2, 3, 4, 5, 6, 7, 8],
             )
         finally:
             upgrade_con.close()
@@ -855,7 +862,7 @@ def run_tests():
                 check(
                     "concurrent initialization records version once",
                     migration_versions(concurrent_con),
-                    [1, 2, 3, 4, 5, 6, 7],
+                    [1, 2, 3, 4, 5, 6, 7, 8],
                 )
                 check(
                     "concurrent initialization schema complete",
