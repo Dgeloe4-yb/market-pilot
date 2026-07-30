@@ -1258,10 +1258,11 @@ class RealtimeCollector:
         }
         if statuses & {"ready", "cooling_down"}:
             direction["status"] = "active"
-        elif "soft_paused" in statuses:
-            direction["status"] = "soft_paused"
         elif direction_state["frontier_post_ids"]:
             direction["status"] = "active"
+        elif "soft_paused" in statuses:
+            direction_state["source_exhausted"] = True
+            direction["status"] = "soft_paused"
         elif direction_state["source_exhausted"]:
             direction["status"] = "exhausted"
         else:

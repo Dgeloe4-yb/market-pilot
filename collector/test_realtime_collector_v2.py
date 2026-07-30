@@ -2757,6 +2757,14 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             cursor="page-2",
             work_status="ready",
         )
+        state["direction_state"]["direction-1"].update(
+            {
+                "discovered_post_ids": ["post-1", "post-2"],
+                "frontier_post_ids": ["post-2"],
+                "frontier_has_more": True,
+                "source_exhausted": False,
+            }
+        )
 
         collector._execute_v4_work(ctx, state, work_id, target=200)
         profile_work_id = next(
@@ -2781,6 +2789,29 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             ],
             "soft_paused",
         )
+        self.assertEqual(state["direction_history"][0]["status"], "active")
+        CollectionCheckpoint.from_dict(state)
+
+    def test_soft_pause_closes_direction_after_last_frontier_post(self):
+        state, _work_id = self._comment_resume_state(
+            pages=5,
+            usable=10,
+            cursor="page-6",
+            work_status="soft_paused",
+        )
+        state["direction_state"]["direction-1"]["source_exhausted"] = False
+
+        RealtimeCollector._refresh_v4_direction_status(
+            state, "direction-1"
+        )
+
+        self.assertTrue(
+            state["direction_state"]["direction-1"]["source_exhausted"]
+        )
+        self.assertEqual(
+            state["direction_history"][0]["status"], "soft_paused"
+        )
+        CollectionCheckpoint.from_dict(state)
 
     def test_resumed_soft_pause_fetches_exactly_one_zero_gain_page(self):
         empty_page = CommentPageDTO(
