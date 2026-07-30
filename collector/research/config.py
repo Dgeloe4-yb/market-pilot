@@ -148,10 +148,34 @@ _V3_SECTION_SCHEMAS = {
         "max_retry_after_seconds": int,
     },
 }
+_V5_SECTION_SCHEMAS = {
+    **{
+        name: schema
+        for name, schema in _V3_SECTION_SCHEMAS.items()
+        if name != "budget"
+    },
+    "scheduler": {
+        "initial_posts_per_direction": int,
+        "post_probe_target": int,
+        "max_initial_comment_pages_per_post": int,
+        "max_comment_pages_per_post": int,
+        "soft_posts_per_run": int,
+    },
+    "collection": {
+        "soft_time_limit_seconds": int,
+        "valid_persona_limit": int,
+    },
+    "live_budget": {
+        "hard_tikhub_cost_microusd": int,
+        "currency": str,
+        "provider_spend_guard_mode": str,
+    },
+}
 _SECTION_SCHEMAS_BY_VERSION = {
     1: _V1_SECTION_SCHEMAS,
     2: _V2_SECTION_SCHEMAS,
     3: _V3_SECTION_SCHEMAS,
+    5: _V5_SECTION_SCHEMAS,
 }
 _CALIBRATION_AUDIT_KEYS = frozenset(
     {"calibrated_from_run_id", "metrics_sha256", "labels_sha256", "generated_at"}
@@ -169,9 +193,16 @@ class ConfigSection:
     values: Mapping[str, int | float | str]
 
     def __getattr__(self, name: str) -> int | float | str:
+        compatibility_aliases = {
+            "max_posts_per_run": "soft_posts_per_run",
+            "time_limit_seconds": "soft_time_limit_seconds",
+        }
         try:
             return self.values[name]
         except KeyError as exc:
+            alias = compatibility_aliases.get(name)
+            if alias is not None and alias in self.values:
+                return self.values[alias]
             raise AttributeError(name) from exc
 
 
@@ -191,7 +222,8 @@ class PipelineConfig:
     collection: ConfigSection
     rednote: ConfigSection
     model: ConfigSection
-    budget: ConfigSection
+    budget: ConfigSection | None
+    live_budget: ConfigSection | None
     retention: ConfigSection
     quality: ConfigSection
     retrieval: ConfigSection
@@ -227,7 +259,7 @@ class PipelineConfig:
 
         schema_version = payload.get("schema_version")
         if type(schema_version) is not int or schema_version not in _SECTION_SCHEMAS_BY_VERSION:
-            raise PipelineConfigError("schema_version must be 1, 2, or 3")
+            raise PipelineConfigError("schema_version must be 1, 2, 3, or 5")
         section_schemas = _SECTION_SCHEMAS_BY_VERSION[schema_version]
         expected_keys = frozenset(
             {
@@ -292,6 +324,24 @@ class PipelineConfig:
         sections.setdefault("candidate_profile", None)
         sections.setdefault("scheduler", None)
         sections.setdefault("resilience", None)
+        sections.setdefault("budget", None)
+        sections.setdefault("live_budget", None)
+        live_budget = sections["live_budget"]
+        if live_budget is not None:
+            if live_budget.hard_tikhub_cost_microusd != 7_000_000:
+                raise PipelineConfigError(
+                    "live_budget.hard_tikhub_cost_microusd must be 7000000"
+                )
+            if live_budget.currency != "USD":
+                raise PipelineConfigError("live_budget.currency must be USD")
+            if (
+                live_budget.provider_spend_guard_mode
+                != "certified_request_maximum"
+            ):
+                raise PipelineConfigError(
+                    "live_budget.provider_spend_guard_mode must be "
+                    "certified_request_maximum"
+                )
         return cls(
             schema_version=payload["schema_version"],
             config_version=payload["config_version"],

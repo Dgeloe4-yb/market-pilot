@@ -8,6 +8,7 @@ from research.config import ConfigNotCalibrated, PipelineConfig, PipelineConfigE
 V1_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v1.json"
 V2_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v2.json"
 V3_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+V5_PATH = Path(__file__).parent / "config" / "realtime_pipeline.v5.json"
 CANDIDATE_PATH = V1_PATH
 
 
@@ -72,6 +73,10 @@ try:
     v3_cfg = PipelineConfig.load(str(V3_PATH))
 except PipelineConfigError:
     v3_cfg = None
+try:
+    v5_cfg = PipelineConfig.load(str(V5_PATH))
+except (OSError, PipelineConfigError):
+    v5_cfg = None
 checks = [
     check("version is candidate 3", cfg.config_version, "realtime-pipeline-v1-candidate-3"),
     check("v1 remains readable", cfg.schema_version, 1),
@@ -227,9 +232,56 @@ checks = [
         600,
     ),
     check(
-        "ordinary runtime uses v3 default",
+        "ordinary runtime remains v3 until the v5 runtime is complete",
         PipelineConfig.load_runtime({}).config_version,
         getattr(v3_cfg, "config_version", "missing-v3"),
+    ),
+    check("v5 config loads", v5_cfg is not None, True),
+    check("v5 schema version", getattr(v5_cfg, "schema_version", None), 5),
+    check(
+        "v5 tikhub hard cost is seven dollars in microusd",
+        getattr(getattr(v5_cfg, "live_budget", None), "hard_tikhub_cost_microusd", None),
+        7_000_000,
+    ),
+    check(
+        "v5 cost currency is USD",
+        getattr(getattr(v5_cfg, "live_budget", None), "currency", None),
+        "USD",
+    ),
+    check(
+        "v5 requires certified request maximums",
+        getattr(getattr(v5_cfg, "live_budget", None), "provider_spend_guard_mode", None),
+        "certified_request_maximum",
+    ),
+    check(
+        "v5 post threshold is explicitly soft",
+        getattr(getattr(v5_cfg, "scheduler", None), "soft_posts_per_run", None),
+        30,
+    ),
+    check(
+        "v5 time threshold is explicitly soft",
+        getattr(getattr(v5_cfg, "collection", None), "soft_time_limit_seconds", None),
+        1800,
+    ),
+    check(
+        "v5 has no tikhub call-count hard stop",
+        hasattr(getattr(v5_cfg, "budget", None), "hard_provider_calls"),
+        False,
+    ),
+    check(
+        "v5 has no deepseek call-count hard stop",
+        hasattr(getattr(v5_cfg, "budget", None), "hard_model_calls"),
+        False,
+    ),
+    check(
+        "v5 has no deepseek input-token run hard stop",
+        hasattr(getattr(v5_cfg, "budget", None), "hard_input_tokens"),
+        False,
+    ),
+    check(
+        "v5 has no deepseek output-token run hard stop",
+        hasattr(getattr(v5_cfg, "budget", None), "hard_output_tokens"),
+        False,
     ),
     check("response max tokens is versioned", cfg.model.response_max_tokens, 700),
     check("response temperature is versioned", cfg.model.response_temperature, 0.2),
