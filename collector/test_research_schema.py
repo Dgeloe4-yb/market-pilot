@@ -108,6 +108,7 @@ RUN_V5_TABLES = [
     "run_terminal_state_commits",
     "study_creation_intent_outcomes",
     "study_creation_intents",
+    "study_activation_receipt_imports",
     "study_run_v5_controls",
     "verified_user_action_receipts",
     "authority_recovery_intents",
@@ -134,6 +135,8 @@ RUN_V5_EXPECTED_COLUMNS = {
         "checkpoint_version", "checkpoint_digest", "checkpoint_revision",
         "completion_source_admission", "source_admission_seal_digest",
         "abort_epoch", "created_at", "updated_at",
+        "activation_receipt_id", "preflight_proof_digest",
+        "pricing_version_id", "pricing_artifact_digest", "proof_valid_until",
     ],
     "run_authority_source_registry": [
         "source_kind", "business_table", "source_id_column",
@@ -155,12 +158,26 @@ RUN_V5_EXPECTED_COLUMNS = {
         "source_kind", "source_id", "run_fact_commit_id", "created_at",
     ],
     "study_creation_intents": [
-        "creation_request_id", "preallocated_run_id", "query_text",
+        "creation_request_id", "user_id", "draft_id", "idempotency_key",
+        "execution_mode", "preallocated_run_id", "query_text",
         "query_digest", "plan_json", "plan_digest", "config_json",
         "config_digest", "locale", "target_size",
         "preflight_registration_id", "run_database_instance_id",
         "run_database_path", "run_database_path_digest", "intent_core_digest",
         "run_fact_commit_id", "created_at",
+    ],
+    "study_activation_receipt_imports": [
+        "activation_receipt_id", "creation_request_id", "activation_id",
+        "preallocated_run_id", "scope_id", "registration_id",
+        "authority_database_instance_id", "authority_database_path",
+        "authority_path_digest", "authority_event_id",
+        "authority_event_sequence", "authority_event_digest",
+        "authority_batch_id", "authority_batch_digest", "config_digest",
+        "valid_until", "receipt_core_digest", "created_at",
+        "preflight_proof_digest", "pricing_version_id",
+        "pricing_artifact_digest", "pricing_captured_at",
+        "billing_finality_coverage", "covered_operations_digest",
+        "startup_horizon_policy", "startup_horizon_seconds",
     ],
     "study_creation_intent_outcomes": [
         "outcome_id", "creation_request_id", "outcome", "activation_id",
@@ -816,7 +833,7 @@ def run_tests():
             check(
                 "migration versions",
                 migration_versions(con),
-                [1, 2, 3, 4, 5, 6, 7, 8, 9],
+                [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             )
             check("idempotent schema", table_names(con), EXPECTED_TABLES)
 
@@ -1048,7 +1065,13 @@ def run_tests():
                     ),
                 )
                 con.execute(
-                    "INSERT INTO study_run_v5_controls VALUES("
+                    "INSERT INTO study_run_v5_controls("
+                    "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                    "authority_database_instance_id,authority_path_digest,"
+                    "config_version_digest,checkpoint_version,checkpoint_digest,"
+                    "checkpoint_revision,completion_source_admission,"
+                    "source_admission_seal_digest,abort_epoch,created_at,updated_at) "
+                    "VALUES("
                     "'run-1','scope-1','activation-1','run-db-1',"
                     "'authority-db-1',?,?,5,?,0,'open',NULL,0,'t','t')",
                     (digest, digest, digest),
@@ -1066,7 +1089,13 @@ def run_tests():
                     "'fixture','t','t')"
                 )
                 con.execute(
-                    "INSERT INTO study_run_v5_controls VALUES("
+                    "INSERT INTO study_run_v5_controls("
+                    "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                    "authority_database_instance_id,authority_path_digest,"
+                    "config_version_digest,checkpoint_version,checkpoint_digest,"
+                    "checkpoint_revision,completion_source_admission,"
+                    "source_admission_seal_digest,abort_epoch,created_at,updated_at) "
+                    "VALUES("
                     "'run-2','scope-1','activation-2','run-db-1',"
                     "'authority-db-1',?,?,5,?,0,'open',NULL,0,'t','t')",
                     (digest, digest, digest),
@@ -1084,7 +1113,13 @@ def run_tests():
                     "'fixture','t','t')"
                 )
                 con.execute(
-                    "INSERT INTO study_run_v5_controls VALUES("
+                    "INSERT INTO study_run_v5_controls("
+                    "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                    "authority_database_instance_id,authority_path_digest,"
+                    "config_version_digest,checkpoint_version,checkpoint_digest,"
+                    "checkpoint_revision,completion_source_admission,"
+                    "source_admission_seal_digest,abort_epoch,created_at,updated_at) "
+                    "VALUES("
                     "'run-3','scope-1','activation-3','run-db-1',"
                     "'authority-db-1',?,?,5,?,0,'open',NULL,0,'t','t')",
                     (digest, digest, digest),
@@ -1107,7 +1142,13 @@ def run_tests():
                         ),
                     )
                     con.execute(
-                        "INSERT INTO study_run_v5_controls VALUES("
+                        "INSERT INTO study_run_v5_controls("
+                        "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                        "authority_database_instance_id,authority_path_digest,"
+                        "config_version_digest,checkpoint_version,checkpoint_digest,"
+                        "checkpoint_revision,completion_source_admission,"
+                        "source_admission_seal_digest,abort_epoch,created_at,updated_at) "
+                        "VALUES("
                         "?,'scope-1',?,'run-db-1','authority-db-1',"
                         "?,?,5,?,0,'open',NULL,0,'t','t')",
                         (
@@ -1122,11 +1163,127 @@ def run_tests():
                     (digest, digest),
                 )
                 con.execute(
-                    "INSERT INTO study_creation_intents VALUES("
-                    "'creation-4','run-4','query',?,'{}',?,'{}',?,'zh-CN',200,"
+                    "INSERT INTO study_creation_intents("
+                    "creation_request_id,user_id,draft_id,idempotency_key,"
+                    "execution_mode,preallocated_run_id,query_text,query_digest,"
+                    "plan_json,plan_digest,config_json,config_digest,locale,"
+                    "target_size,preflight_registration_id,"
+                    "run_database_instance_id,run_database_path,"
+                    "run_database_path_digest,intent_core_digest,"
+                    "run_fact_commit_id,created_at) VALUES("
+                    "'creation-4',1,'draft-4','creation-key-4','fixture',"
+                    "'run-4','query',?,'{}',?,'{}',?,'zh-CN',200,"
                     "'registration-4','run-db-1','pair.db',?,?,"
                     "'fact-creation-4','t')",
                     (digest, digest, digest, digest, digest),
+                )
+                structured_proof_digest = "c" * 64
+                pricing_artifact_digest = "d" * 64
+                covered_operations_digest = "e" * 64
+                proof_valid_until = "2026-08-01T00:00:00Z"
+                con.execute(
+                    "INSERT INTO study_drafts "
+                    "(id,user_id,status,query,created_at,updated_at) "
+                    "VALUES('draft-10',1,'confirmed','q10','t','t')"
+                )
+                con.execute(
+                    "INSERT INTO study_runs "
+                    "(id,user_id,draft_id,idempotency_key,status,plan_json,"
+                    "config_version,execution_mode,created_at,updated_at) "
+                    "VALUES('run-10',1,'draft-10','run-key-10','queued','{}','v1',"
+                    "'integration','t','t')"
+                )
+                con.execute(
+                    "INSERT INTO run_authority_import_facts VALUES("
+                    "'fact-creation-10','study_creation_intent','creation-10',?,"
+                    "'run-db-1',9,'registration-10',?,'t')",
+                    (digest, digest),
+                )
+                con.execute(
+                    "INSERT INTO study_creation_intents("
+                    "creation_request_id,user_id,draft_id,idempotency_key,"
+                    "execution_mode,preallocated_run_id,query_text,query_digest,"
+                    "plan_json,plan_digest,config_json,config_digest,locale,"
+                    "target_size,preflight_registration_id,"
+                    "run_database_instance_id,run_database_path,"
+                    "run_database_path_digest,intent_core_digest,"
+                    "run_fact_commit_id,created_at) VALUES("
+                    "'creation-10',1,'draft-10','creation-key-10','integration',"
+                    "'run-10','query',?,'{}',?,'{}',?,'zh-CN',200,"
+                    "'registration-10','run-db-1','pair.db',?,?,"
+                    "'fact-creation-10','t')",
+                    (digest, digest, digest, digest, digest),
+                )
+
+                def insert_structured_receipt(startup_horizon_seconds=600):
+                    con.execute(
+                        "INSERT INTO study_activation_receipt_imports("
+                        "activation_receipt_id,creation_request_id,activation_id,"
+                        "preallocated_run_id,scope_id,registration_id,"
+                        "authority_database_instance_id,authority_database_path,"
+                        "authority_path_digest,authority_event_id,"
+                        "authority_event_sequence,authority_event_digest,"
+                        "authority_batch_id,authority_batch_digest,config_digest,"
+                        "valid_until,receipt_core_digest,created_at,"
+                        "preflight_proof_digest,pricing_version_id,"
+                        "pricing_artifact_digest,pricing_captured_at,"
+                        "billing_finality_coverage,covered_operations_digest,"
+                        "startup_horizon_policy,startup_horizon_seconds) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            "receipt-10", "creation-10", "activation-10", "run-10",
+                            "scope-1", "registration-10", "authority-db-1",
+                            "authority.db", digest, "event-10", 10, digest,
+                            digest, digest, digest, proof_valid_until, digest,
+                            "2026-07-30T00:00:00Z", structured_proof_digest,
+                            "pricing-v1", pricing_artifact_digest,
+                            "2026-07-30T00:00:00Z",
+                            "certified_maximum_through_billing_terminal",
+                            covered_operations_digest, "study_creation_startup:v1",
+                            startup_horizon_seconds,
+                        ),
+                    )
+
+                check_integrity_error_atomic(
+                    "activation receipt rejects a noncanonical startup horizon",
+                    con,
+                    lambda: insert_structured_receipt(601),
+                )
+                insert_structured_receipt()
+
+                def insert_structured_control(proof_digest=structured_proof_digest):
+                    con.execute(
+                        "INSERT INTO study_run_v5_controls("
+                        "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                        "authority_database_instance_id,authority_path_digest,"
+                        "config_version_digest,checkpoint_version,checkpoint_digest,"
+                        "checkpoint_revision,completion_source_admission,"
+                        "source_admission_seal_digest,abort_epoch,created_at,updated_at,"
+                        "activation_receipt_id,preflight_proof_digest,"
+                        "pricing_version_id,pricing_artifact_digest,proof_valid_until) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            "run-10", "scope-1", "activation-10", "run-db-1",
+                            "authority-db-1", digest, digest, 5, digest, 0, "open",
+                            None, 0, "t", "t", "receipt-10", proof_digest,
+                            "pricing-v1", pricing_artifact_digest, proof_valid_until,
+                        ),
+                    )
+
+                check_integrity_error_atomic(
+                    "nonfixture run control rejects a mismatched preflight proof",
+                    con,
+                    lambda: insert_structured_control(other_digest),
+                )
+                insert_structured_control()
+                check_integrity_error_atomic(
+                    "run control preflight proof identity is immutable",
+                    con,
+                    lambda: con.execute(
+                        "UPDATE study_run_v5_controls SET preflight_proof_digest=? "
+                        "WHERE study_run_id='run-10'",
+                        (other_digest,),
+                    ),
                 )
                 check_integrity_error_atomic(
                     "promoted creation outcome rejects another run activation",
@@ -1173,7 +1330,13 @@ def run_tests():
                     "v5 run controls reject insert or replace",
                     con,
                     lambda: con.execute(
-                        "INSERT OR REPLACE INTO study_run_v5_controls VALUES("
+                        "INSERT OR REPLACE INTO study_run_v5_controls("
+                        "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                        "authority_database_instance_id,authority_path_digest,"
+                        "config_version_digest,checkpoint_version,checkpoint_digest,"
+                        "checkpoint_revision,completion_source_admission,"
+                        "source_admission_seal_digest,abort_epoch,created_at,updated_at) "
+                        "VALUES("
                         "'run-1','replacement-scope','replacement-activation',"
                         "'run-db-1','replacement-authority',?,?,5,?,0,'open',NULL,"
                         "0,'t2','t2')",
@@ -2391,7 +2554,13 @@ def run_tests():
                 ("a" * 64,),
             )
             pairing_con.execute(
-                "INSERT INTO study_run_v5_controls VALUES("
+                "INSERT INTO study_run_v5_controls("
+                "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                "authority_database_instance_id,authority_path_digest,"
+                "config_version_digest,checkpoint_version,checkpoint_digest,"
+                "checkpoint_revision,completion_source_admission,"
+                "source_admission_seal_digest,abort_epoch,created_at,updated_at) "
+                "VALUES("
                 "'pair-run','pair-scope','pair-activation','pair-db',"
                 "'pair-authority',?,?,5,?,0,'open',NULL,0,'t','t')",
                 ("a" * 64, "a" * 64, "a" * 64),
@@ -2499,7 +2668,7 @@ def run_tests():
             check(
                 "migration 006 applies after 005",
                 migration_versions(upgrade_con),
-                [1, 2, 3, 4, 5, 6, 7, 8, 9],
+                [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             )
         finally:
             upgrade_con.close()
@@ -2601,7 +2770,7 @@ def run_tests():
                 check(
                     "concurrent initialization records version once",
                     migration_versions(concurrent_con),
-                    [1, 2, 3, 4, 5, 6, 7, 8, 9],
+                    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
                 )
                 check(
                     "concurrent initialization schema complete",

@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -11,6 +13,14 @@ from api import db, models
 from api.deps import current_user
 from api.locale import resolve_locale
 from research.config import ConfigNotCalibrated, PipelineConfig
+from research.budget_authority import (
+    ActiveRunConflict,
+    ActivationExpired,
+    ActivationNotFound,
+    BudgetAuthority,
+    BudgetAuthorityError,
+    BudgetAuthorityIntegrityError,
+)
 from research.personas import (
     PersonaNotFound,
     PersonaService,
@@ -71,6 +81,38 @@ _PUBLIC_ERROR_CODES = frozenset(
 
 def _repository() -> StudyRepository:
     return StudyRepository(db.DB_PATH)
+
+
+def _now_text(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _creation_config_snapshot(config: PipelineConfig) -> dict[str, object]:
+    live_budget = config.live_budget
+    if config.schema_version != 5 or live_budget is None:
+        raise BudgetAuthorityError("Study creation requires a v5 live budget config")
+    return {
+        "config_version": config.config_version,
+        "pipeline_schema_version": config.schema_version,
+        "panel_target_size": int(config.valid_persona_limit),
+        "provider_spend_guard_mode": live_budget.provider_spend_guard_mode,
+        "tikhub_hard_cap_microusd": int(
+            live_budget.hard_tikhub_cost_microusd
+        ),
+    }
+
+
+def _open_creation_authority(now: str) -> BudgetAuthority:
+    manifest_path = os.environ.get("MP_BUDGET_AUTHORITY_MANIFEST_PATH")
+    if not manifest_path:
+        raise BudgetAuthorityError("budget authority manifest is not configured")
+    try:
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BudgetAuthorityError("budget authority manifest is unavailable") from exc
+    if not isinstance(manifest, dict):
+        raise BudgetAuthorityError("budget authority manifest is invalid")
+    return BudgetAuthority.open_verified(manifest, now)
 
 
 def _now() -> datetime:
@@ -388,6 +430,34 @@ def _existing_submission(
     existing = repo.get_run_by_idempotency_for_user(user_id, idempotency_key)
     if existing is None:
         return None
+    if execution_mode != "fixture":
+        promoted = repo.get_promoted_v5_run_by_idempotency_for_user(
+            user_id, idempotency_key
+        )
+        if promoted is None or promoted["id"] != existing["id"]:
+            raise IdempotencyConflict(
+                "non-fixture Run has no matching v5 promotion provenance"
+            )
+        existing = promoted
+        confirmed_plan = dict(plan)
+        confirmed_plan["required_persona_ids"] = required_persona_ids
+        confirmed_plan_json = json.dumps(
+            confirmed_plan,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if (
+            existing["draft_id"] != draft_id
+            or existing["execution_mode"] != execution_mode
+            or existing["plan_json"] != confirmed_plan_json
+        ):
+            raise IdempotencyConflict(
+                "idempotency key refers to a different study submission"
+            )
+        result = dict(existing)
+        result["_created"] = False
+        return result
     return repo.confirm_draft(
         user_id,
         draft_id,
@@ -399,6 +469,47 @@ def _existing_submission(
         None,
         existing.get("run_target_size"),
     )
+
+
+def _existing_creation_intent(
+    repo: StudyRepository,
+    user_id: int,
+    draft_id: str,
+    plan: dict,
+    idempotency_key: str,
+    execution_mode: str,
+    required_persona_ids: list[str],
+) -> dict | None:
+    intent = repo.get_study_creation_intent_for_submission(
+        user_id, idempotency_key
+    )
+    if intent is None:
+        return None
+    frozen_plan = dict(plan)
+    frozen_plan["required_persona_ids"] = required_persona_ids
+    frozen_plan_json = json.dumps(
+        frozen_plan,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    if (
+        intent["user_id"] != user_id
+        or intent["draft_id"] != draft_id
+        or intent["idempotency_key"] != idempotency_key
+        or intent["execution_mode"] != execution_mode
+        or intent["plan_json"] != frozen_plan_json
+    ):
+        raise IdempotencyConflict(
+            "idempotency key refers to a different study creation intent"
+        )
+    return intent
+
+
+def _raise_creation_integrity_failure() -> None:
+    raise HTTPException(
+        status_code=503, detail="study_creation_integrity_failure"
+    ) from None
 
 
 def _confirmation_response(run: dict):
@@ -506,49 +617,205 @@ def confirm_study(
         if existing is not None:
             return _confirmation_response(existing)
 
-        config = PipelineConfig.load_runtime()
-        if frozen_config_version != config.config_version:
-            existing = _existing_submission(
+        required_persona_ids = list(body.required_persona_ids)
+        existing_intent = None
+        if body.execution_mode != "fixture":
+            existing_intent = _existing_creation_intent(
                 repo,
                 user["id"],
                 draft_id,
                 plan,
                 body.idempotency_key,
                 body.execution_mode,
-                list(body.required_persona_ids),
+                required_persona_ids,
             )
-            if existing is not None:
-                return _confirmation_response(existing)
-            raise HTTPException(status_code=409, detail="pipeline_config_stale")
-        try:
-            config.assert_mode_allowed(body.execution_mode)
-        except ConfigNotCalibrated:
-            existing = _existing_submission(
-                repo,
-                user["id"],
-                draft_id,
-                plan,
-                body.idempotency_key,
-                body.execution_mode,
-                list(body.required_persona_ids),
-            )
-            if existing is not None:
-                return _confirmation_response(existing)
-            raise HTTPException(
-                status_code=409, detail="pipeline_config_not_calibrated"
-            ) from None
 
-        run = repo.confirm_draft(
-            user["id"],
-            draft_id,
-            plan,
-            body.idempotency_key,
-            body.execution_mode,
-            _now(),
-            list(body.required_persona_ids),
-            int(config.panel.target_size),
-            int(config.valid_persona_limit),
-        )
+        config = None
+        if existing_intent is None:
+            config = PipelineConfig.load_runtime()
+            if frozen_config_version != config.config_version:
+                existing = _existing_submission(
+                    repo,
+                    user["id"],
+                    draft_id,
+                    plan,
+                    body.idempotency_key,
+                    body.execution_mode,
+                    required_persona_ids,
+                )
+                if existing is not None:
+                    return _confirmation_response(existing)
+                raise HTTPException(status_code=409, detail="pipeline_config_stale")
+            try:
+                config.assert_mode_allowed(body.execution_mode)
+            except ConfigNotCalibrated:
+                existing = _existing_submission(
+                    repo,
+                    user["id"],
+                    draft_id,
+                    plan,
+                    body.idempotency_key,
+                    body.execution_mode,
+                    required_persona_ids,
+                )
+                if existing is not None:
+                    return _confirmation_response(existing)
+                raise HTTPException(
+                    status_code=409, detail="pipeline_config_not_calibrated"
+                ) from None
+
+        if body.execution_mode == "fixture":
+            if config is None:
+                raise RuntimeError("fixture confirmation requires runtime config")
+            now = _now()
+            run = repo.confirm_draft(
+                user["id"],
+                draft_id,
+                plan,
+                body.idempotency_key,
+                body.execution_mode,
+                now,
+                required_persona_ids,
+                int(config.panel.target_size),
+                int(config.valid_persona_limit),
+            )
+        else:
+            try:
+                authority = _open_creation_authority(_now_text(_now()))
+                if existing_intent is None:
+                    if config is None:
+                        raise RuntimeError(
+                            "new non-fixture confirmation requires runtime config"
+                        )
+                    snapshot = _creation_config_snapshot(config)
+                    config_digest = hashlib.sha256(
+                        json.dumps(
+                            snapshot,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    registration_id = authority.resolve_preflight_registration(
+                        db.DB_PATH, config_digest, _now_text(_now())
+                    )
+            except BudgetAuthorityIntegrityError:
+                _raise_creation_integrity_failure()
+            except BudgetAuthorityError:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "study_activation_unavailable"
+                        if existing_intent is not None
+                        else "study_preflight_unavailable"
+                    ),
+                ) from None
+
+            if existing_intent is None:
+                intent_now = _now()
+                try:
+                    intent_id = repo.prepare_study_creation_intent(
+                        user_id=user["id"],
+                        draft_id=draft_id,
+                        plan=plan,
+                        idempotency_key=body.idempotency_key,
+                        execution_mode=body.execution_mode,
+                        config_snapshot=snapshot,
+                        preflight_registration_id=registration_id,
+                        now=intent_now,
+                        required_persona_ids=required_persona_ids,
+                        required_persona_limit=int(config.panel.target_size),
+                        run_target_size=int(config.valid_persona_limit),
+                    )
+                except BudgetAuthorityIntegrityError:
+                    _raise_creation_integrity_failure()
+            else:
+                intent_id = str(existing_intent["creation_request_id"])
+            outcome = repo.get_study_creation_intent_outcome(intent_id)
+            if outcome is not None:
+                detail = {
+                    "rejected_active_run": "study_in_progress",
+                    "configuration_expired": "study_configuration_expired",
+                }.get(outcome["outcome"])
+                if detail is None:
+                    raise HTTPException(
+                        status_code=409, detail="study_creation_state_conflict"
+                    )
+                raise HTTPException(status_code=409, detail=detail)
+            try:
+                receipt = authority.activate_run(intent_id, _now_text(_now()))
+            except ActiveRunConflict:
+                rejected_at = _now()
+                repo.finalize_study_creation_intent(
+                    intent_id,
+                    "rejected_active_run",
+                    "active_run_slot_occupied",
+                    rejected_at,
+                )
+                raise HTTPException(
+                    status_code=409, detail="study_in_progress"
+                ) from None
+            except ActivationExpired:
+                try:
+                    authority.abort_expired_activation(
+                        intent_id, _now_text(_now())
+                    )
+                except ActivationNotFound:
+                    pass
+                except BudgetAuthorityIntegrityError:
+                    _raise_creation_integrity_failure()
+                except BudgetAuthorityError:
+                    raise HTTPException(
+                        status_code=409, detail="study_activation_unavailable"
+                    ) from None
+                expired_at = _now()
+                repo.finalize_study_creation_intent(
+                    intent_id,
+                    "configuration_expired",
+                    "preflight_registration_expired",
+                    expired_at,
+                )
+                raise HTTPException(
+                    status_code=409, detail="study_configuration_expired"
+                ) from None
+            except BudgetAuthorityIntegrityError:
+                _raise_creation_integrity_failure()
+            except BudgetAuthorityError:
+                raise HTTPException(
+                    status_code=409, detail="study_activation_unavailable"
+                ) from None
+            try:
+                promotion_now = _now()
+                run = repo.promote_activated_study(
+                    intent_id, receipt["activation_receipt_id"], promotion_now
+                )
+            except ActivationExpired:
+                try:
+                    authority.abort_expired_activation(
+                        intent_id, _now_text(_now())
+                    )
+                except BudgetAuthorityIntegrityError:
+                    _raise_creation_integrity_failure()
+                except BudgetAuthorityError:
+                    raise HTTPException(
+                        status_code=409, detail="study_activation_unavailable"
+                    ) from None
+                expired_at = _now()
+                repo.finalize_study_creation_intent(
+                    intent_id,
+                    "configuration_expired",
+                    "activation_preflight_expired",
+                    expired_at,
+                )
+                raise HTTPException(
+                    status_code=409, detail="study_configuration_expired"
+                ) from None
+            except BudgetAuthorityIntegrityError:
+                _raise_creation_integrity_failure()
+            except BudgetAuthorityError:
+                raise HTTPException(
+                    status_code=409, detail="study_activation_unavailable"
+                ) from None
     except IdempotencyConflict:
         raise HTTPException(status_code=409, detail="idempotency_key_conflict") from None
     except FrozenPlanMismatch:

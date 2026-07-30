@@ -99,11 +99,35 @@ _MIGRATION_001 = (
       preflight_proof_digest TEXT NOT NULL CHECK(length(preflight_proof_digest)=64),
       valid_until TEXT NOT NULL CHECK(julianday(valid_until) IS NOT NULL),
       created_at TEXT NOT NULL CHECK(julianday(created_at) IS NOT NULL),
-      UNIQUE(canonical_path_digest,run_database_instance_id),
       UNIQUE(
         registration_id,scope_id,run_database_instance_id,canonical_path_digest
       ),
       CHECK(julianday(valid_until)>julianday(created_at)),
+      FOREIGN KEY(scope_id) REFERENCES live_budget_scopes(scope_id)
+    )
+    """,
+    """
+    CREATE TABLE run_database_preflight_proofs(
+      registration_id TEXT PRIMARY KEY,
+      scope_id TEXT NOT NULL,
+      pricing_version_id TEXT NOT NULL,
+      pricing_artifact_digest TEXT NOT NULL CHECK(length(pricing_artifact_digest)=64),
+      pricing_captured_at TEXT NOT NULL CHECK(julianday(pricing_captured_at) IS NOT NULL),
+      billing_finality_coverage TEXT NOT NULL
+        CHECK(billing_finality_coverage='certified_maximum_through_billing_terminal'),
+      covered_operations_digest TEXT NOT NULL CHECK(length(covered_operations_digest)=64),
+      startup_horizon_policy TEXT NOT NULL
+        CHECK(startup_horizon_policy='study_creation_startup:v1'),
+      startup_horizon_seconds INTEGER NOT NULL CHECK(startup_horizon_seconds=600),
+      valid_until TEXT NOT NULL CHECK(julianday(valid_until) IS NOT NULL),
+      preflight_proof_digest TEXT NOT NULL UNIQUE
+        CHECK(length(preflight_proof_digest)=64),
+      created_at TEXT NOT NULL CHECK(julianday(created_at) IS NOT NULL),
+      UNIQUE(registration_id,scope_id,preflight_proof_digest),
+      CHECK(julianday(valid_until)>julianday(created_at)),
+      FOREIGN KEY(registration_id)
+        REFERENCES run_database_preflight_registrations(registration_id),
+      FOREIGN KEY(pricing_version_id) REFERENCES pricing_versions(pricing_version_id),
       FOREIGN KEY(scope_id) REFERENCES live_budget_scopes(scope_id)
     )
     """,
@@ -172,12 +196,17 @@ _MIGRATION_001 = (
     """
     CREATE TABLE run_activations(
       activation_id TEXT PRIMARY KEY,
+      creation_request_id TEXT NOT NULL UNIQUE CHECK(length(creation_request_id)>0),
+      activation_receipt_id TEXT NOT NULL UNIQUE
+        CHECK(length(activation_receipt_id)>0),
       scope_id TEXT NOT NULL,
       run_id TEXT NOT NULL UNIQUE,
       registration_id TEXT NOT NULL UNIQUE,
       run_database_instance_id TEXT NOT NULL,
       canonical_run_database_path_digest TEXT NOT NULL
         CHECK(length(canonical_run_database_path_digest)=64),
+      config_digest TEXT NOT NULL CHECK(length(config_digest)=64),
+      valid_until TEXT NOT NULL CHECK(julianday(valid_until) IS NOT NULL),
       activated_event_id TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL CHECK(julianday(created_at) IS NOT NULL),
       UNIQUE(activation_id,scope_id),
@@ -428,6 +457,20 @@ _MIGRATION_001 = (
     )
     """,
     """
+    CREATE TABLE run_activation_aborts(
+      abort_id TEXT PRIMARY KEY,
+      creation_request_id TEXT NOT NULL UNIQUE CHECK(length(creation_request_id)>0),
+      activation_id TEXT NOT NULL UNIQUE,
+      fence_event_id TEXT NOT NULL UNIQUE,
+      abort_event_id TEXT NOT NULL UNIQUE,
+      reason_code TEXT NOT NULL CHECK(reason_code='configuration_expired'),
+      created_at TEXT NOT NULL CHECK(julianday(created_at) IS NOT NULL),
+      FOREIGN KEY(activation_id) REFERENCES run_activations(activation_id),
+      FOREIGN KEY(fence_event_id) REFERENCES budget_authority_events(event_id),
+      FOREIGN KEY(abort_event_id) REFERENCES budget_authority_events(event_id)
+    )
+    """,
+    """
     CREATE TABLE run_release_projections(
       release_id TEXT PRIMARY KEY,
       activation_id TEXT NOT NULL UNIQUE,
@@ -463,6 +506,7 @@ _IMMUTABLE_AUTHORITY_TABLES = (
     "pricing_versions",
     "pricing_operation_registrations",
     "run_database_preflight_registrations",
+    "run_database_preflight_proofs",
     "budget_authority_event_batches",
     "budget_authority_events",
     "budget_authority_event_consumptions",
@@ -473,6 +517,7 @@ _IMMUTABLE_AUTHORITY_TABLES = (
     "settlement_decisions",
     "reconciliation_adjustments",
     "budget_completion_proofs",
+    "run_activation_aborts",
     "run_release_projections",
 )
 
@@ -497,6 +542,9 @@ _STABLE_IDENTITY_PREDICATES = {
         "AND existing.operation=NEW.operation"
     ),
     "run_database_preflight_registrations": (
+        "existing.registration_id=NEW.registration_id"
+    ),
+    "run_database_preflight_proofs": (
         "existing.registration_id=NEW.registration_id"
     ),
     "budget_authority_event_batches": "existing.batch_id=NEW.batch_id",
@@ -528,6 +576,7 @@ _STABLE_IDENTITY_PREDICATES = {
         "existing.probe_authorization_id=NEW.probe_authorization_id"
     ),
     "budget_completion_proofs": "existing.proof_id=NEW.proof_id",
+    "run_activation_aborts": "existing.abort_id=NEW.abort_id",
     "run_release_projections": "existing.release_id=NEW.release_id",
 }
 
@@ -545,10 +594,9 @@ _ALTERNATE_IDENTITY_PREDICATES = {
             "existing.database_instance_id=NEW.database_instance_id"
         ),
     },
-    "run_database_preflight_registrations": {
-        "canonical_path_digest_run_database_instance_id": (
-            "existing.canonical_path_digest=NEW.canonical_path_digest "
-            "AND existing.run_database_instance_id=NEW.run_database_instance_id"
+    "run_database_preflight_proofs": {
+        "preflight_proof_digest": (
+            "existing.preflight_proof_digest=NEW.preflight_proof_digest"
         ),
     },
     "budget_authority_event_batches": {
@@ -566,6 +614,12 @@ _ALTERNATE_IDENTITY_PREDICATES = {
         ),
     },
     "run_activations": {
+        "creation_request_id": (
+            "existing.creation_request_id=NEW.creation_request_id"
+        ),
+        "activation_receipt_id": (
+            "existing.activation_receipt_id=NEW.activation_receipt_id"
+        ),
         "run_id": "existing.run_id=NEW.run_id",
         "registration_id": "existing.registration_id=NEW.registration_id",
         "activated_event_id": (
@@ -642,6 +696,14 @@ _ALTERNATE_IDENTITY_PREDICATES = {
         "activation_id": "existing.activation_id=NEW.activation_id",
         "proof_event_id": "existing.proof_event_id=NEW.proof_event_id",
         "proof_digest": "existing.proof_digest=NEW.proof_digest",
+    },
+    "run_activation_aborts": {
+        "creation_request_id": (
+            "existing.creation_request_id=NEW.creation_request_id"
+        ),
+        "activation_id": "existing.activation_id=NEW.activation_id",
+        "fence_event_id": "existing.fence_event_id=NEW.fence_event_id",
+        "abort_event_id": "existing.abort_event_id=NEW.abort_event_id",
     },
     "run_release_projections": {
         "activation_id": "existing.activation_id=NEW.activation_id",
@@ -842,9 +904,38 @@ _MIGRATION_001 += tuple(
     CREATE TRIGGER active_run_slots_release_guard
     BEFORE DELETE ON active_run_slots
     WHEN NOT EXISTS (
-      SELECT 1
-      FROM run_release_projections AS release
+      SELECT 1 FROM run_release_projections AS release
       WHERE release.activation_id=OLD.activation_id
+    ) AND NOT EXISTS (
+      SELECT 1
+      FROM run_activation_aborts AS abort
+      JOIN run_activations AS activation
+        ON activation.activation_id=abort.activation_id
+       AND activation.creation_request_id=abort.creation_request_id
+      JOIN run_admission_gates AS gate
+        ON gate.activation_id=abort.activation_id
+      JOIN complete_budget_authority_events AS fence_event
+        ON fence_event.event_id=abort.fence_event_id
+       AND fence_event.scope_id=activation.scope_id
+      JOIN budget_authority_event_consumptions AS consumption
+        ON consumption.event_id=fence_event.event_id
+       AND consumption.projection_kind='run_admission_gate'
+       AND consumption.projection_identity=abort.activation_id
+      WHERE abort.activation_id=OLD.activation_id
+        AND gate.state='permanently_fenced'
+        AND gate.watermark_frozen=1
+        AND json_extract(fence_event.payload_json,'$.state')=gate.state
+        AND json_extract(fence_event.payload_json,'$.admission_epoch')=
+            gate.admission_epoch
+        AND json_extract(fence_event.payload_json,'$.base_admitted_watermark')=
+            gate.base_admitted_watermark
+        AND json_extract(fence_event.payload_json,'$.probe_tail_watermark')=
+            gate.probe_tail_watermark
+        AND json_extract(fence_event.payload_json,'$.effective_admitted_watermark')=
+            gate.effective_admitted_watermark
+        AND json_extract(fence_event.payload_json,'$.watermark_frozen')=1
+        AND json_extract(fence_event.payload_json,'$.dispatch_kill_epoch')=
+            gate.dispatch_kill_epoch
     )
     BEGIN
       SELECT RAISE(ABORT,'active run slot has no matching release');
@@ -1449,16 +1540,43 @@ _MIGRATION_001 += tuple(
     END
     """,
     """
+    CREATE TRIGGER run_database_preflight_proofs_registration_guard
+    BEFORE INSERT ON run_database_preflight_proofs
+    WHEN NOT EXISTS (
+      SELECT 1
+      FROM run_database_preflight_registrations AS registration
+      JOIN pricing_versions AS pricing
+        ON pricing.pricing_version_id=NEW.pricing_version_id
+      WHERE registration.registration_id=NEW.registration_id
+        AND registration.scope_id=NEW.scope_id
+        AND registration.preflight_proof_digest=NEW.preflight_proof_digest
+        AND registration.valid_until=NEW.valid_until
+        AND pricing.scope_id=NEW.scope_id
+        AND pricing.artifact_digest=NEW.pricing_artifact_digest
+        AND pricing.valid_until=NEW.valid_until
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'preflight proof registration identity mismatch');
+    END
+    """,
+    """
     CREATE TRIGGER run_activations_registration_identity_guard
     BEFORE INSERT ON run_activations
     WHEN NOT EXISTS (
       SELECT 1
       FROM run_database_preflight_registrations AS registration
+      JOIN run_database_preflight_proofs AS proof
+        ON proof.registration_id=registration.registration_id
+       AND proof.scope_id=registration.scope_id
+       AND proof.preflight_proof_digest=registration.preflight_proof_digest
       WHERE registration.registration_id=NEW.registration_id
         AND registration.scope_id=NEW.scope_id
         AND registration.run_database_instance_id=NEW.run_database_instance_id
         AND registration.canonical_path_digest=
             NEW.canonical_run_database_path_digest
+        AND registration.config_digest=NEW.config_digest
+        AND registration.valid_until=NEW.valid_until
+        AND proof.valid_until=NEW.valid_until
     )
     BEGIN
       SELECT RAISE(ABORT,'activation registration identity mismatch');
@@ -1470,12 +1588,38 @@ _MIGRATION_001 += tuple(
     WHEN NOT EXISTS (
       SELECT 1
       FROM complete_budget_authority_events AS event
+      JOIN run_database_preflight_proofs AS proof
+        ON proof.registration_id=NEW.registration_id
+       AND proof.scope_id=NEW.scope_id
       WHERE event.event_id=NEW.activated_event_id
         AND event.scope_id=NEW.scope_id
         AND event.event_type='run_activated'
         AND json_extract(event.payload_json,'$.activation_id')=NEW.activation_id
+        AND json_extract(event.payload_json,'$.creation_request_id')=
+            NEW.creation_request_id
+        AND json_extract(event.payload_json,'$.activation_receipt_id')=
+            NEW.activation_receipt_id
         AND json_extract(event.payload_json,'$.run_id')=NEW.run_id
         AND json_extract(event.payload_json,'$.registration_id')=NEW.registration_id
+        AND json_extract(event.payload_json,'$.config_digest')=NEW.config_digest
+        AND json_extract(event.payload_json,'$.valid_until')=NEW.valid_until
+        AND json_extract(event.payload_json,'$.valid_until')=proof.valid_until
+        AND json_extract(event.payload_json,'$.preflight_proof_digest')=
+            proof.preflight_proof_digest
+        AND json_extract(event.payload_json,'$.pricing_version_id')=
+            proof.pricing_version_id
+        AND json_extract(event.payload_json,'$.pricing_artifact_digest')=
+            proof.pricing_artifact_digest
+        AND json_extract(event.payload_json,'$.pricing_captured_at')=
+            proof.pricing_captured_at
+        AND json_extract(event.payload_json,'$.billing_finality_coverage')=
+            proof.billing_finality_coverage
+        AND json_extract(event.payload_json,'$.covered_operations_digest')=
+            proof.covered_operations_digest
+        AND json_extract(event.payload_json,'$.startup_horizon_policy')=
+            proof.startup_horizon_policy
+        AND json_extract(event.payload_json,'$.startup_horizon_seconds')=
+            proof.startup_horizon_seconds
     )
     BEGIN
       SELECT RAISE(ABORT,'activation event identity mismatch');
@@ -1586,6 +1730,63 @@ _MIGRATION_001 += tuple(
     END
     """,
     """
+    CREATE TRIGGER run_activation_aborts_event_identity_guard
+    BEFORE INSERT ON run_activation_aborts
+    WHEN NOT EXISTS (
+      SELECT 1
+      FROM complete_budget_authority_events AS abort_event
+      JOIN complete_budget_authority_events AS fence_event
+        ON fence_event.batch_id=abort_event.batch_id
+      JOIN run_activations AS activation
+        ON activation.activation_id=NEW.activation_id
+       AND activation.creation_request_id=NEW.creation_request_id
+      JOIN run_admission_gates AS gate
+        ON gate.activation_id=NEW.activation_id
+      JOIN budget_authority_event_consumptions AS consumption
+        ON consumption.event_id=NEW.fence_event_id
+       AND consumption.projection_kind='run_admission_gate'
+       AND consumption.projection_identity=NEW.activation_id
+      WHERE abort_event.event_id=NEW.abort_event_id
+        AND abort_event.scope_id=activation.scope_id
+        AND abort_event.event_type='run_activation_aborted'
+        AND json_extract(abort_event.payload_json,'$.abort_id')=NEW.abort_id
+        AND json_extract(abort_event.payload_json,'$.activation_id')=NEW.activation_id
+        AND json_extract(abort_event.payload_json,'$.creation_request_id')=
+            NEW.creation_request_id
+        AND json_extract(abort_event.payload_json,'$.reason_code')=NEW.reason_code
+        AND fence_event.event_id=NEW.fence_event_id
+        AND fence_event.scope_id=activation.scope_id
+        AND fence_event.event_type='run_fenced'
+        AND json_extract(fence_event.payload_json,'$.activation_id')=
+            NEW.activation_id
+        AND json_extract(fence_event.payload_json,'$.state')='permanently_fenced'
+        AND gate.state='permanently_fenced'
+        AND gate.watermark_frozen=1
+        AND json_extract(fence_event.payload_json,'$.admission_epoch')=
+            gate.admission_epoch
+        AND json_extract(fence_event.payload_json,'$.base_admitted_watermark')=
+            gate.base_admitted_watermark
+        AND json_extract(fence_event.payload_json,'$.probe_tail_watermark')=
+            gate.probe_tail_watermark
+        AND json_extract(fence_event.payload_json,'$.effective_admitted_watermark')=
+            gate.effective_admitted_watermark
+        AND json_extract(fence_event.payload_json,'$.watermark_frozen')=1
+        AND json_extract(fence_event.payload_json,'$.dispatch_kill_epoch')=
+            gate.dispatch_kill_epoch
+        AND NOT EXISTS (
+          SELECT 1 FROM budget_reservations AS reservation
+          WHERE reservation.activation_id=NEW.activation_id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM provider_attempts AS attempt
+          WHERE attempt.activation_id=NEW.activation_id
+        )
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'activation abort lacks canonical zero-work events');
+    END
+    """,
+    """
     CREATE TRIGGER run_release_event_identity_guard
     BEFORE INSERT ON run_release_projections
     WHEN NOT EXISTS (
@@ -1650,6 +1851,7 @@ _REQUIRED_AUTHORITY_TABLES = {
     "pricing_versions",
     "pricing_operation_registrations",
     "run_database_preflight_registrations",
+    "run_database_preflight_proofs",
     "budget_authority_event_batches",
     "budget_authority_events",
     "budget_authority_event_consumptions",
@@ -1667,10 +1869,12 @@ _REQUIRED_AUTHORITY_TABLES = {
     "provider_circuits",
     "circuit_probe_authorizations",
     "budget_completion_proofs",
+    "run_activation_aborts",
     "run_release_projections",
 }
 
 _REQUIRED_STATE_AND_IDENTITY_TRIGGERS = {
+    "run_database_preflight_proofs_registration_guard",
     "live_budget_scopes_legal_state_update",
     "reconciliation_episodes_legal_result_update",
     "reconciliation_episodes_open_event_guard",
@@ -1681,6 +1885,7 @@ _REQUIRED_STATE_AND_IDENTITY_TRIGGERS = {
     "settlement_decisions_event_identity_guard",
     "reconciliation_adjustments_activation_guard",
     "budget_completion_proofs_event_identity_guard",
+    "run_activation_aborts_event_identity_guard",
     "run_release_event_identity_guard",
     "budget_authority_event_batches_append_guard",
     "budget_authority_events_batch_chain_guard",

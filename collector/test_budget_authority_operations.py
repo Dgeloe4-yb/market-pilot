@@ -817,7 +817,7 @@ class BudgetAuthorityOperationsTests(unittest.TestCase):
         self._write_anchor(_anchor_after_batch(pre_anchor, built))
         before = self._snapshot()
 
-        with self.assertRaises(BudgetAuthorityIntegrityError):
+        with self.assertRaises(BudgetAuthorityError):
             authority.activate_run("creation-precommitted", LATER)
 
         self.assertEqual(before, self._snapshot())

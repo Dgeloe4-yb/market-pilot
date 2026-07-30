@@ -3,12 +3,14 @@
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from pathlib import Path
 
 from .errors import ContentUnavailableError
 from .evidence import (
@@ -123,6 +125,34 @@ def _canonical_json_hash(raw_json) -> str:
         allow_nan=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _canonical_json(value) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _json_digest(value) -> str:
+    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _text_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _path_digest(path: str) -> str:
+    return hashlib.sha256(os.path.normcase(path).encode("utf-8")).hexdigest()
+
+
+def _domain_digest(domain: str, value) -> str:
+    payload = domain.encode("utf-8") + b"\0"
+    payload += _canonical_json(value).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def localization_source_is_valid(source) -> bool:
@@ -677,6 +707,45 @@ class StudyRepository:
         finally:
             con.close()
 
+    def get_promoted_v5_run_by_idempotency_for_user(
+        self, user_id, idempotency_key
+    ) -> dict | None:
+        """Return a Run only when its complete v5 creation provenance exists."""
+
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT run.* FROM study_runs AS run "
+                "JOIN study_creation_intents AS intent "
+                "ON intent.preallocated_run_id=run.id "
+                "JOIN study_creation_intent_outcomes AS outcome "
+                "ON outcome.creation_request_id=intent.creation_request_id "
+                "JOIN study_run_v5_controls AS control "
+                "ON control.study_run_id=run.id "
+                "JOIN study_activation_receipt_imports AS receipt "
+                "ON receipt.creation_request_id=intent.creation_request_id "
+                "AND receipt.preallocated_run_id=run.id "
+                "AND receipt.activation_id=control.activation_id "
+                "AND receipt.activation_receipt_id=outcome.promotion_id "
+                "AND receipt.activation_receipt_id=control.activation_receipt_id "
+                "AND receipt.preflight_proof_digest=control.preflight_proof_digest "
+                "AND receipt.pricing_version_id=control.pricing_version_id "
+                "AND receipt.pricing_artifact_digest=control.pricing_artifact_digest "
+                "AND receipt.valid_until=control.proof_valid_until "
+                "WHERE run.user_id=? AND run.idempotency_key=? "
+                "AND intent.user_id=run.user_id "
+                "AND intent.draft_id=run.draft_id "
+                "AND intent.idempotency_key=run.idempotency_key "
+                "AND intent.execution_mode=run.execution_mode "
+                "AND intent.plan_json=run.plan_json "
+                "AND outcome.outcome='promoted' "
+                "AND outcome.activation_id=control.activation_id",
+                (user_id, idempotency_key),
+            ).fetchone()
+            return self._run(row)
+        finally:
+            con.close()
+
     def list_runs_for_user(self, user_id) -> list[dict]:
         con = self._connect()
         try:
@@ -837,6 +906,10 @@ class StudyRepository:
         required_persona_limit=None,
         run_target_size=None,
     ) -> dict:
+        if execution_mode != "fixture":
+            raise InvalidTransition(
+                "non-fixture Study creation requires the v5 creation saga"
+            )
         now = self._time(now)
         if (
             run_target_size is not None
@@ -930,6 +1003,668 @@ class StudyRepository:
                 con, run_id, now
             )
             row = con.execute("SELECT * FROM study_runs WHERE id=?", (run_id,)).fetchone()
+            con.commit()
+            result = self._run(row)
+            result["_created"] = True
+            return result
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def prepare_study_creation_intent(
+        self,
+        *,
+        user_id,
+        draft_id,
+        plan,
+        idempotency_key,
+        execution_mode,
+        config_snapshot,
+        preflight_registration_id,
+        now,
+        required_persona_ids=(),
+        required_persona_limit=None,
+        run_target_size=None,
+    ) -> str:
+        """Freeze one invisible, replay-safe Study creation request.
+
+        This phase deliberately creates neither ``study_runs`` nor progress or
+        work rows.  The returned ID is the only input accepted by the budget
+        authority activation boundary.
+        """
+
+        from .budget_authority import BudgetAuthorityIntegrityError
+
+        now = self._time(now)
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("user_id must be a positive integer")
+        for field, value in (
+            ("draft_id", draft_id),
+            ("idempotency_key", idempotency_key),
+            ("preflight_registration_id", preflight_registration_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} must be non-empty text")
+        if execution_mode not in {"fixture", "integration", "production"}:
+            raise ValueError("unsupported execution_mode")
+        if not isinstance(config_snapshot, dict):
+            raise ValueError("config_snapshot must be a JSON object")
+        if (
+            type(run_target_size) is not int
+            or run_target_size <= 0
+        ):
+            raise ValueError("run_target_size must be a positive integer")
+        if (
+            type(required_persona_limit) is not int
+            or required_persona_limit <= 0
+        ):
+            raise ValueError("required_persona_limit must be a positive integer")
+        required_ids = list(required_persona_ids)
+        if any(not isinstance(value, str) or not value.strip() for value in required_ids):
+            raise ValueError("required Persona IDs must be non-empty strings")
+        submitted_plan_json, submitted_config_version = self._canonical_plan(
+            plan, "submitted plan"
+        )
+        frozen_plan = dict(plan)
+        frozen_plan["required_persona_ids"] = required_ids
+        plan_json = _canonical_json(frozen_plan)
+        plan_digest = _text_digest(plan_json)
+        config_json = _canonical_json(config_snapshot)
+        config_digest = _text_digest(config_json)
+        query_text = plan.get("question")
+        locale = plan.get("output_locale")
+        if not isinstance(query_text, str) or not query_text.strip():
+            raise FrozenPlanError("submitted plan requires question")
+        if not isinstance(locale, str) or not locale.strip():
+            raise FrozenPlanError("submitted plan requires output_locale")
+        canonical_run_path = str(Path(self.db_path).resolve())
+        canonical_run_path_digest = _path_digest(canonical_run_path)
+
+        try:
+            con = self._connect()
+        except sqlite3.Error as exc:
+            raise BudgetAuthorityIntegrityError(
+                "Run database identity could not be verified"
+            ) from exc
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            draft = con.execute(
+                "SELECT * FROM study_drafts WHERE id=? AND user_id=?",
+                (draft_id, user_id),
+            ).fetchone()
+            if draft is None:
+                raise LookupError("draft not found")
+            frozen_plan_json, _frozen_config_version = self._frozen_plan(
+                draft["plan_json"]
+            )
+            if submitted_plan_json != frozen_plan_json:
+                raise FrozenPlanMismatch(
+                    "submitted plan differs from the frozen draft plan"
+                )
+            self._validate_required_personas(
+                con, user_id, required_ids, required_persona_limit
+            )
+            if len(required_ids) > run_target_size:
+                raise RequiredPersonaLimitExceeded(
+                    "required Personas exceed the run target"
+                )
+            metadata_rows = con.execute(
+                "SELECT database_instance_id,canonical_path_digest,"
+                "schema_contract_version FROM run_database_metadata"
+            ).fetchall()
+            if len(metadata_rows) != 1:
+                raise BudgetAuthorityIntegrityError(
+                    "Run database identity is not initialized"
+                )
+            metadata = metadata_rows[0]
+            if (
+                metadata["canonical_path_digest"] != canonical_run_path_digest
+                or metadata["schema_contract_version"] != 5
+            ):
+                raise BudgetAuthorityIntegrityError(
+                    "Run database identity does not match its path"
+                )
+
+            existing = con.execute(
+                "SELECT * FROM study_creation_intents "
+                "WHERE user_id=? AND idempotency_key=?",
+                (user_id, idempotency_key),
+            ).fetchone()
+            proposed_identity = {
+                "user_id": user_id,
+                "draft_id": draft_id,
+                "idempotency_key": idempotency_key,
+                "execution_mode": execution_mode,
+                "query_text": query_text,
+                "query_digest": _text_digest(query_text),
+                "plan_json": plan_json,
+                "plan_digest": plan_digest,
+                "config_json": config_json,
+                "config_digest": config_digest,
+                "locale": locale,
+                "target_size": run_target_size,
+                "preflight_registration_id": preflight_registration_id,
+                "run_database_instance_id": metadata["database_instance_id"],
+                "run_database_path": canonical_run_path,
+                "run_database_path_digest": canonical_run_path_digest,
+            }
+            if existing is not None:
+                if any(existing[key] != value for key, value in proposed_identity.items()):
+                    raise IdempotencyConflict(
+                        "idempotency key refers to a different study submission"
+                    )
+                con.commit()
+                return str(existing["creation_request_id"])
+            if config_snapshot.get("config_version") != submitted_config_version:
+                raise FrozenPlanMismatch(
+                    "config snapshot does not match the frozen plan version"
+                )
+            if config_snapshot.get("pipeline_schema_version") != 5:
+                raise ValueError(
+                    "config snapshot requires pipeline schema version 5"
+                )
+            if config_snapshot.get("panel_target_size") != run_target_size:
+                raise ValueError("config snapshot target differs from run target")
+            if (
+                config_snapshot.get("provider_spend_guard_mode")
+                != "certified_request_maximum"
+            ):
+                raise ValueError("config snapshot has an unsupported spend guard")
+            if config_snapshot.get("tikhub_hard_cap_microusd") != 7_000_000:
+                raise ValueError("config snapshot requires the fixed TikHub cap")
+            if draft["status"] != "plan_ready":
+                raise InvalidTransition(
+                    f"draft cannot be prepared from {draft['status']!r}"
+                )
+
+            creation_request_id = self._id()
+            preallocated_run_id = self._id()
+            intent_core = {
+                **proposed_identity,
+                "creation_request_id": creation_request_id,
+                "preallocated_run_id": preallocated_run_id,
+            }
+            intent_core_digest = _domain_digest(
+                "study_creation_intent_core:v1", intent_core
+            )
+            run_fact_commit_id = _domain_digest(
+                "run_fact_commit:v1",
+                {
+                    "run_database_instance_id": metadata["database_instance_id"],
+                    "source_core_digest": intent_core_digest,
+                    "source_id": creation_request_id,
+                    "source_kind": "study_creation_intent",
+                },
+            )
+            con.execute(
+                "INSERT INTO run_authority_import_facts("
+                "run_fact_commit_id,source_kind,source_id,source_core_digest,"
+                "run_database_instance_id,run_schema_version,"
+                "activation_or_registration_id,checkpoint_or_generation_digest,"
+                "created_at) VALUES(?,?,?,?,?,9,?,?,?)",
+                (
+                    run_fact_commit_id,
+                    "study_creation_intent",
+                    creation_request_id,
+                    intent_core_digest,
+                    metadata["database_instance_id"],
+                    preflight_registration_id,
+                    config_digest,
+                    now,
+                ),
+            )
+            con.execute(
+                "INSERT INTO study_creation_intents("
+                "creation_request_id,user_id,draft_id,idempotency_key,"
+                "execution_mode,preallocated_run_id,query_text,query_digest,"
+                "plan_json,plan_digest,config_json,config_digest,locale,target_size,"
+                "preflight_registration_id,run_database_instance_id,"
+                "run_database_path,run_database_path_digest,intent_core_digest,"
+                "run_fact_commit_id,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    creation_request_id,
+                    user_id,
+                    draft_id,
+                    idempotency_key,
+                    execution_mode,
+                    preallocated_run_id,
+                    query_text,
+                    proposed_identity["query_digest"],
+                    plan_json,
+                    plan_digest,
+                    config_json,
+                    config_digest,
+                    locale,
+                    run_target_size,
+                    preflight_registration_id,
+                    metadata["database_instance_id"],
+                    canonical_run_path,
+                    canonical_run_path_digest,
+                    intent_core_digest,
+                    run_fact_commit_id,
+                    now,
+                ),
+            )
+            con.commit()
+            return creation_request_id
+        except BudgetAuthorityIntegrityError:
+            con.rollback()
+            raise
+        except sqlite3.Error as exc:
+            con.rollback()
+            raise BudgetAuthorityIntegrityError(
+                "Run database identity could not be verified"
+            ) from exc
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def get_study_creation_intent_for_submission(
+        self, user_id: int, idempotency_key: str
+    ) -> dict | None:
+        """Read an invisible creation intent without changing saga state."""
+
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT * FROM study_creation_intents "
+                "WHERE user_id=? AND idempotency_key=?",
+                (user_id, idempotency_key),
+            ).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            con.close()
+
+    def finalize_study_creation_intent(
+        self,
+        creation_request_id,
+        outcome,
+        reason_code,
+        now,
+        *,
+        activation_id=None,
+    ) -> dict:
+        """Durably close one invisible creation intent without publishing work."""
+
+        if outcome not in {"configuration_expired", "rejected_active_run"}:
+            raise ValueError("unsupported creation intent outcome")
+        for field, value in (
+            ("creation_request_id", creation_request_id),
+            ("reason_code", reason_code),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} must be non-empty text")
+        if activation_id is not None and (
+            not isinstance(activation_id, str) or not activation_id.strip()
+        ):
+            raise ValueError("activation_id must be non-empty text")
+        now = self._time(now)
+        from .budget_authority import creation_saga_lock
+
+        with creation_saga_lock(self.db_path):
+            con = self._connect()
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                intent = con.execute(
+                    "SELECT * FROM study_creation_intents "
+                    "WHERE creation_request_id=?",
+                    (creation_request_id,),
+                ).fetchone()
+                if intent is None:
+                    raise LookupError("study creation intent not found")
+                existing = con.execute(
+                    "SELECT * FROM study_creation_intent_outcomes "
+                    "WHERE creation_request_id=?",
+                    (creation_request_id,),
+                ).fetchone()
+                if existing is not None:
+                    if (
+                        existing["outcome"] != outcome
+                        or existing["reason_code"] != reason_code
+                        or existing["activation_id"] is not None
+                        or existing["promotion_id"] is not None
+                    ):
+                        raise IdempotencyConflict(
+                            "creation intent already has a different outcome"
+                        )
+                    con.rollback()
+                    return dict(existing)
+                if con.execute(
+                    "SELECT 1 FROM study_runs WHERE id=?",
+                    (intent["preallocated_run_id"],),
+                ).fetchone() is not None:
+                    raise IdempotencyConflict(
+                        "visible Study already exists for creation intent"
+                    )
+                outcome_id = self._id()
+                con.execute(
+                    "INSERT INTO study_creation_intent_outcomes("
+                    "outcome_id,creation_request_id,outcome,activation_id,"
+                    "promotion_id,reason_code,created_at) "
+                    "VALUES(?,?,?,?,NULL,?,?)",
+                    (
+                        outcome_id,
+                        creation_request_id,
+                        outcome,
+                        None,
+                        reason_code,
+                        now,
+                    ),
+                )
+                row = con.execute(
+                    "SELECT * FROM study_creation_intent_outcomes "
+                    "WHERE outcome_id=?",
+                    (outcome_id,),
+                ).fetchone()
+                con.commit()
+                return dict(row)
+            except Exception:
+                con.rollback()
+                raise
+            finally:
+                con.close()
+
+    def get_study_creation_intent_outcome(
+        self, creation_request_id: str
+    ) -> dict | None:
+        con = self._connect()
+        try:
+            row = con.execute(
+                "SELECT * FROM study_creation_intent_outcomes "
+                "WHERE creation_request_id=?",
+                (creation_request_id,),
+            ).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            con.close()
+
+    def promote_activated_study(
+        self, creation_request_id, activation_receipt_id, now
+    ) -> dict:
+        from .budget_authority import creation_saga_lock
+
+        with creation_saga_lock(self.db_path):
+            return self._promote_activated_study_unlocked(
+                creation_request_id, activation_receipt_id, now
+            )
+
+    def _promote_activated_study_unlocked(
+        self, creation_request_id, activation_receipt_id, now
+    ) -> dict:
+        """Atomically publish a queued Run from one anchored activation receipt."""
+
+        for field, value in (
+            ("creation_request_id", creation_request_id),
+            ("activation_receipt_id", activation_receipt_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} must be non-empty text")
+        now = self._time(now)
+        from .budget_authority import (
+            BudgetAuthorityIntegrityError,
+            verify_activation_receipt,
+        )
+
+        precheck = self._connect()
+        try:
+            precheck.execute("BEGIN IMMEDIATE")
+            intent = precheck.execute(
+                "SELECT * FROM study_creation_intents WHERE creation_request_id=?",
+                (creation_request_id,),
+            ).fetchone()
+            if intent is None:
+                raise LookupError("study creation intent not found")
+            outcome = precheck.execute(
+                "SELECT * FROM study_creation_intent_outcomes "
+                "WHERE creation_request_id=?",
+                (creation_request_id,),
+            ).fetchone()
+            if outcome is not None:
+                if (
+                    outcome["outcome"] != "promoted"
+                    or outcome["promotion_id"] != activation_receipt_id
+                ):
+                    raise IdempotencyConflict(
+                        "creation intent already has a different outcome"
+                    )
+                existing_run = precheck.execute(
+                    "SELECT * FROM study_runs WHERE id=?",
+                    (intent["preallocated_run_id"],),
+                ).fetchone()
+                if existing_run is None:
+                    raise RuntimeError("promoted creation outcome has no run")
+                precheck.rollback()
+                result = self._run(existing_run)
+                result["_created"] = False
+                return result
+            precheck.rollback()
+        except Exception:
+            precheck.rollback()
+            raise
+        finally:
+            precheck.close()
+
+        verified = verify_activation_receipt(
+            self.db_path, creation_request_id, activation_receipt_id, now
+        )
+        required_digest_fields = (
+            "preflight_proof_digest",
+            "pricing_artifact_digest",
+            "covered_operations_digest",
+        )
+        if any(
+            not isinstance(verified.get(field), str)
+            or len(verified[field]) != 64
+            or verified[field] != verified[field].lower()
+            or any(character not in "0123456789abcdef" for character in verified[field])
+            for field in required_digest_fields
+        ):
+            raise BudgetAuthorityIntegrityError(
+                "activation receipt has an invalid structured proof digest"
+            )
+        if (
+            not isinstance(verified.get("pricing_version_id"), str)
+            or not verified["pricing_version_id"].strip()
+            or verified.get("billing_finality_coverage")
+            != "certified_maximum_through_billing_terminal"
+            or verified.get("startup_horizon_policy")
+            != "study_creation_startup:v1"
+            or verified.get("startup_horizon_seconds") != 600
+            or not isinstance(verified.get("pricing_captured_at"), str)
+            or not isinstance(verified.get("valid_until"), str)
+            or verified.get("activation_receipt_id") != activation_receipt_id
+        ):
+            raise BudgetAuthorityIntegrityError(
+                "activation receipt structured proof contract mismatch"
+            )
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            intent = con.execute(
+                "SELECT * FROM study_creation_intents WHERE creation_request_id=?",
+                (creation_request_id,),
+            ).fetchone()
+            if intent is None:
+                raise LookupError("study creation intent not found")
+            if any(
+                verified[key] != intent[intent_key]
+                for key, intent_key in (
+                    ("creation_request_id", "creation_request_id"),
+                    ("run_id", "preallocated_run_id"),
+                    ("registration_id", "preflight_registration_id"),
+                    ("config_digest", "config_digest"),
+                    ("run_database_instance_id", "run_database_instance_id"),
+                )
+            ):
+                raise BudgetAuthorityIntegrityError(
+                    "activation receipt does not match the intent"
+                )
+            imported_receipt = con.execute(
+                "SELECT * FROM study_activation_receipt_imports "
+                "WHERE activation_receipt_id=?",
+                (activation_receipt_id,),
+            ).fetchone()
+            if imported_receipt is None or any(
+                imported_receipt[receipt_key] != verified[verified_key]
+                for receipt_key, verified_key in (
+                    ("activation_receipt_id", "activation_receipt_id"),
+                    ("creation_request_id", "creation_request_id"),
+                    ("activation_id", "activation_id"),
+                    ("preallocated_run_id", "run_id"),
+                    ("scope_id", "scope_id"),
+                    ("registration_id", "registration_id"),
+                    (
+                        "authority_database_instance_id",
+                        "authority_database_instance_id",
+                    ),
+                    ("authority_path_digest", "authority_path_digest"),
+                    ("config_digest", "config_digest"),
+                    ("preflight_proof_digest", "preflight_proof_digest"),
+                    ("pricing_version_id", "pricing_version_id"),
+                    ("pricing_artifact_digest", "pricing_artifact_digest"),
+                    ("pricing_captured_at", "pricing_captured_at"),
+                    ("billing_finality_coverage", "billing_finality_coverage"),
+                    ("covered_operations_digest", "covered_operations_digest"),
+                    ("startup_horizon_policy", "startup_horizon_policy"),
+                    ("startup_horizon_seconds", "startup_horizon_seconds"),
+                    ("valid_until", "valid_until"),
+                )
+            ):
+                raise BudgetAuthorityIntegrityError(
+                    "verified activation receipt differs from the imported proof"
+                )
+            outcome = con.execute(
+                "SELECT * FROM study_creation_intent_outcomes "
+                "WHERE creation_request_id=?",
+                (creation_request_id,),
+            ).fetchone()
+            if outcome is not None:
+                if (
+                    outcome["outcome"] != "promoted"
+                    or outcome["activation_id"] != verified["activation_id"]
+                    or outcome["promotion_id"] != activation_receipt_id
+                ):
+                    raise IdempotencyConflict(
+                        "creation intent already has a different outcome"
+                    )
+                existing_run = con.execute(
+                    "SELECT * FROM study_runs WHERE id=?",
+                    (intent["preallocated_run_id"],),
+                ).fetchone()
+                if existing_run is None:
+                    raise RuntimeError("promoted creation outcome has no run")
+                con.commit()
+                result = self._run(existing_run)
+                result["_created"] = False
+                return result
+
+            draft = con.execute(
+                "SELECT * FROM study_drafts WHERE id=? AND user_id=?",
+                (intent["draft_id"], intent["user_id"]),
+            ).fetchone()
+            if draft is None or draft["status"] != "plan_ready":
+                raise InvalidTransition("draft is not ready for promotion")
+            existing_run = con.execute(
+                "SELECT * FROM study_runs WHERE id=? OR "
+                "(user_id=? AND idempotency_key=?)",
+                (
+                    intent["preallocated_run_id"],
+                    intent["user_id"],
+                    intent["idempotency_key"],
+                ),
+            ).fetchone()
+            if existing_run is not None:
+                raise IdempotencyConflict(
+                    "study run identity exists without a promotion outcome"
+                )
+            plan = json.loads(intent["plan_json"])
+            config_version = plan.get("config_version")
+            if not isinstance(config_version, str) or not config_version:
+                raise FrozenPlanError("creation intent has no config version")
+            checkpoint_digest = _domain_digest(
+                "study_run_v5_initial_checkpoint:v1",
+                {
+                    "activation_id": verified["activation_id"],
+                    "creation_request_id": creation_request_id,
+                    "run_id": intent["preallocated_run_id"],
+                },
+            )
+            con.execute(
+                "INSERT INTO study_runs("
+                "id,user_id,draft_id,idempotency_key,status,current_step,plan_json,"
+                "config_version,execution_mode,created_at,updated_at,run_target_size) "
+                "VALUES(?,?,?,?,'queued',NULL,?,?,?,?,?,?)",
+                (
+                    intent["preallocated_run_id"],
+                    intent["user_id"],
+                    intent["draft_id"],
+                    intent["idempotency_key"],
+                    intent["plan_json"],
+                    config_version,
+                    intent["execution_mode"],
+                    now,
+                    now,
+                    intent["target_size"],
+                ),
+            )
+            con.execute(
+                "INSERT INTO study_run_v5_controls("
+                "study_run_id,scope_id,activation_id,run_database_instance_id,"
+                "authority_database_instance_id,authority_path_digest,"
+                "config_version_digest,checkpoint_version,checkpoint_digest,"
+                "checkpoint_revision,created_at,updated_at,activation_receipt_id,"
+                "preflight_proof_digest,pricing_version_id,pricing_artifact_digest,"
+                "proof_valid_until) "
+                "VALUES(?,?,?,?,?,?,?,5,?,0,?,?,?,?,?,?,?)",
+                (
+                    intent["preallocated_run_id"],
+                    verified["scope_id"],
+                    verified["activation_id"],
+                    intent["run_database_instance_id"],
+                    verified["authority_database_instance_id"],
+                    verified["authority_path_digest"],
+                    intent["config_digest"],
+                    checkpoint_digest,
+                    now,
+                    now,
+                    activation_receipt_id,
+                    verified["preflight_proof_digest"],
+                    verified["pricing_version_id"],
+                    verified["pricing_artifact_digest"],
+                    verified["valid_until"],
+                ),
+            )
+            con.execute(
+                "INSERT INTO study_creation_intent_outcomes("
+                "outcome_id,creation_request_id,outcome,activation_id,promotion_id,"
+                "reason_code,created_at) VALUES(?,?,'promoted',?,?,NULL,?)",
+                (
+                    self._id(),
+                    creation_request_id,
+                    verified["activation_id"],
+                    activation_receipt_id,
+                    now,
+                ),
+            )
+            cursor = con.execute(
+                "UPDATE study_drafts SET status='confirmed',updated_at=? "
+                "WHERE id=? AND user_id=? AND status='plan_ready'",
+                (now, intent["draft_id"], intent["user_id"]),
+            )
+            if cursor.rowcount != 1:
+                raise InvalidTransition("draft changed during promotion")
+            self._refresh_progress_snapshot_in_transaction(
+                con, intent["preallocated_run_id"], now
+            )
+            row = con.execute(
+                "SELECT * FROM study_runs WHERE id=?",
+                (intent["preallocated_run_id"],),
+            ).fetchone()
             con.commit()
             result = self._run(row)
             result["_created"] = True

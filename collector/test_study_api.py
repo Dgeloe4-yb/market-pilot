@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """Persistent Study API contract tests. Run with: python test_study_api.py"""
 
+import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,8 +21,14 @@ import gov3_run
 from api import app as app_mod
 from api import db, product, security, studies
 from research.config import ConfigNotCalibrated, PipelineConfig
+from research.budget_authority import (
+    ActivationExpired,
+    BudgetAuthorityError,
+    BudgetAuthorityIntegrityError,
+)
 from research.personas import PersonaService
 from research.repository import StudyRepository
+from research.state import InvalidTransition
 
 
 PUBLIC_STAGE = {
@@ -252,7 +261,7 @@ class StudyApiTests(unittest.TestCase):
                 client,
                 ready["id"],
                 "client-submit-runtime-config-0001",
-                mode="integration",
+                mode="fixture",
             )
 
         self.assertEqual(response.status_code, 201)
@@ -262,6 +271,628 @@ class StudyApiTests(unittest.TestCase):
             frozen["run_target_size"],
             int(runtime.valid_persona_limit),
         )
+
+    def test_integration_confirm_uses_creation_saga_and_never_legacy_confirm(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-saga"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "api saga", plan=plan)
+        live_budget = SimpleNamespace(
+            hard_tikhub_cost_microusd=7_000_000,
+            provider_spend_guard_mode="certified_request_maximum",
+        )
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=live_budget,
+            assert_mode_allowed=lambda _mode: None,
+        )
+        fake_run = {
+            "id": "saga-run-1",
+            "draft_id": draft["id"],
+            "plan_json": json.dumps(plan),
+            "status": "queued",
+            "report_id": None,
+            "error_code": None,
+            "created_at": security.now_iso(),
+            "updated_at": security.now_iso(),
+            "completed_at": None,
+            "_created": True,
+        }
+
+        class Authority:
+            def resolve_preflight_registration(self, *_args):
+                return "registration-api-saga"
+
+            def activate_run(self, intent_id, _now):
+                return {
+                    "creation_request_id": intent_id,
+                    "activation_id": "activation-api-saga",
+                    "activation_receipt_id": "receipt-api-saga",
+                }
+
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies, "_open_creation_authority", return_value=Authority()
+        ), patch.object(
+            StudyRepository,
+            "confirm_draft",
+            side_effect=AssertionError("integration must not call legacy confirm"),
+        ), patch.object(
+            StudyRepository,
+            "prepare_study_creation_intent",
+            return_value="intent-api-saga",
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_outcome",
+            return_value=None,
+        ), patch.object(
+            StudyRepository,
+            "promote_activated_study",
+            return_value=fake_run,
+        ) as promote:
+            response = self._confirm(
+                client,
+                draft["id"],
+                "client-submit-api-saga-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(201, response.status_code)
+        promote.assert_called_once()
+
+    def test_creation_refreshes_clock_and_rejects_proof_crossing_promotion_horizon(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-fresh-clock"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "api fresh clock", plan=plan)
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=SimpleNamespace(
+                hard_tikhub_cost_microusd=7_000_000,
+                provider_spend_guard_mode="certified_request_maximum",
+            ),
+            assert_mode_allowed=lambda _mode: None,
+        )
+        base = datetime(2026, 7, 30, tzinfo=timezone.utc)
+        moments = [
+            base,
+            base,
+            base + timedelta(milliseconds=100),
+            base + timedelta(milliseconds=500),
+            base + timedelta(seconds=2),
+            base + timedelta(seconds=3),
+            base + timedelta(seconds=4),
+        ]
+        proof_valid_until = base + timedelta(seconds=601)
+        observed = {}
+
+        def parse_utc(value):
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+        class Authority:
+            def resolve_preflight_registration(self, _path, _config_digest, now):
+                observed["resolve"] = parse_utc(now)
+                if proof_valid_until <= observed["resolve"] + timedelta(seconds=600):
+                    raise ActivationExpired("proof expired before intent")
+                return "registration-api-fresh-clock"
+
+            def activate_run(self, intent_id, now):
+                observed["activate"] = parse_utc(now)
+                if proof_valid_until <= observed["activate"] + timedelta(seconds=600):
+                    raise ActivationExpired("proof expired before activation")
+                return {
+                    "creation_request_id": intent_id,
+                    "activation_id": "activation-api-fresh-clock",
+                    "activation_receipt_id": "receipt-api-fresh-clock",
+                }
+
+            def abort_expired_activation(self, intent_id, now):
+                observed["abort"] = parse_utc(now)
+                return {
+                    "creation_request_id": intent_id,
+                    "abort_id": "abort-api-fresh-clock",
+                }
+
+        authority = Authority()
+
+        def open_authority(now):
+            observed["open"] = parse_utc(now)
+            return authority
+
+        def promote(_repo_self, _intent_id, _receipt_id, now):
+            observed["promote"] = now
+            if proof_valid_until <= now + timedelta(seconds=600):
+                raise ActivationExpired("proof expired before promotion")
+            raise AssertionError("promotion must fail at the fresh clock boundary")
+
+        before = self.repo.count_runs(user_id)
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies, "_now", side_effect=moments
+        ) as clock, patch.object(
+            studies, "_open_creation_authority", side_effect=open_authority
+        ), patch.object(
+            StudyRepository,
+            "prepare_study_creation_intent",
+            return_value="intent-api-fresh-clock",
+        ) as prepare, patch.object(
+            StudyRepository,
+            "get_study_creation_intent_outcome",
+            return_value=None,
+        ), patch.object(
+            StudyRepository,
+            "promote_activated_study",
+            autospec=True,
+            side_effect=promote,
+        ), patch.object(
+            StudyRepository, "finalize_study_creation_intent"
+        ) as finalize:
+            response = self._confirm(
+                client,
+                draft["id"],
+                "client-submit-api-fresh-clock-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(409, response.status_code)
+        self.assertEqual(
+            {"detail": "study_configuration_expired"}, response.json()
+        )
+        self.assertEqual(7, clock.call_count)
+        self.assertEqual(moments[0], observed["open"])
+        self.assertEqual(moments[1], observed["resolve"])
+        self.assertEqual(moments[3], observed["activate"])
+        self.assertEqual(moments[4], observed["promote"])
+        self.assertEqual(moments[5], observed["abort"])
+        self.assertEqual(moments[2], prepare.call_args.kwargs["now"])
+        finalize.assert_called_once_with(
+            "intent-api-fresh-clock",
+            "configuration_expired",
+            "activation_preflight_expired",
+            moments[6],
+        )
+        self.assertEqual(before, self.repo.count_runs(user_id))
+
+    def test_integration_missing_registration_safe_stops_with_zero_visible_run(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-safe-stop"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "api safe stop", plan=plan)
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=SimpleNamespace(
+                hard_tikhub_cost_microusd=7_000_000,
+                provider_spend_guard_mode="certified_request_maximum",
+            ),
+            assert_mode_allowed=lambda _mode: None,
+        )
+
+        class MissingRegistration:
+            def resolve_preflight_registration(self, *_args):
+                raise studies.BudgetAuthorityError("no valid registration")
+
+            def activate_run(self, *_args):
+                raise AssertionError(
+                    "missing preflight registration must stop before activation"
+                )
+
+        before = self.repo.count_runs(user_id)
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies,
+            "_open_creation_authority",
+            return_value=MissingRegistration(),
+        ), patch.object(
+            StudyRepository,
+            "confirm_draft",
+            side_effect=AssertionError("integration must not call legacy confirm"),
+        ), patch.object(
+            StudyRepository,
+            "prepare_study_creation_intent",
+            side_effect=AssertionError(
+                "missing preflight registration must stop before intent creation"
+            ),
+        ):
+            response = self._confirm(
+                client,
+                draft["id"],
+                "client-submit-api-safe-stop-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(409, response.status_code)
+        self.assertEqual({"detail": "study_preflight_unavailable"}, response.json())
+        self.assertEqual(before, self.repo.count_runs(user_id))
+
+    def test_retry_after_activation_expiry_reuses_intent_before_registration_lookup(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-expired-retry"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "expired activation retry", plan=plan)
+        key = "client-submit-api-expired-retry-0001"
+        frozen_plan = dict(plan)
+        frozen_plan["required_persona_ids"] = []
+        intent = {
+            "creation_request_id": "intent-api-expired-retry",
+            "user_id": user_id,
+            "draft_id": draft["id"],
+            "idempotency_key": key,
+            "execution_mode": "integration",
+            "plan_json": json.dumps(
+                frozen_plan,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+        }
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=SimpleNamespace(
+                hard_tikhub_cost_microusd=7_000_000,
+                provider_spend_guard_mode="certified_request_maximum",
+            ),
+            assert_mode_allowed=lambda _mode: None,
+        )
+
+        class ExpiredActivationAuthority:
+            resolve_calls = 0
+            abort_calls = 0
+
+            def resolve_preflight_registration(self, *_args):
+                self.resolve_calls += 1
+                raise BudgetAuthorityError("current registration is unavailable")
+
+            def activate_run(self, creation_request_id, _now):
+                self.asserted_creation_request_id = creation_request_id
+                raise ActivationExpired("original activation expired")
+
+            def abort_expired_activation(self, creation_request_id, _now):
+                self.abort_calls += 1
+                self.asserted_abort_request_id = creation_request_id
+                return {"abort_id": "abort-api-expired-retry"}
+
+        authority = ExpiredActivationAuthority()
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies, "_open_creation_authority", return_value=authority
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_for_submission",
+            return_value=intent,
+            create=True,
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_outcome",
+            return_value=None,
+        ), patch.object(
+            StudyRepository, "finalize_study_creation_intent"
+        ) as finalize:
+            response = self._confirm(client, draft["id"], key, mode="integration")
+
+        self.assertEqual(409, response.status_code)
+        self.assertEqual(
+            {"detail": "study_configuration_expired"}, response.json()
+        )
+        self.assertEqual(0, authority.resolve_calls)
+        self.assertEqual(1, authority.abort_calls)
+        self.assertEqual(
+            intent["creation_request_id"], authority.asserted_creation_request_id
+        )
+        finalize.assert_called_once_with(
+            intent["creation_request_id"],
+            "configuration_expired",
+            "preflight_registration_expired",
+            unittest.mock.ANY,
+        )
+
+    def test_creation_integrity_error_is_not_downgraded_or_leaked(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-integrity"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "integrity failure", plan=plan)
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=SimpleNamespace(
+                hard_tikhub_cost_microusd=7_000_000,
+                provider_spend_guard_mode="certified_request_maximum",
+            ),
+            assert_mode_allowed=lambda _mode: None,
+        )
+
+        class CorruptAuthority:
+            def resolve_preflight_registration(self, *_args):
+                return "registration-api-integrity"
+
+            def activate_run(self, *_args):
+                raise BudgetAuthorityIntegrityError(
+                    "secret authority path and tamper diagnostics"
+                )
+
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies, "_open_creation_authority", return_value=CorruptAuthority()
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_for_submission",
+            return_value=None,
+            create=True,
+        ), patch.object(
+            StudyRepository,
+            "prepare_study_creation_intent",
+            return_value="intent-api-integrity",
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_outcome",
+            return_value=None,
+        ), patch.object(
+            StudyRepository,
+            "finalize_study_creation_intent",
+            side_effect=AssertionError("integrity failure must not be finalized"),
+        ), patch.object(
+            StudyRepository,
+            "promote_activated_study",
+            side_effect=AssertionError("integrity failure must not be promoted"),
+        ):
+            response = self._confirm(
+                client,
+                draft["id"],
+                "client-submit-api-integrity-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(503, response.status_code)
+        self.assertEqual(
+            {"detail": "study_creation_integrity_failure"}, response.json()
+        )
+        self.assertNotIn("secret", response.text)
+        self.assertNotIn("tamper", response.text)
+
+    def test_resolve_then_missing_metadata_prepare_safe_stops_with_zero_work(self):
+        handle = tempfile.NamedTemporaryFile(
+            prefix="mp-study-api-prepare-integrity-",
+            suffix=".db",
+            delete=False,
+        )
+        handle.close()
+        isolated_path = handle.name
+        original_path = db.DB_PATH
+        try:
+            db.DB_PATH = isolated_path
+            db.init_db()
+            repository = StudyRepository(db.DB_PATH)
+            unique = uuid.uuid4().hex
+            user_id = db.create_user(
+                f"study-integrity-{unique}@example.test",
+                "fixture",
+                security.now_iso(),
+            )
+            token = f"session-integrity-{unique}"
+            db.create_session(
+                token,
+                user_id,
+                security.now_iso(),
+                security.future_iso(1),
+            )
+            client = TestClient(app_mod.app, raise_server_exceptions=False)
+            client.cookies.set("mp_session", token)
+            plan = dict(PLAN)
+            plan["config_version"] = "realtime-pipeline-v5-api-prepare-integrity"
+            plan["output_locale"] = "en"
+            draft = repository.create_draft(
+                user_id,
+                "prepare integrity failure",
+                _aware_now(),
+            )
+            plan_json = json.dumps(
+                plan,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            con = db.connect()
+            try:
+                con.execute(
+                    "UPDATE study_drafts SET status='plan_ready',plan_json=? "
+                    "WHERE id=?",
+                    (plan_json, draft["id"]),
+                )
+                canonical_path = os.path.normcase(str(Path(db.DB_PATH).resolve()))
+                con.execute(
+                    "INSERT INTO run_database_metadata("
+                    "singleton,database_instance_id,canonical_path_digest,"
+                    "schema_contract_version,created_at) VALUES(1,?,?,5,?)",
+                    (
+                        f"api-prepare-integrity-{uuid.uuid4().hex}",
+                        hashlib.sha256(canonical_path.encode("utf-8")).hexdigest(),
+                        security.now_iso(),
+                    ),
+                )
+                con.commit()
+                before = {
+                    table: int(
+                        con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    )
+                    for table in (
+                        "study_runs",
+                        "study_steps",
+                        "provider_call_intents",
+                        "provider_calls",
+                    )
+                }
+            finally:
+                con.close()
+            runtime = SimpleNamespace(
+                schema_version=5,
+                config_version=plan["config_version"],
+                panel=SimpleNamespace(target_size=200),
+                valid_persona_limit=200,
+                live_budget=SimpleNamespace(
+                    hard_tikhub_cost_microusd=7_000_000,
+                    provider_spend_guard_mode="certified_request_maximum",
+                ),
+                assert_mode_allowed=lambda _mode: None,
+            )
+
+            class CorruptAfterResolve:
+                def resolve_preflight_registration(self, *_args):
+                    corrupt = sqlite3.connect(db.DB_PATH)
+                    try:
+                        corrupt.execute("DROP TABLE run_database_metadata")
+                        corrupt.commit()
+                    finally:
+                        corrupt.close()
+                    return "registration-api-prepare-integrity"
+
+                def activate_run(self, *_args):
+                    raise AssertionError(
+                        "corrupt Run metadata must stop before activation"
+                    )
+
+            with patch.object(
+                studies.PipelineConfig, "load_runtime", return_value=runtime
+            ), patch.object(
+                studies,
+                "_open_creation_authority",
+                return_value=CorruptAfterResolve(),
+            ):
+                response = self._confirm(
+                    client,
+                    draft["id"],
+                    "client-submit-api-prepare-integrity-0001",
+                    mode="integration",
+                )
+
+            self.assertEqual(503, response.status_code, response.text)
+            self.assertEqual(
+                {"detail": "study_creation_integrity_failure"}, response.json()
+            )
+            con = db.connect()
+            try:
+                after = {
+                    table: int(
+                        con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    )
+                    for table in before
+                }
+            finally:
+                con.close()
+            self.assertEqual(before, after)
+        finally:
+            db.DB_PATH = original_path
+            for suffix in ("", "-wal", "-shm"):
+                path = isolated_path + suffix
+                if os.path.exists(path):
+                    os.remove(path)
+
+    def test_nonfixture_replay_rejects_legacy_run_without_v5_promotion(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-legacy-replay"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "legacy replay", plan=plan)
+        key = "client-submit-legacy-replay-0001"
+        run_id = f"legacy-{uuid.uuid4().hex}"
+        legacy_plan = dict(plan)
+        legacy_plan["required_persona_ids"] = []
+        legacy_plan_json = json.dumps(
+            legacy_plan,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        con = db.connect()
+        try:
+            con.execute(
+                "INSERT INTO study_runs("
+                "id,user_id,draft_id,idempotency_key,status,current_step,plan_json,"
+                "config_version,execution_mode,created_at,updated_at,run_target_size) "
+                "VALUES(?,?,?,?,'queued',NULL,?,?,?,?,?,?)",
+                (
+                    run_id,
+                    user_id,
+                    draft["id"],
+                    key,
+                    legacy_plan_json,
+                    plan["config_version"],
+                    "integration",
+                    security.now_iso(),
+                    security.now_iso(),
+                    200,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        response = self._confirm(client, draft["id"], key, mode="integration")
+
+        self.assertEqual(409, response.status_code)
+        self.assertEqual({"detail": "idempotency_key_conflict"}, response.json())
+        con = db.connect()
+        try:
+            self.assertIsNone(
+                con.execute(
+                    "SELECT 1 FROM study_run_v5_controls WHERE study_run_id=?",
+                    (run_id,),
+                ).fetchone()
+            )
+            self.assertEqual(
+                0,
+                con.execute(
+                    "SELECT COUNT(*) FROM study_creation_intent_outcomes"
+                ).fetchone()[0],
+            )
+        finally:
+            con.close()
+
+    def test_legacy_confirm_draft_rejects_nonfixture_creation(self):
+        user_id, _client = self._user_client()
+        plan = dict(PLAN)
+        plan["output_locale"] = "en"
+        for mode in ("integration", "production"):
+            with self.subTest(mode=mode):
+                draft = self._ready_draft(
+                    user_id, f"legacy boundary {mode}", plan=plan
+                )
+                with self.assertRaisesRegex(
+                    InvalidTransition, "creation saga"
+                ):
+                    self.repo.confirm_draft(
+                        user_id,
+                        draft["id"],
+                        plan,
+                        f"client-submit-legacy-boundary-{mode}",
+                        mode,
+                        _aware_now(),
+                        [],
+                        200,
+                        200,
+                    )
 
     def test_confirm_is_idempotent_only_for_the_same_draft_plan_and_mode(self):
         user_id, client = self._user_client()

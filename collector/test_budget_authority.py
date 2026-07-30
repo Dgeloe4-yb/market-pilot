@@ -76,6 +76,20 @@ EXPECTED_COLUMNS = {
         "valid_until",
         "created_at",
     },
+    "run_database_preflight_proofs": {
+        "registration_id",
+        "scope_id",
+        "pricing_version_id",
+        "pricing_artifact_digest",
+        "pricing_captured_at",
+        "billing_finality_coverage",
+        "covered_operations_digest",
+        "startup_horizon_policy",
+        "startup_horizon_seconds",
+        "valid_until",
+        "preflight_proof_digest",
+        "created_at",
+    },
     "budget_authority_event_batches": {
         "batch_id",
         "scope_id",
@@ -107,11 +121,15 @@ EXPECTED_COLUMNS = {
     },
     "run_activations": {
         "activation_id",
+        "creation_request_id",
+        "activation_receipt_id",
         "scope_id",
         "run_id",
         "registration_id",
         "run_database_instance_id",
         "canonical_run_database_path_digest",
+        "config_digest",
+        "valid_until",
         "activated_event_id",
         "created_at",
     },
@@ -237,6 +255,15 @@ EXPECTED_COLUMNS = {
         "proof_digest",
         "created_at",
     },
+    "run_activation_aborts": {
+        "abort_id",
+        "creation_request_id",
+        "activation_id",
+        "fence_event_id",
+        "abort_event_id",
+        "reason_code",
+        "created_at",
+    },
     "run_release_projections": {
         "release_id",
         "activation_id",
@@ -251,6 +278,7 @@ IMMUTABLE_AUDIT_ROWS = {
     "pricing_versions": ("pricing_version_id", "price-1"),
     "pricing_operation_registrations": ("operation", "search_posts"),
     "run_database_preflight_registrations": ("registration_id", "registration-1"),
+    "run_database_preflight_proofs": ("registration_id", "registration-1"),
     "budget_authority_event_batches": ("batch_id", "batch-1"),
     "budget_authority_events": ("event_id", "event-1"),
     "run_activations": ("activation_id", "activation-1"),
@@ -273,11 +301,8 @@ ALTERNATE_UNIQUE_IDENTITIES = {
     "live_budget_scopes": {
         "database_instance_id": ("database_instance_id",),
     },
-    "run_database_preflight_registrations": {
-        "canonical_path_digest_run_database_instance_id": (
-            "canonical_path_digest",
-            "run_database_instance_id",
-        ),
+    "run_database_preflight_proofs": {
+        "preflight_proof_digest": ("preflight_proof_digest",),
     },
     "budget_authority_event_batches": {
         "batch_operation_id": ("batch_operation_id",),
@@ -289,6 +314,8 @@ ALTERNATE_UNIQUE_IDENTITIES = {
         "batch_id_batch_index": ("batch_id", "batch_index"),
     },
     "run_activations": {
+        "creation_request_id": ("creation_request_id",),
+        "activation_receipt_id": ("activation_receipt_id",),
         "run_id": ("run_id",),
         "registration_id": ("registration_id",),
         "activated_event_id": ("activated_event_id",),
@@ -355,6 +382,12 @@ ALTERNATE_UNIQUE_IDENTITIES = {
         "proof_event_id": ("proof_event_id",),
         "proof_digest": ("proof_digest",),
     },
+    "run_activation_aborts": {
+        "creation_request_id": ("creation_request_id",),
+        "activation_id": ("activation_id",),
+        "fence_event_id": ("fence_event_id",),
+        "abort_event_id": ("abort_event_id",),
+    },
     "run_release_projections": {
         "activation_id": ("activation_id",),
         "proof_id": ("proof_id",),
@@ -415,6 +448,85 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
     def _digest(label):
         return hashlib.sha256(label.encode("utf-8")).hexdigest()
 
+    def _fixture_activation_identity(self, suffix):
+        suffix = str(suffix)
+        config_digest = {
+            "1": DIGEST_B,
+            "2": DIGEST_E,
+        }.get(suffix, self._digest(f"config:{suffix}"))
+        preflight_proof_digest = {
+            "1": DIGEST_C,
+            "2": DIGEST_F,
+        }.get(suffix, self._digest(f"preflight:{suffix}"))
+        return {
+            "creation_request_id": f"creation-{suffix}",
+            "activation_receipt_id": f"activation-receipt-{suffix}",
+            "config_digest": config_digest,
+            "preflight_proof_digest": preflight_proof_digest,
+            "pricing_version_id": "price-1",
+            "pricing_artifact_digest": DIGEST_A,
+            "pricing_captured_at": NOW,
+            "billing_finality_coverage": (
+                "certified_maximum_through_billing_terminal"
+            ),
+            "covered_operations_digest": DIGEST_F,
+            "startup_horizon_policy": "study_creation_startup:v1",
+            "startup_horizon_seconds": 600,
+            "valid_until": LATER,
+        }
+
+    def _ensure_fixture_pricing(self, con):
+        if con.execute(
+            "SELECT 1 FROM pricing_versions WHERE pricing_version_id='price-1'"
+        ).fetchone() is not None:
+            return
+        con.execute(
+            "INSERT INTO pricing_versions("
+            "pricing_version_id,scope_id,artifact_digest,captured_at,valid_until,"
+            "billing_account_id,plan_id,credential_fingerprint,"
+            "provider_spend_guard_mode,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                "price-1", "live-scope-1", DIGEST_A, NOW, LATER,
+                "billing-1", "plan-1", DIGEST_B,
+                "certified_request_maximum", NOW,
+            ),
+        )
+        con.execute(
+            "INSERT INTO pricing_operation_registrations("
+            "pricing_version_id,operation,http_method,endpoint,billing_sku,"
+            "request_shape_digest,certified_request_maximum_microusd) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (
+                "price-1", "search_posts", "GET", "/api/search/posts",
+                "search-posts", DIGEST_A, 100_000,
+            ),
+        )
+
+    def _insert_fixture_preflight_proof(self, con, *, suffix, registration_id):
+        self._ensure_fixture_pricing(con)
+        identity = self._fixture_activation_identity(suffix)
+        con.execute(
+            "INSERT INTO run_database_preflight_proofs("
+            "registration_id,scope_id,pricing_version_id,pricing_artifact_digest,"
+            "pricing_captured_at,billing_finality_coverage,covered_operations_digest,"
+            "startup_horizon_policy,startup_horizon_seconds,valid_until,"
+            "preflight_proof_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                registration_id,
+                "live-scope-1",
+                identity["pricing_version_id"],
+                identity["pricing_artifact_digest"],
+                identity["pricing_captured_at"],
+                identity["billing_finality_coverage"],
+                identity["covered_operations_digest"],
+                identity["startup_horizon_policy"],
+                identity["startup_horizon_seconds"],
+                identity["valid_until"],
+                identity["preflight_proof_digest"],
+                NOW,
+            ),
+        )
+
     def _insert_event_batch(
         self,
         con,
@@ -440,6 +552,22 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
             else:
                 pre_sequence = tail[0]
                 pre_digest = tail[1]
+
+        normalized_events = []
+        for event_id, event_type, payload in events:
+            normalized_payload = dict(payload)
+            if (
+                event_type == "run_activated"
+                and {"activation_id", "run_id", "registration_id"}
+                <= normalized_payload.keys()
+            ):
+                suffix = str(normalized_payload["activation_id"]).removeprefix(
+                    "activation-"
+                )
+                for key, value in self._fixture_activation_identity(suffix).items():
+                    normalized_payload.setdefault(key, value)
+            normalized_events.append((event_id, event_type, normalized_payload))
+        events = tuple(normalized_events)
 
         event_digests = [
             self._digest(f"event:{batch_id}:{index}:{event_id}")
@@ -543,21 +671,29 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
                 NOW,
             ),
         )
+        self._insert_fixture_preflight_proof(
+            con, suffix=suffix, registration_id=registration_id
+        )
         con.execute(
             """
             INSERT INTO run_activations(
-              activation_id,scope_id,run_id,registration_id,
+              activation_id,creation_request_id,activation_receipt_id,
+              scope_id,run_id,registration_id,
               run_database_instance_id,canonical_run_database_path_digest,
-              activated_event_id,created_at
-            ) VALUES(?,?,?,?,?,?,?,?)
+              config_digest,valid_until,activated_event_id,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 activation_id,
+                self._fixture_activation_identity(suffix)["creation_request_id"],
+                self._fixture_activation_identity(suffix)["activation_receipt_id"],
                 "live-scope-1",
                 f"run-{suffix}",
                 registration_id,
                 f"run-db-instance-{suffix}",
                 path_digest,
+                self._fixture_activation_identity(suffix)["config_digest"],
+                LATER,
                 activation_event_id,
                 NOW,
             ),
@@ -565,32 +701,7 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
         return activation_id
 
     def _seed_valid_graph(self, con):
-        con.execute(
-            """
-            INSERT INTO pricing_versions(
-              pricing_version_id,scope_id,artifact_digest,captured_at,valid_until,
-              billing_account_id,plan_id,credential_fingerprint,
-              provider_spend_guard_mode,created_at
-            ) VALUES(?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                "price-1", "live-scope-1", DIGEST_A, NOW, LATER,
-                "billing-1", "plan-1", DIGEST_B,
-                "certified_request_maximum", NOW,
-            ),
-        )
-        con.execute(
-            """
-            INSERT INTO pricing_operation_registrations(
-              pricing_version_id,operation,http_method,endpoint,billing_sku,
-              request_shape_digest,certified_request_maximum_microusd
-            ) VALUES(?,?,?,?,?,?,?)
-            """,
-            (
-                "price-1", "search_posts", "GET", "/api/search/posts",
-                "search-posts", DIGEST_A, 100_000,
-            ),
-        )
+        self._ensure_fixture_pricing(con)
         con.execute(
             """
             INSERT INTO run_database_preflight_registrations(
@@ -604,6 +715,9 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
                 DIGEST_A, "run-db-instance-1", 9, DIGEST_B, DIGEST_C, LATER, NOW,
             ),
         )
+        self._insert_fixture_preflight_proof(
+            con, suffix="1", registration_id="registration-1"
+        )
         self._insert_event_batch(
             con,
             batch_id="batch-1",
@@ -614,8 +728,12 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
                     "run_activated",
                     {
                         "activation_id": "activation-1",
+                        "creation_request_id": "creation-1",
+                        "activation_receipt_id": "activation-receipt-1",
                         "run_id": "run-1",
                         "registration_id": "registration-1",
+                        "config_digest": DIGEST_B,
+                        "valid_until": LATER,
                     },
                 ),
                 (
@@ -702,14 +820,17 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
         con.execute(
             """
             INSERT INTO run_activations(
-              activation_id,scope_id,run_id,registration_id,
+              activation_id,creation_request_id,activation_receipt_id,
+              scope_id,run_id,registration_id,
               run_database_instance_id,canonical_run_database_path_digest,
-              activated_event_id,created_at
-            ) VALUES(?,?,?,?,?,?,?,?)
+              config_digest,valid_until,activated_event_id,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
-                "activation-1", "live-scope-1", "run-1", "registration-1",
-                "run-db-instance-1", DIGEST_A, "event-1", NOW,
+                "activation-1", "creation-1", "activation-receipt-1",
+                "live-scope-1", "run-1", "registration-1",
+                "run-db-instance-1", DIGEST_A, DIGEST_B, LATER,
+                "event-1", NOW,
             ),
         )
         con.execute(
@@ -949,8 +1070,21 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
                 json.dumps(
                     {
                         "activation_id": "activation-2",
+                        "creation_request_id": "creation-2",
+                        "activation_receipt_id": "activation-receipt-2",
                         "run_id": "run-2",
                         "registration_id": "registration-2",
+                        "config_digest": DIGEST_E,
+                        **{
+                            key: value
+                            for key, value in self._fixture_activation_identity("2").items()
+                            if key not in {
+                                "creation_request_id",
+                                "activation_receipt_id",
+                                "config_digest",
+                            }
+                        },
+                        "valid_until": LATER,
                     }
                 ), event_digest,
                 "batch-2", "operation-2", 0, 1, NOW,
@@ -971,6 +1105,9 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
                 DIGEST_D, "run-db-instance-2", 9, DIGEST_E, DIGEST_F, LATER, NOW,
             ),
         )
+        self._insert_fixture_preflight_proof(
+            con, suffix="2", registration_id="registration-2"
+        )
 
     def _seed_second_activation(self, con):
         self._seed_second_registration(con)
@@ -978,14 +1115,17 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
         con.execute(
             """
             INSERT INTO run_activations(
-              activation_id,scope_id,run_id,registration_id,
+              activation_id,creation_request_id,activation_receipt_id,
+              scope_id,run_id,registration_id,
               run_database_instance_id,canonical_run_database_path_digest,
-              activated_event_id,created_at
-            ) VALUES(?,?,?,?,?,?,?,?)
+              config_digest,valid_until,activated_event_id,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
-                "activation-2", "live-scope-1", "run-2", "registration-2",
-                "run-db-instance-2", DIGEST_D, "event-2", NOW,
+                "activation-2", "creation-2", "activation-receipt-2",
+                "live-scope-1", "run-2", "registration-2",
+                "run-db-instance-2", DIGEST_D, DIGEST_E, LATER,
+                "event-2", NOW,
             ),
         )
 
@@ -4833,6 +4973,126 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
                         self.assertIn(
                             "current_complete_budget_authority_events", sql
                         )
+
+    def test_creation_abort_rejects_forged_creation_request_identity(self):
+        self._initialize()
+        with self._connect() as con:
+            self._seed_open_activation_without_release(con)
+            con.execute(
+                """
+                INSERT INTO run_admission_gates(
+                  activation_id,state,admission_epoch,base_admitted_watermark,
+                  probe_tail_watermark,effective_admitted_watermark,
+                  watermark_frozen,dispatch_kill_epoch,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?)
+                """,
+                ("activation-open", "open", 1, 0, 0, 0, 0, 0, NOW),
+            )
+            self._insert_event_batch(
+                con,
+                batch_id="batch-forged-creation-abort",
+                operation_id="operation-forged-creation-abort",
+                events=(
+                    (
+                        "event-forged-creation-fence",
+                        "run_fenced",
+                        {
+                            "activation_id": "activation-open",
+                            "state": "permanently_fenced",
+                        },
+                    ),
+                    (
+                        "event-forged-creation-abort",
+                        "run_activation_aborted",
+                        {
+                            "abort_id": "abort-forged-creation",
+                            "activation_id": "activation-open",
+                            "creation_request_id": "creation-forged",
+                            "reason_code": "configuration_expired",
+                        },
+                    ),
+                ),
+            )
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                con.execute(
+                    """
+                    INSERT INTO run_activation_aborts(
+                      abort_id,creation_request_id,activation_id,fence_event_id,
+                      abort_event_id,reason_code,created_at
+                    ) VALUES(?,?,?,?,?,'configuration_expired',?)
+                    """,
+                    (
+                        "abort-forged-creation",
+                        "creation-forged",
+                        "activation-open",
+                        "event-forged-creation-fence",
+                        "event-forged-creation-abort",
+                        NOW,
+                    ),
+                )
+
+    def test_creation_abort_cannot_release_slot_while_gate_is_open(self):
+        self._initialize()
+        with self._connect() as con:
+            self._seed_open_activation_without_release(con)
+            con.execute(
+                """
+                INSERT INTO run_admission_gates(
+                  activation_id,state,admission_epoch,base_admitted_watermark,
+                  probe_tail_watermark,effective_admitted_watermark,
+                  watermark_frozen,dispatch_kill_epoch,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?)
+                """,
+                ("activation-open", "open", 1, 0, 0, 0, 0, 0, NOW),
+            )
+            self._insert_event_batch(
+                con,
+                batch_id="batch-open-gate-abort",
+                operation_id="operation-open-gate-abort",
+                events=(
+                    (
+                        "event-open-gate-fence",
+                        "run_fenced",
+                        {
+                            "activation_id": "activation-open",
+                            "state": "permanently_fenced",
+                        },
+                    ),
+                    (
+                        "event-open-gate-abort",
+                        "run_activation_aborted",
+                        {
+                            "abort_id": "abort-open-gate",
+                            "activation_id": "activation-open",
+                            "creation_request_id": "creation-open",
+                            "reason_code": "configuration_expired",
+                        },
+                    ),
+                ),
+            )
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                con.execute(
+                    """
+                    INSERT INTO run_activation_aborts(
+                      abort_id,creation_request_id,activation_id,fence_event_id,
+                      abort_event_id,reason_code,created_at
+                    ) VALUES(?,?,?,?,?,'configuration_expired',?)
+                    """,
+                    (
+                        "abort-open-gate",
+                        "creation-open",
+                        "activation-open",
+                        "event-open-gate-fence",
+                        "event-open-gate-abort",
+                        NOW,
+                    ),
+                )
+                con.execute(
+                    "DELETE FROM active_run_slots "
+                    "WHERE activation_id='activation-open'"
+                )
 
     def test_every_audit_row_rejects_update_and_delete(self):
         self._initialize()

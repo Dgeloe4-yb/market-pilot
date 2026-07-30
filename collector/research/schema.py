@@ -1284,6 +1284,12 @@ _MIGRATION_009 = (
     """
     CREATE TABLE study_creation_intents(
       creation_request_id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      draft_id TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL CHECK(length(idempotency_key)>0),
+      execution_mode TEXT NOT NULL CHECK(
+        execution_mode IN ('fixture','integration','production')
+      ),
       preallocated_run_id TEXT NOT NULL UNIQUE CHECK(length(preallocated_run_id)>0),
       query_text TEXT NOT NULL CHECK(length(trim(query_text))>0),
       query_digest TEXT NOT NULL CHECK(length(query_digest)=64),
@@ -1300,6 +1306,9 @@ _MIGRATION_009 = (
       intent_core_digest TEXT NOT NULL CHECK(length(intent_core_digest)=64),
       run_fact_commit_id TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL,
+      UNIQUE(user_id,idempotency_key),
+      FOREIGN KEY(user_id) REFERENCES app_users(id),
+      FOREIGN KEY(draft_id) REFERENCES study_drafts(id),
       FOREIGN KEY(run_database_instance_id)
         REFERENCES run_database_metadata(database_instance_id),
       FOREIGN KEY(run_fact_commit_id)
@@ -1323,6 +1332,31 @@ _MIGRATION_009 = (
         OR
         (outcome!='promoted' AND activation_id IS NULL AND promotion_id IS NULL)
       ),
+      FOREIGN KEY(creation_request_id)
+        REFERENCES study_creation_intents(creation_request_id)
+    )
+    """,
+    """
+    CREATE TABLE study_activation_receipt_imports(
+      activation_receipt_id TEXT PRIMARY KEY,
+      creation_request_id TEXT NOT NULL UNIQUE,
+      activation_id TEXT NOT NULL UNIQUE,
+      preallocated_run_id TEXT NOT NULL UNIQUE,
+      scope_id TEXT NOT NULL CHECK(length(scope_id)>0),
+      registration_id TEXT NOT NULL CHECK(length(registration_id)>0),
+      authority_database_instance_id TEXT NOT NULL
+        CHECK(length(authority_database_instance_id)>0),
+      authority_database_path TEXT NOT NULL CHECK(length(authority_database_path)>0),
+      authority_path_digest TEXT NOT NULL CHECK(length(authority_path_digest)=64),
+      authority_event_id TEXT NOT NULL UNIQUE,
+      authority_event_sequence INTEGER NOT NULL CHECK(authority_event_sequence>0),
+      authority_event_digest TEXT NOT NULL CHECK(length(authority_event_digest)=64),
+      authority_batch_id TEXT NOT NULL CHECK(length(authority_batch_id)=64),
+      authority_batch_digest TEXT NOT NULL CHECK(length(authority_batch_digest)=64),
+      config_digest TEXT NOT NULL CHECK(length(config_digest)=64),
+      valid_until TEXT NOT NULL CHECK(julianday(valid_until) IS NOT NULL),
+      receipt_core_digest TEXT NOT NULL UNIQUE CHECK(length(receipt_core_digest)=64),
+      created_at TEXT NOT NULL,
       FOREIGN KEY(creation_request_id)
         REFERENCES study_creation_intents(creation_request_id)
     )
@@ -1925,6 +1959,21 @@ _MIGRATION_009 = (
     END
     """,
     """
+    CREATE TRIGGER study_activation_receipt_imports_require_intent
+    BEFORE INSERT ON study_activation_receipt_imports
+    WHEN NOT EXISTS(
+      SELECT 1
+      FROM study_creation_intents intent
+      WHERE intent.creation_request_id=NEW.creation_request_id
+        AND intent.preallocated_run_id=NEW.preallocated_run_id
+        AND intent.preflight_registration_id=NEW.registration_id
+        AND intent.config_digest=NEW.config_digest
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'activation receipt intent identity mismatch');
+    END
+    """,
+    """
     CREATE TRIGGER run_close_intents_require_provenance
     BEFORE INSERT ON run_close_intents
     WHEN NOT EXISTS(
@@ -2081,6 +2130,7 @@ _RUN_V5_IMMUTABLE_TABLES = (
     "budget_authority_ack_import_receipts",
     "study_creation_intents",
     "study_creation_intent_outcomes",
+    "study_activation_receipt_imports",
     "provider_call_intents",
     "verified_user_action_receipts",
     "local_failure_facts",
@@ -2166,12 +2216,22 @@ _RUN_V5_IDENTITY_CONFLICTS = {
     ),
     "study_creation_intents": (
         "existing.creation_request_id=NEW.creation_request_id "
+        "OR (existing.user_id=NEW.user_id "
+        "AND existing.idempotency_key=NEW.idempotency_key) "
         "OR existing.preallocated_run_id=NEW.preallocated_run_id "
         "OR existing.run_fact_commit_id=NEW.run_fact_commit_id"
     ),
     "study_creation_intent_outcomes": (
         "existing.outcome_id=NEW.outcome_id "
         "OR existing.creation_request_id=NEW.creation_request_id"
+    ),
+    "study_activation_receipt_imports": (
+        "existing.activation_receipt_id=NEW.activation_receipt_id "
+        "OR existing.creation_request_id=NEW.creation_request_id "
+        "OR existing.activation_id=NEW.activation_id "
+        "OR existing.preallocated_run_id=NEW.preallocated_run_id "
+        "OR existing.authority_event_id=NEW.authority_event_id "
+        "OR existing.receipt_core_digest=NEW.receipt_core_digest"
     ),
     "provider_call_intents": (
         "existing.provider_call_intent_id=NEW.provider_call_intent_id "
@@ -2886,6 +2946,132 @@ _MIGRATION_009 += (
 )
 
 
+_LEGACY_UNPROVEN_DIGEST = "0" * 64
+
+
+_MIGRATION_010 = (
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN preflight_proof_digest TEXT NOT NULL "
+    f"DEFAULT '{_LEGACY_UNPROVEN_DIGEST}' CHECK(length(preflight_proof_digest)=64)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN pricing_version_id TEXT NOT NULL DEFAULT '__legacy_unproven__' "
+    "CHECK(length(pricing_version_id)>0)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN pricing_artifact_digest TEXT NOT NULL "
+    f"DEFAULT '{_LEGACY_UNPROVEN_DIGEST}' CHECK(length(pricing_artifact_digest)=64)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN pricing_captured_at TEXT NOT NULL "
+    "DEFAULT '1970-01-01T00:00:00Z' CHECK(julianday(pricing_captured_at) IS NOT NULL)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN billing_finality_coverage TEXT NOT NULL "
+    "DEFAULT '__legacy_unproven__' CHECK(length(billing_finality_coverage)>0)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN covered_operations_digest TEXT NOT NULL "
+    f"DEFAULT '{_LEGACY_UNPROVEN_DIGEST}' CHECK(length(covered_operations_digest)=64)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN startup_horizon_policy TEXT NOT NULL "
+    "DEFAULT '__legacy_unproven__' CHECK(length(startup_horizon_policy)>0)",
+    "ALTER TABLE study_activation_receipt_imports "
+    "ADD COLUMN startup_horizon_seconds INTEGER NOT NULL DEFAULT 0 "
+    "CHECK(startup_horizon_seconds>=0)",
+    "ALTER TABLE study_run_v5_controls "
+    "ADD COLUMN activation_receipt_id TEXT NOT NULL DEFAULT '__legacy_unproven__' "
+    "CHECK(length(activation_receipt_id)>0)",
+    "ALTER TABLE study_run_v5_controls "
+    "ADD COLUMN preflight_proof_digest TEXT NOT NULL "
+    f"DEFAULT '{_LEGACY_UNPROVEN_DIGEST}' CHECK(length(preflight_proof_digest)=64)",
+    "ALTER TABLE study_run_v5_controls "
+    "ADD COLUMN pricing_version_id TEXT NOT NULL DEFAULT '__legacy_unproven__' "
+    "CHECK(length(pricing_version_id)>0)",
+    "ALTER TABLE study_run_v5_controls "
+    "ADD COLUMN pricing_artifact_digest TEXT NOT NULL "
+    f"DEFAULT '{_LEGACY_UNPROVEN_DIGEST}' CHECK(length(pricing_artifact_digest)=64)",
+    "ALTER TABLE study_run_v5_controls "
+    "ADD COLUMN proof_valid_until TEXT NOT NULL DEFAULT '1970-01-01T00:00:00Z' "
+    "CHECK(julianday(proof_valid_until) IS NOT NULL)",
+    "DROP TRIGGER study_activation_receipt_imports_require_intent",
+    """
+    CREATE TRIGGER study_activation_receipt_imports_require_intent
+    BEFORE INSERT ON study_activation_receipt_imports
+    WHEN NOT EXISTS(
+      SELECT 1
+      FROM study_creation_intents intent
+      WHERE intent.creation_request_id=NEW.creation_request_id
+        AND intent.preallocated_run_id=NEW.preallocated_run_id
+        AND intent.preflight_registration_id=NEW.registration_id
+        AND intent.config_digest=NEW.config_digest
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'activation receipt intent identity mismatch');
+    END
+    """,
+    f"""
+    CREATE TRIGGER study_activation_receipt_imports_require_structured_proof
+    BEFORE INSERT ON study_activation_receipt_imports
+    WHEN NEW.preflight_proof_digest<>lower(NEW.preflight_proof_digest)
+      OR NEW.pricing_artifact_digest<>lower(NEW.pricing_artifact_digest)
+      OR NEW.covered_operations_digest<>lower(NEW.covered_operations_digest)
+      OR NEW.preflight_proof_digest GLOB '*[^0-9a-f]*'
+      OR NEW.pricing_artifact_digest GLOB '*[^0-9a-f]*'
+      OR NEW.covered_operations_digest GLOB '*[^0-9a-f]*'
+      OR NEW.billing_finality_coverage<>
+         'certified_maximum_through_billing_terminal'
+      OR NEW.startup_horizon_policy<>'study_creation_startup:v1'
+      OR NEW.startup_horizon_seconds<>600
+      OR julianday(NEW.pricing_captured_at)>julianday(NEW.created_at)
+      OR julianday(NEW.valid_until)<=julianday(NEW.created_at,'+600 seconds')
+    BEGIN
+      SELECT RAISE(ABORT,'activation receipt structured proof mismatch');
+    END
+    """,
+    f"""
+    CREATE TRIGGER study_run_v5_controls_require_activation_receipt_proof
+    BEFORE INSERT ON study_run_v5_controls
+    WHEN (
+      EXISTS(
+        SELECT 1 FROM study_runs run
+        WHERE run.id=NEW.study_run_id AND run.execution_mode<>'fixture'
+      )
+      OR NEW.activation_receipt_id<>'__legacy_unproven__'
+      OR NEW.preflight_proof_digest<>'{_LEGACY_UNPROVEN_DIGEST}'
+      OR NEW.pricing_version_id<>'__legacy_unproven__'
+      OR NEW.pricing_artifact_digest<>'{_LEGACY_UNPROVEN_DIGEST}'
+      OR NEW.proof_valid_until<>'1970-01-01T00:00:00Z'
+    ) AND NOT EXISTS(
+      SELECT 1
+      FROM study_activation_receipt_imports receipt
+      WHERE receipt.activation_receipt_id=NEW.activation_receipt_id
+        AND receipt.preallocated_run_id=NEW.study_run_id
+        AND receipt.activation_id=NEW.activation_id
+        AND receipt.scope_id=NEW.scope_id
+        AND receipt.authority_database_instance_id=
+            NEW.authority_database_instance_id
+        AND receipt.authority_path_digest=NEW.authority_path_digest
+        AND receipt.config_digest=NEW.config_version_digest
+        AND receipt.preflight_proof_digest=NEW.preflight_proof_digest
+        AND receipt.pricing_version_id=NEW.pricing_version_id
+        AND receipt.pricing_artifact_digest=NEW.pricing_artifact_digest
+        AND receipt.valid_until=NEW.proof_valid_until
+    )
+    BEGIN
+      SELECT RAISE(ABORT,'run control activation receipt proof mismatch');
+    END
+    """,
+    """
+    CREATE TRIGGER study_run_v5_controls_preflight_proof_immutable
+    BEFORE UPDATE ON study_run_v5_controls
+    WHEN NEW.activation_receipt_id<>OLD.activation_receipt_id
+      OR NEW.preflight_proof_digest<>OLD.preflight_proof_digest
+      OR NEW.pricing_version_id<>OLD.pricing_version_id
+      OR NEW.pricing_artifact_digest<>OLD.pricing_artifact_digest
+      OR NEW.proof_valid_until<>OLD.proof_valid_until
+    BEGIN
+      SELECT RAISE(ABORT,'run control preflight proof identity is immutable');
+    END
+    """,
+)
+
+
 def apply_research_migrations(con: sqlite3.Connection) -> None:
     """Apply pending research schema migrations in a short transaction."""
     con.execute("BEGIN IMMEDIATE")
@@ -2914,6 +3100,7 @@ def apply_research_migrations(con: sqlite3.Connection) -> None:
             (7, "research_study_persona_profiles", _MIGRATION_007),
             (8, "research_resilient_collection_state", _MIGRATION_008),
             (9, "research_limit_ready_completion_protocol", _MIGRATION_009),
+            (10, "research_structured_preflight_proof_binding", _MIGRATION_010),
         )
         for version, name, statements in migrations:
             applied = con.execute(
