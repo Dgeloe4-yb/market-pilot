@@ -518,6 +518,18 @@ class ResearchReadApiTests(unittest.TestCase):
         self.assertEqual((payload["target_size"], payload["actual_size"]), (200, 28))
         self.assertEqual(payload["answered_count"], 27)
         self.assertEqual(payload["config_version"], CONFIG_VERSION)
+        self.assertEqual(
+            payload["members"][0]["display_name"],
+            "Anonymous respondent P001",
+        )
+        zh_payload = owner.get(
+            f"/api/studies/{seeded['run_id']}/panel",
+            headers={"accept-language": "zh-CN"},
+        ).json()
+        self.assertEqual(
+            zh_payload["members"][0]["display_name"],
+            "匿名受访者 P001",
+        )
         self.assertNotIn("persona_id", payload["members"][0])
         self.assertNotIn("persona_version_id", payload["members"][0])
         self.assertNotIn("rank_json", json.dumps(payload))

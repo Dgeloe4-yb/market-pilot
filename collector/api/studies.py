@@ -983,6 +983,11 @@ def study_panel(
             members.append(
                 {
                     "panel_member_id": row["panel_member_id"],
+                    "display_name": (
+                        f"匿名受访者 {row['panel_member_id']}"
+                        if locale == "zh-CN"
+                        else f"Anonymous respondent {row['panel_member_id']}"
+                    ),
                     "persona_type": persona.get("persona_type"),
                     "persona_type_label": persona.get("persona_type_label"),
                     "source_origin": persona.get("source_origin"),

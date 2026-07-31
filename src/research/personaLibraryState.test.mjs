@@ -106,6 +106,7 @@ assert.throws(
 
 const panelZh = panelMemberModel({
   panel_member_id: 'P007',
+  display_name: 'anonymous-respondent-P007',
   persona_id: 'persona-real-must-not-render',
   persona_version_id: 'version-must-not-render',
   persona_type: 'real',
@@ -118,6 +119,7 @@ const panelZh = panelMemberModel({
 assert.equal(panelZh.panelMemberLabel, '本次面板编号 P007')
 assert.equal(panelZh.typeLabel, '真实人设')
 assert.equal(panelZh.canFavorite, true)
+assert.equal(panelZh.title, 'anonymous-respondent-P007')
 assert.equal(JSON.stringify(panelZh).includes('persona-real-must-not-render'), false)
 assert.equal(JSON.stringify(panelZh).includes('version-must-not-render'), false)
 assert.equal(JSON.stringify(panelZh).includes('nick-must-not-render'), false)
@@ -130,6 +132,13 @@ const panelEn = panelMemberModel({
 assert.equal(panelEn.panelMemberLabel, 'Panel member P008')
 assert.equal(panelEn.typeLabel, 'Custom persona')
 assert.equal(panelEn.title, customPersona.profile.name)
+
+const panelRealFallback = panelMemberModel({
+  panel_member_id: 'P010',
+  persona_type: 'real',
+  profile: realPersona.profile,
+}, 'en')
+assert.equal(panelRealFallback.title, 'Respondent P010')
 
 const dimensionSchema = [
   { key: 'decision_trigger', label: 'Decision trigger' },

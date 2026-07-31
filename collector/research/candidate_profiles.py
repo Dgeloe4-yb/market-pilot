@@ -150,7 +150,7 @@ def _canonical_dimension(
     packet: CandidateEvidencePacket,
     dimension: PersonaDimension,
     raw: Any,
-) -> DimensionValue | CandidateProfileFailure:
+) -> DimensionValue:
     required = {
         "dimension_key",
         "value",
@@ -161,6 +161,8 @@ def _canonical_dimension(
     if not isinstance(raw, dict) or set(raw) != required:
         return _na_dimension(dimension)
     status = raw.get("status")
+    if status == "explicit":
+        status = "evidenced"
     refs = raw.get("evidence_refs")
     if not isinstance(refs, list) or any(
         not isinstance(ref, str) or not ref for ref in refs
@@ -176,7 +178,7 @@ def _canonical_dimension(
     if status != "evidenced":
         return _na_dimension(dimension)
     if not set(refs) <= packet.allowed_evidence_refs:
-        return _failure(packet, "invalid_dimension_output")
+        return _na_dimension(dimension)
     own_refs = set(packet.expression_context_refs)
     if not refs or not set(refs) <= own_refs:
         return _na_dimension(dimension)
@@ -247,8 +249,6 @@ def canonicalize_candidate_profile(
             dimension,
             raw,
         )
-        if isinstance(value, CandidateProfileFailure):
-            return value
         values.append(value)
 
     validity, reason_code = _candidate_quality(packet)
@@ -516,9 +516,14 @@ class CandidateProfileBatchService:
                         "question and that candidate's frozen search direction. "
                         "Never infer missing attributes. Return one "
                         "boolean relevant decision and one "
-                        "value per frozen dimension; use NA with null value and "
-                        "no Evidence refs when unsupported. Every non-NA value "
-                        "must cite only the candidate's supplied Evidence refs. "
+                        "value per frozen dimension. For every dimension, status "
+                        "must be exactly \"evidenced\" or \"NA\". Never return "
+                        "\"explicit\", \"implicit\", \"inferred\", \"unsupported\", "
+                        "\"not_supported\", or \"not_mentioned\" as a status. Use "
+                        "NA with null value, low confidence, and no Evidence refs "
+                        "when the candidate's own expression does not directly "
+                        "support a value. Every evidenced value must cite only "
+                        "the candidate's own supplied expression Evidence refs. "
                         "Do not generate a simulated response. Return strict JSON."
                     ),
                 },

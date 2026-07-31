@@ -798,7 +798,7 @@ class CandidateProfileTests(unittest.TestCase):
         self.assertEqual(len(batches), 1)
         self.assertEqual(len(batches[0]), 1)
 
-    def test_foreign_evidence_invalidates_only_that_candidate(self):
+    def test_foreign_evidence_degrades_only_that_dimension_to_na(self):
         model = IsolationModel()
         service = self.service(model)
         packet_a = packet("candidate-a", "acct-a", "ev-a", "我会谨慎选择")
@@ -807,14 +807,13 @@ class CandidateProfileTests(unittest.TestCase):
         results = service.profile((packet_a, packet_b), DIMENSIONS)
 
         self.assertEqual(results["candidate-a"].validity, "usable")
-        self.assertIsInstance(
-            results["candidate-b"], CandidateProfileFailure
-        )
+        self.assertIsInstance(results["candidate-b"], CandidateProfile)
+        value = self.values_by_key(results["candidate-b"])["stance"]
         self.assertEqual(
-            results["candidate-b"].error_code,
-            "invalid_dimension_output",
+            (value.status, value.value, value.evidence_refs),
+            ("NA", None, ()),
         )
-        self.assertEqual(model.batch_sizes, [2, 1])
+        self.assertEqual(model.batch_sizes, [2])
 
     def test_context_only_dimension_degrades_to_na(self):
         class ContextOnlyModel(IsolationModel):
@@ -892,6 +891,86 @@ class CandidateProfileTests(unittest.TestCase):
             status="evidenced",
             confidence="medium",
             evidence_refs=("ev-invalid-field",),
+        )
+
+        result = self.canonicalize(candidate, raw)
+
+        self.assertIsInstance(result, CandidateProfile)
+        value = self.values_by_key(result)["stance"]
+        self.assertEqual(
+            (value.status, value.value, value.evidence_refs),
+            ("NA", None, ()),
+        )
+
+    def test_explicit_status_with_own_evidence_normalizes_to_evidenced(self):
+        candidate = packet(
+            "candidate-explicit",
+            "acct-explicit",
+            "ev-explicit",
+            "我喜欢暖色灯光和木质桌面",
+        )
+        raw = model_profile(candidate.candidate_id)
+        raw["dimension_values"][0] = dimension_value(
+            "stance",
+            value="偏好暖色灯光和木质桌面",
+            status="explicit",
+            confidence="high",
+            evidence_refs=("ev-explicit",),
+        )
+
+        result = self.canonicalize(candidate, raw)
+
+        self.assertIsInstance(result, CandidateProfile)
+        value = self.values_by_key(result)["stance"]
+        self.assertEqual(
+            (value.status, value.value, value.confidence, value.evidence_refs),
+            (
+                "evidenced",
+                "偏好暖色灯光和木质桌面",
+                "high",
+                ("ev-explicit",),
+            ),
+        )
+
+    def test_explicit_status_with_foreign_evidence_degrades_to_na(self):
+        candidate = packet(
+            "candidate-explicit-foreign",
+            "acct-explicit-foreign",
+            "ev-explicit-own",
+            "我喜欢暖色灯光和木质桌面",
+        )
+        raw = model_profile(candidate.candidate_id)
+        raw["dimension_values"][0] = dimension_value(
+            "stance",
+            value="偏好暖色灯光和木质桌面",
+            status="explicit",
+            confidence="high",
+            evidence_refs=("ev-foreign",),
+        )
+
+        result = self.canonicalize(candidate, raw)
+
+        self.assertIsInstance(result, CandidateProfile)
+        value = self.values_by_key(result)["stance"]
+        self.assertEqual(
+            (value.status, value.value, value.evidence_refs),
+            ("NA", None, ()),
+        )
+
+    def test_inferred_status_never_becomes_an_evidenced_dimension(self):
+        candidate = packet(
+            "candidate-inferred",
+            "acct-inferred",
+            "ev-inferred",
+            "我喜欢暖色灯光",
+        )
+        raw = model_profile(candidate.candidate_id)
+        raw["dimension_values"][0] = dimension_value(
+            "stance",
+            value="可能偏好复古风",
+            status="inferred",
+            confidence="high",
+            evidence_refs=("ev-inferred",),
         )
 
         result = self.canonicalize(candidate, raw)
@@ -1051,7 +1130,15 @@ class CandidateProfileTests(unittest.TestCase):
         self.assertEqual(model.calls, 3)
 
     def test_before_request_gate_runs_for_each_split_request(self):
-        model = IsolationModel()
+        class InvalidPeerModel(IsolationModel):
+            def generate_json(self, request):
+                generated = super().generate_json(request)
+                for profile in generated.data["profiles"]:
+                    if profile["candidate_id"] == "candidate-b":
+                        profile.pop("relevant")
+                return generated
+
+        model = InvalidPeerModel()
         gates = []
 
         self.service(model).profile(
@@ -1090,6 +1177,27 @@ class CandidateProfileTests(unittest.TestCase):
         self.assertEqual(request.operation, "candidate_profile_batch")
         encoded = repr(request.json_schema)
         self.assertNotIn("response_text", encoded)
+
+    def test_profile_request_freezes_dimension_status_vocabulary(self):
+        model = IsolationModel()
+
+        self.service(model).profile(
+            (packet("contract", "acct-contract", "ev-contract", "我喜欢通透布局"),),
+            DIMENSIONS,
+        )
+
+        prompt = "\n".join(
+            message["content"] for message in model.requests[0].messages
+        )
+        self.assertIn(
+            'status must be exactly "evidenced" or "NA"',
+            prompt,
+        )
+        self.assertIn(
+            'Never return "explicit", "implicit", "inferred", "unsupported", '
+            '"not_supported", or "not_mentioned" as a status',
+            prompt,
+        )
 
     def test_candidate_contract_has_no_subjective_score_threshold(self):
         model = IsolationModel()

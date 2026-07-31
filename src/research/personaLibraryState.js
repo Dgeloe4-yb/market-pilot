@@ -148,6 +148,7 @@ export function panelMemberModel(member = {}, locale = 'en', dimensionSchema = [
   const custom = member.persona_type === 'custom'
   const profile = member.profile && typeof member.profile === 'object' ? member.profile : {}
   const panelMemberId = safeText(member.panel_member_id)
+  const displayName = safeText(member.display_name)
   const signals = custom
     ? safeTexts([...(profile.facts || []), ...(profile.traits || [])])
     : realSignals(profile)
@@ -162,7 +163,11 @@ export function panelMemberModel(member = {}, locale = 'en', dimensionSchema = [
       : `Panel member ${panelMemberId}`,
     personaType: custom ? 'custom' : 'real',
     typeLabel: typeLabel(member.persona_type, locale),
-    title: custom ? (safeText(profile.name) || typeLabel('custom', locale)) : typeLabel('real', locale),
+    title: custom
+      ? (safeText(profile.name) || typeLabel('custom', locale))
+      : (displayName || (panelMemberId
+          ? (localeIsChinese(locale) ? `受访者 ${panelMemberId}` : `Respondent ${panelMemberId}`)
+          : typeLabel('real', locale))),
     summary: custom ? safeText(profile.description) : (signals[0] || ''),
     signals,
     dimensions,
