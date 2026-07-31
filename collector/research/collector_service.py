@@ -1736,6 +1736,7 @@ class RealtimeCollector:
             evidence_text_by_ref=evidence,
             expression_context_refs=contexts,
             allowed_evidence_refs=allowed_evidence_refs,
+            direction_id=pending["direction_id"],
         )
         identity_account = None
         if (
@@ -2731,10 +2732,13 @@ class RealtimeCollector:
             )
 
         batcher = getattr(service, "profile_batches", None)
+        service_guards_requests = isinstance(
+            service, CandidateProfileBatchService
+        )
         if callable(batcher):
             kwargs = (
                 {"before_request": guard_request}
-                if isinstance(service, CandidateProfileBatchService)
+                if service_guards_requests
                 else {}
             )
             batches = iter(
@@ -2754,7 +2758,8 @@ class RealtimeCollector:
             batches = iter(one_batch())
         try:
             while len(state["provisional_persona_ids"]) < target:
-                guard_request()
+                if not service_guards_requests:
+                    guard_request()
                 try:
                     results = next(batches)
                 except StopIteration:
@@ -2840,7 +2845,7 @@ class RealtimeCollector:
                     state, candidate.source_account_id, "invalid"
                 )
                 continue
-            packet = self._packet(candidate)
+            packet = self._packet(candidate, direction_id)
             packet = self._merge_prior_expressions(
                 state,
                 candidate,
@@ -2851,7 +2856,7 @@ class RealtimeCollector:
             pending.append((candidate, packet))
         return pending
 
-    def _packet(self, candidate):
+    def _packet(self, candidate, direction_id):
         evidence = {
             candidate.post_snapshot_id: candidate.post_text,
         }
@@ -2888,6 +2893,7 @@ class RealtimeCollector:
             evidence_text_by_ref=evidence,
             expression_context_refs=contexts,
             allowed_evidence_refs=allowed,
+            direction_id=direction_id,
         )
 
     def _merge_prior_expressions(self, state, candidate, packet):
@@ -2942,6 +2948,7 @@ class RealtimeCollector:
             evidence_text_by_ref=evidence,
             expression_context_refs=contexts,
             allowed_evidence_refs=allowed_evidence_refs,
+            direction_id=packet.direction_id,
         )
 
     def _persist_profile(
@@ -3203,6 +3210,7 @@ class RealtimeCollector:
             self.candidate_profile_service = CandidateProfileBatchService(
                 self.model_client,
                 study_run_id=ctx.run["id"],
+                query_plan=self.query_plan,
                 max_candidates_per_batch=(
                     ctx.config.candidate_profile.max_candidates_per_batch
                 ),

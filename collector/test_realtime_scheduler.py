@@ -627,7 +627,7 @@ class RealtimeSchedulerTests(unittest.TestCase):
             ExecuteWork(profile_work_id),
         )
 
-    def test_post_cap_stops_before_future_search_or_frontier_work(self):
+    def test_soft_post_threshold_continues_ready_search_work(self):
         post_ids = [f"post-{index}" for index in range(1, 31)]
         state = {
             "provisional_persona_ids": [],
@@ -662,10 +662,10 @@ class RealtimeSchedulerTests(unittest.TestCase):
 
         self.assertEqual(
             select_next_action(state, config(), NOW),
-            EvidenceExhausted(),
+            ExecuteWork("search:d1:1"),
         )
 
-    def test_post_cap_does_not_execute_a_locally_released_thirty_first_post(self):
+    def test_soft_post_threshold_executes_a_locally_released_post(self):
         processed = [f"post-{index}" for index in range(1, 31)]
         state = {
             "provisional_persona_ids": [],
@@ -708,7 +708,7 @@ class RealtimeSchedulerTests(unittest.TestCase):
 
         self.assertEqual(
             select_next_action(state, config(), NOW),
-            EvidenceExhausted(),
+            ExecuteWork("post:d1:post-31"),
         )
 
     def test_scheduler_rejects_ghost_work_reference(self):
@@ -1172,6 +1172,16 @@ class RealtimeSchedulerTests(unittest.TestCase):
         self.assertTrue(
             post_can_continue(
                 PostState("p5", 3, 7, True, 2), cfg.scheduler
+            )
+        )
+
+    def test_page_zero_can_start_before_any_gain_is_observed(self):
+        cfg = config()
+
+        self.assertTrue(
+            post_can_continue(
+                PostState("page-zero", 0, 0, True, 0),
+                cfg.scheduler,
             )
         )
 

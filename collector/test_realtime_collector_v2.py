@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from research.candidate_profiles import (
     CandidateEvidencePacket,
     CandidateProfile,
+    CandidateProfileBatchService,
     CandidateProfileFailure,
     DimensionValue,
 )
@@ -516,7 +517,11 @@ class FakeProfiler:
                 self.cohort_eligibility,
                 tuple(
                     DimensionValue(
-                        dimension.key, None, "NA", "low", ()
+                        dimension.key,
+                        None,
+                        "NA",
+                        "low",
+                        (),
                     )
                     for dimension in dimensions
                 ),
@@ -528,6 +533,52 @@ class FakeProfiler:
         packets = tuple(packets)
         for offset in range(0, len(packets), 8):
             yield self.profile(packets[offset : offset + 8], dimensions)
+
+
+class PaidSplitProfiler(CandidateProfileBatchService):
+    """Exercise the real batch-service yield boundary with a fake response."""
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.calls = []
+        self.max_candidates_per_batch = 8
+        self.max_input_tokens = 12000
+        self.estimate_tokens = lambda _packet: 1
+
+    def _request(
+        self,
+        packets,
+        dimensions,
+        before_request=None,
+        retry_cycle=0,
+    ):
+        del retry_cycle
+        packets = tuple(packets)
+        if before_request is not None:
+            before_request()
+        self.calls.append(tuple(packet.source_account_id for packet in packets))
+        self.repo.usage["model_calls_made"] += 1
+        return SimpleNamespace(
+            data={
+                "profiles": [
+                    {
+                        "candidate_id": packet.candidate_id,
+                        "relevant": True,
+                        "dimension_values": [
+                            {
+                                "dimension_key": dimension.key,
+                                "value": None,
+                                "status": "NA",
+                                "confidence": "low",
+                                "evidence_refs": [],
+                            }
+                            for dimension in dimensions
+                        ],
+                    }
+                    for packet in packets
+                ]
+            }
+        )
 
 
 class FailOnceProfiler(FakeProfiler):
@@ -564,7 +615,8 @@ class OutcomeProfiler(FakeProfiler):
         if self.outcome == "ambiguous":
             return {
                 packet.candidate_id: CandidateProfileFailure(
-                    packet.candidate_id, "relevance_model_limit"
+                    packet.candidate_id,
+                    "relevance_model_limit",
                 )
                 for packet in packets
             }
@@ -578,7 +630,11 @@ class OutcomeProfiler(FakeProfiler):
                     "unknown",
                     tuple(
                         DimensionValue(
-                            dimension.key, None, "NA", "low", ()
+                            dimension.key,
+                            None,
+                            "NA",
+                            "low",
+                            (),
                         )
                         for dimension in dimensions
                     ),
@@ -2590,9 +2646,13 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
         CollectionCheckpoint.from_dict(state)
 
-    def test_post_cap_seals_future_work_without_a_provider_call(self):
+    def test_soft_post_threshold_drains_ready_search_before_exhaustion(self):
+        feedback_planner = NoNewDirectionPlanner()
         collector, ctx, _repo, rednote, *_ = build(
-            summaries=(), details={}, target=200
+            summaries=(),
+            details={},
+            target=200,
+            feedback_planner=feedback_planner,
         )
         state = valid_v4_checkpoint()
         post_ids = [f"post-{index}" for index in range(1, 31)]
@@ -2635,8 +2695,9 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
 
         result = collector.collect(ctx)
 
+        self.assertEqual([call[0] for call in rednote.calls], ["search_posts"])
+        self.assertEqual(len(feedback_planner.calls), 1)
         self.assertEqual(result.disposition, "evidence_exhausted")
-        self.assertEqual(rednote.calls, [])
         checkpoint = result.checkpoint
         self.assertEqual(checkpoint.processed_post_count, 30)
         self.assertTrue(checkpoint.planner_exhausted)
@@ -2652,10 +2713,11 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
         self.assertEqual(
             checkpoint.work_unit_state["search:direction-1:1"]["status"],
-            "exhausted",
+            "completed",
         )
-        self.assertNotIn(
-            "direction-expansion:1", checkpoint.work_unit_state
+        self.assertEqual(
+            checkpoint.work_unit_state["direction-expansion:1"]["status"],
+            "completed",
         )
 
     def test_post_cap_discards_unexecuted_next_expansion_variants(self):
@@ -2692,9 +2754,9 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
                 )
                 CollectionCheckpoint.from_dict(state)
 
-    def test_post_cap_discards_a_released_unattempted_post_without_fetching_it(self):
-        detail = post("post-31", "author-31", "must not be fetched")
-        collector, ctx, _repo, rednote, *_ = build(
+    def test_soft_post_threshold_processes_a_released_unattempted_post(self):
+        detail = post("post-31", "author-31", "must remain eligible")
+        collector, ctx, repo, rednote, *_ = build(
             summaries=(), details={"post-31": detail}, target=200
         )
         state = valid_v4_checkpoint()
@@ -2734,6 +2796,9 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         }
         state["processed_post_count"] = 30
         state["comment_page_count"] = 30
+        state["provisional_persona_ids"] = [
+            f"persona:existing-{index}" for index in range(199)
+        ]
         state["work_unit_state"]["search:direction-1:0"][
             "status"
         ] = "completed"
@@ -2744,13 +2809,14 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
 
         result = collector.collect(ctx)
 
-        self.assertEqual(result.disposition, "evidence_exhausted")
-        self.assertEqual(rednote.calls, [])
-        self.assertEqual(result.checkpoint.processed_post_count, 30)
-        self.assertNotIn("post-31", result.checkpoint.post_state)
+        self.assertEqual([call[0] for call in rednote.calls], ["fetch_post"])
+        self.assertIn("author-31", repo.candidates)
+        checkpoint = result.checkpoint
+        self.assertIn("post-31", checkpoint.post_state)
+        self.assertEqual(len(checkpoint.provisional_persona_ids), 200)
         self.assertNotIn(
-            "post:direction-1:post-31",
-            result.checkpoint.work_unit_state,
+            checkpoint.stop_reason,
+            {"post_cap", "evidence_exhausted", "technical_failure"},
         )
 
     def test_target_200_cancels_remaining_page_profiles(self):
@@ -3584,6 +3650,7 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             details={"post-1": detail},
             comment_pages={("post-1", None): comments},
             target=2,
+            profiler_factory=PaidSplitProfiler,
         )
 
         checkpoint = collector.collect(ctx)
@@ -3592,6 +3659,49 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(len(repo.profiles), 4)
         self.assertEqual(len(checkpoint.provisional_persona_ids), 2)
         self.assertEqual(checkpoint.stop_reason, "target_reached")
+
+    def test_paid_batch_persists_cached_items_after_budget_reaches_limit(self):
+        detail = post("post-1", "author-1", "author signal")
+        comments = CommentPageDTO(
+            "rednote",
+            "post-1",
+            tuple(
+                comment(
+                    f"comment-{index}",
+                    "post-1",
+                    f"acct-{index}",
+                    "comment signal",
+                )
+                for index in range(1, 4)
+            ),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, repo, _rednote, *_rest = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): comments},
+            target=10,
+            profiler_factory=PaidSplitProfiler,
+        )
+
+        def reject_new_model_call(_run_id, provider, _operation, _config):
+            if provider == "deepseek" and repo.usage["model_calls_made"] >= 2:
+                raise ProviderBudgetExceeded("hard model call budget is exhausted")
+
+        repo.assert_provider_budget = reject_new_model_call
+
+        checkpoint = collector.collect(ctx)
+
+        self.assertEqual(set(repo.profiles), {
+            "author-1",
+            "acct-1",
+            "acct-2",
+            "acct-3",
+        })
+        self.assertEqual(repo.usage["model_calls_made"], 2)
+        self.assertEqual(checkpoint.stop_reason, "sources_exhausted")
 
     def test_panel_target_cancels_unsent_candidate_profile_batches(self):
         detail = post("post-1", "author-1", "作者信号")
@@ -3743,6 +3853,7 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             allowed_evidence_refs=frozenset(
                 {second_post_ref, second_expression_ref}
             ),
+            direction_id="direction-1",
         )
         state = {
             "candidate_profile_state": {

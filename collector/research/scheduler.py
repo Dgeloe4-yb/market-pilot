@@ -117,7 +117,7 @@ def post_can_continue(post: PostState, scheduler_config) -> bool:
         post.has_more
         and post.comment_pages < scheduler_config.max_comment_pages_per_post
         and post.usable_unique < scheduler_config.post_probe_target
-        and post.last_page_gain > 0
+        and (post.comment_pages == 0 or post.last_page_gain > 0)
     )
 
 
@@ -298,11 +298,6 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         if isinstance(item, dict) and item.get("status") == "active"
     )
     active_slots = max(0, max_directions - active_count)
-    post_cap_reached = (
-        int(state.get("processed_post_count", 0))
-        >= int(config.scheduler.max_posts_per_run)
-    )
-
     ready_ids = {work_id for work_id, _work in ready}
     cooling_by_id = {
         work_id: _canonical_time(work["next_retry_at"])
@@ -348,12 +343,33 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         post_id = open_chains[0]
         post = state["post_state"][post_id]
         if post["detail_status"] == "pending":
-            if post_cap_reached:
-                return EvidenceExhausted()
             chain_work_ids = [
                 work_id
                 for work_id, reference in references.items()
                 if reference.kind == "post" and reference.post_id == post_id
+            ]
+        elif (
+            post_id in pending_profile_post_ids
+            and len(set(state.get("provisional_persona_ids") or ()))
+            + sum(
+                1
+                for profile in state.get(
+                    "candidate_profile_state", {}
+                ).values()
+                for pending in [profile.get("pending_profile")]
+                if isinstance(pending, dict)
+                and pending.get("post_id") == post_id
+            )
+            >= target
+        ):
+            chain_work_ids = [
+                pending["work_unit_id"]
+                for profile in state.get(
+                    "candidate_profile_state", {}
+                ).values()
+                for pending in [profile.get("pending_profile")]
+                if isinstance(pending, dict)
+                and pending.get("post_id") == post_id
             ]
         elif int(post["comment_pages"]) == 0 and any(
             reference.kind == "comments"
@@ -394,9 +410,6 @@ def select_next_action(state: dict, config, now) -> SchedulerAction:
         if waiting:
             return RetryLater(waiting[0])
         raise ValueError("open post chain has no executable work")
-
-    if post_cap_reached:
-        return EvidenceExhausted()
 
     priorities = {
         item["direction_id"]: int(item["priority"])

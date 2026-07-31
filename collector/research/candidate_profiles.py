@@ -10,8 +10,9 @@ from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 from .errors import ProviderError
+from .filters import FilterCandidate, deterministic_filter
 from .model_client import ModelRequest
-from .query_planner import PersonaDimension
+from .query_planner import PersonaDimension, QueryPlan
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class CandidateEvidencePacket:
     evidence_text_by_ref: Mapping[str, str]
     expression_context_refs: Mapping[str, tuple[str, ...]]
     allowed_evidence_refs: frozenset[str]
+    direction_id: str
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -30,6 +32,7 @@ class CandidateEvidencePacket:
             "source_account_id",
             "display_name",
             "post_evidence_ref",
+            "direction_id",
         ):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip():
@@ -104,6 +107,176 @@ class CandidateProfileFailure:
     error_code: str
 
 
+_VISIBLE_SIGNAL = re.compile(r"[A-Za-z0-9\u3400-\u9fff]")
+
+
+def _failure(
+    packet: CandidateEvidencePacket,
+    error_code: str,
+) -> CandidateProfileFailure:
+    return CandidateProfileFailure(packet.candidate_id, error_code)
+
+
+def _na_dimension(
+    dimension: PersonaDimension,
+) -> DimensionValue:
+    return DimensionValue(dimension.key, None, "NA", "low", ())
+
+
+def _candidate_quality(packet: CandidateEvidencePacket) -> tuple[str, str]:
+    own_texts = tuple(
+        packet.evidence_text_by_ref[ref]
+        for ref in packet.expression_context_refs
+    )
+    decision = deterministic_filter(
+        FilterCandidate(
+            source_account_id=packet.source_account_id,
+            nickname=packet.display_name,
+            bio_text="",
+            expressions=own_texts,
+            direction_query="candidate_profile",
+        )
+    )
+    if decision.status != "accepted":
+        return "invalid", decision.reason_code
+    for text in own_texts:
+        visible = "".join(_VISIBLE_SIGNAL.findall(text.casefold()))
+        if len(visible) >= 4 and len(set(visible)) == 1:
+            return "invalid", "low_signal_expression"
+    return "usable", "quality_passed"
+
+
+def _canonical_dimension(
+    packet: CandidateEvidencePacket,
+    dimension: PersonaDimension,
+    raw: Any,
+) -> DimensionValue | CandidateProfileFailure:
+    required = {
+        "dimension_key",
+        "value",
+        "status",
+        "confidence",
+        "evidence_refs",
+    }
+    if not isinstance(raw, dict) or set(raw) != required:
+        return _na_dimension(dimension)
+    status = raw.get("status")
+    refs = raw.get("evidence_refs")
+    if not isinstance(refs, list) or any(
+        not isinstance(ref, str) or not ref for ref in refs
+    ) or len(refs) != len(set(refs)):
+        return _na_dimension(dimension)
+    confidence = raw.get("confidence")
+    if confidence not in {"low", "medium", "high"}:
+        return _na_dimension(dimension)
+    if status == "NA":
+        if raw.get("value") is None and not refs:
+            return _na_dimension(dimension)
+        return _na_dimension(dimension)
+    if status != "evidenced":
+        return _na_dimension(dimension)
+    if not set(refs) <= packet.allowed_evidence_refs:
+        return _failure(packet, "invalid_dimension_output")
+    own_refs = set(packet.expression_context_refs)
+    if not refs or not set(refs) <= own_refs:
+        return _na_dimension(dimension)
+    value = raw.get("value")
+    if dimension.value_type == "multi_label":
+        if not isinstance(value, list) or not value or any(
+            not isinstance(item, str) or not item.strip() for item in value
+        ):
+            return _na_dimension(dimension)
+        canonical_value: str | tuple[str, ...] = tuple(
+            dict.fromkeys(item.strip() for item in value)
+        )
+    else:
+        if not isinstance(value, str) or not value.strip():
+            return _na_dimension(dimension)
+        canonical_value = value.strip()
+    return DimensionValue(
+        dimension.key,
+        canonical_value,
+        "evidenced",
+        confidence,
+        tuple(dict.fromkeys(refs)),
+    )
+
+
+def canonicalize_candidate_profile(
+    packet: CandidateEvidencePacket,
+    dimensions: tuple[PersonaDimension, ...],
+    model_value: Any,
+) -> CandidateProfile | CandidateProfileFailure:
+    """Rebuild one Candidate from local Evidence and field-level model hints."""
+
+    if not isinstance(packet, CandidateEvidencePacket):
+        raise TypeError("packet must be a CandidateEvidencePacket")
+    if (
+        not isinstance(dimensions, tuple)
+        or any(not isinstance(item, PersonaDimension) for item in dimensions)
+        or len({item.key for item in dimensions}) != len(dimensions)
+    ):
+        raise ValueError("persona dimensions are invalid")
+    if not isinstance(model_value, dict):
+        return _failure(packet, "invalid_response")
+    if model_value.get("candidate_id") != packet.candidate_id:
+        return _failure(packet, "invalid_response")
+    if "relevant" not in model_value:
+        return _failure(packet, "invalid_response")
+    relevant = model_value["relevant"]
+    if type(relevant) is not bool:
+        return _failure(packet, "invalid_response")
+    raw_values = model_value.get("dimension_values")
+    if not isinstance(raw_values, list):
+        return _failure(packet, "invalid_response")
+
+    raw_by_key: dict[str, list[dict[str, Any]]] = {}
+    for raw in raw_values:
+        if not isinstance(raw, dict):
+            continue
+        key = raw.get("dimension_key")
+        if isinstance(key, str):
+            raw_by_key.setdefault(key, []).append(raw)
+
+    values = []
+    for dimension in dimensions:
+        matches = raw_by_key.get(dimension.key, [])
+        raw = matches[0] if len(matches) == 1 else None
+        value = _canonical_dimension(
+            packet,
+            dimension,
+            raw,
+        )
+        if isinstance(value, CandidateProfileFailure):
+            return value
+        values.append(value)
+
+    validity, reason_code = _candidate_quality(packet)
+    if validity == "usable" and not relevant:
+        validity, reason_code = "invalid", "not_relevant"
+    normalized_own_texts = {
+        " ".join(packet.evidence_text_by_ref[ref].casefold().split())
+        for ref in packet.expression_context_refs
+        if packet.evidence_text_by_ref[ref].strip()
+    }
+    expression_count = len(normalized_own_texts)
+    evidence_depth = (
+        "rich"
+        if expression_count >= 3
+        else "moderate"
+        if expression_count == 2
+        else "thin"
+    )
+    return CandidateProfile(
+        candidate_id=packet.candidate_id,
+        validity=validity,
+        reason_code=reason_code,
+        evidence_depth=evidence_depth,
+        cohort_eligibility="unknown",
+        dimension_values=tuple(values),
+    )
+
+
 def pack_candidate_batches(
     packets: Sequence[Any],
     *,
@@ -154,27 +327,16 @@ _PROFILE_SCHEMA = {
                 "type": "object",
                 "required": [
                     "candidate_id",
-                    "validity",
-                    "reason_code",
-                    "evidence_depth",
-                    "cohort_eligibility",
+                    "relevant",
                     "dimension_values",
                 ],
                 "properties": {
                     "candidate_id": {"type": "string"},
-                    "validity": {
-                        "type": "string",
-                        "enum": ["usable", "invalid"],
-                    },
-                    "reason_code": {"type": "string"},
-                    "evidence_depth": {
-                        "type": "string",
-                        "enum": ["thin", "moderate", "rich"],
-                    },
-                    "cohort_eligibility": {
-                        "type": "string",
-                        "enum": ["evidenced", "unknown", "contradicted"],
-                    },
+                    "relevant": {"type": "boolean"},
+                    "validity": {},
+                    "reason_code": {},
+                    "evidence_depth": {},
+                    "cohort_eligibility": {},
                     "dimension_values": {
                         "type": "array",
                         "items": {
@@ -189,18 +351,9 @@ _PROFILE_SCHEMA = {
                             "properties": {
                                 "dimension_key": {"type": "string"},
                                 "value": {},
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["evidenced", "NA"],
-                                },
-                                "confidence": {
-                                    "type": "string",
-                                    "enum": ["low", "medium", "high"],
-                                },
-                                "evidence_refs": {
-                                    "type": "array",
-                                    "items": {"type": "string"},
-                                },
+                                "status": {},
+                                "confidence": {},
+                                "evidence_refs": {},
                             },
                             "additionalProperties": False,
                         },
@@ -222,6 +375,7 @@ class CandidateProfileBatchService:
         model_client,
         *,
         study_run_id: str,
+        query_plan: QueryPlan,
         max_candidates_per_batch: int,
         max_input_tokens: int,
         max_output_tokens: int,
@@ -231,6 +385,22 @@ class CandidateProfileBatchService:
             raise ValueError("ModelClient must be bound to this StudyRun")
         if getattr(model_client, "stage", None) != "collecting":
             raise ValueError("candidate profiling requires collecting stage")
+        if not isinstance(query_plan, QueryPlan):
+            raise TypeError("query_plan must be the frozen QueryPlan")
+        if (
+            not isinstance(query_plan.research_question, str)
+            or not query_plan.research_question.strip()
+        ):
+            raise ValueError("query_plan requires the frozen research question")
+        direction_by_id = {
+            direction.direction_id: direction
+            for direction in query_plan.search_directions
+        }
+        if (
+            not direction_by_id
+            or len(direction_by_id) != len(query_plan.search_directions)
+        ):
+            raise ValueError("query_plan requires unique search directions")
         if (
             type(max_candidates_per_batch) is not int
             or not 1 <= max_candidates_per_batch <= 8
@@ -244,6 +414,8 @@ class CandidateProfileBatchService:
             raise TypeError("estimate_tokens must be callable")
         self.model_client = model_client
         self.study_run_id = study_run_id
+        self.query_plan = query_plan
+        self._direction_by_id = direction_by_id
         self.max_candidates_per_batch = max_candidates_per_batch
         self.max_input_tokens = max_input_tokens
         self.max_output_tokens = max_output_tokens
@@ -260,12 +432,27 @@ class CandidateProfileBatchService:
             "allow_na": dimension.allow_na,
         }
 
-    @staticmethod
-    def _candidate_payload(packet: CandidateEvidencePacket) -> dict[str, Any]:
+    def _candidate_payload(
+        self, packet: CandidateEvidencePacket
+    ) -> dict[str, Any]:
+        try:
+            direction = self._direction_by_id[packet.direction_id]
+        except KeyError:
+            raise ValueError(
+                "candidate direction is outside the frozen QueryPlan"
+            ) from None
         return {
             "candidate_id": packet.candidate_id,
             "source_account_id": packet.source_account_id,
             "display_name": packet.display_name,
+            "research_question": self.query_plan.research_question,
+            "direction": {
+                "direction_id": direction.direction_id,
+                "keyword": direction.keyword,
+                "intent_internal": direction.intent_internal,
+                "expected_signal_internal": direction.expected_signal_internal,
+                "initial_priority": direction.initial_priority,
+            },
             "post_context": {
                 "evidence_ref": packet.post_evidence_ref,
                 "text": packet.evidence_text_by_ref[
@@ -325,7 +512,10 @@ class CandidateProfileBatchService:
                     "content": (
                         "Profile each candidate independently from only that "
                         "candidate's supplied public expressions and same-post "
-                        "context. Never infer missing attributes. Return one "
+                        "context. Judge relevance against the frozen research "
+                        "question and that candidate's frozen search direction. "
+                        "Never infer missing attributes. Return one "
+                        "boolean relevant decision and one "
                         "value per frozen dimension; use NA with null value and "
                         "no Evidence refs when unsupported. Every non-NA value "
                         "must cite only the candidate's supplied Evidence refs. "
@@ -342,131 +532,13 @@ class CandidateProfileBatchService:
             before_request()
         return self.model_client.generate_json(request)
 
-    @staticmethod
-    def _dimension_value(
-        raw: Any,
-        dimension: PersonaDimension,
-        packet: CandidateEvidencePacket,
-    ) -> DimensionValue:
-        fields = {
-            "dimension_key",
-            "value",
-            "status",
-            "confidence",
-            "evidence_refs",
-        }
-        if not isinstance(raw, dict) or set(raw) != fields:
-            raise ValueError("dimension value fields are invalid")
-        if raw["dimension_key"] != dimension.key:
-            raise ValueError("dimension key does not match the frozen schema")
-        status = raw["status"]
-        confidence = raw["confidence"]
-        refs = raw["evidence_refs"]
-        if (
-            status not in {"evidenced", "NA"}
-            or confidence not in {"low", "medium", "high"}
-            or not isinstance(refs, list)
-            or any(not isinstance(ref, str) or not ref for ref in refs)
-            or len(refs) != len(set(refs))
-        ):
-            raise ValueError("dimension evidence metadata is invalid")
-        if status == "NA":
-            if raw["value"] is not None or refs:
-                raise ValueError("NA values cannot carry a value or evidence")
-            value = None
-        else:
-            if (
-                not refs
-                or not set(refs) <= packet.allowed_evidence_refs
-                or not set(refs) & set(packet.expression_context_refs)
-            ):
-                raise ValueError("dimension cites foreign or missing evidence")
-            if dimension.value_type == "multi_label":
-                value = raw["value"]
-                if (
-                    not isinstance(value, list)
-                    or not value
-                    or any(
-                        not isinstance(item, str) or not item.strip()
-                        for item in value
-                    )
-                ):
-                    raise ValueError("multi-label dimension value is invalid")
-                value = tuple(dict.fromkeys(item.strip() for item in value))
-            else:
-                value = raw["value"]
-                if not isinstance(value, str) or not value.strip():
-                    raise ValueError("text dimension value is invalid")
-                value = value.strip()
-        return DimensionValue(
-            dimension_key=dimension.key,
-            value=value,
-            status=status,
-            confidence=confidence,
-            evidence_refs=tuple(refs),
-        )
-
     def _profile(
         self,
         raw: Any,
         packet: CandidateEvidencePacket,
         dimensions: tuple[PersonaDimension, ...],
-    ) -> CandidateProfile:
-        fields = {
-            "candidate_id",
-            "validity",
-            "reason_code",
-            "evidence_depth",
-            "cohort_eligibility",
-            "dimension_values",
-        }
-        if not isinstance(raw, dict) or set(raw) != fields:
-            raise ValueError("candidate profile fields are invalid")
-        if raw["candidate_id"] != packet.candidate_id:
-            raise ValueError("candidate profile identity mismatch")
-        if raw["validity"] not in {"usable", "invalid"}:
-            raise ValueError("candidate validity is invalid")
-        if (
-            not isinstance(raw["reason_code"], str)
-            or re.fullmatch(
-                r"[a-z][a-z0-9_]{0,63}", raw["reason_code"]
-            )
-            is None
-        ):
-            raise ValueError("candidate reason code is unsafe")
-        if raw["evidence_depth"] not in {"thin", "moderate", "rich"}:
-            raise ValueError("candidate evidence depth is invalid")
-        if raw["cohort_eligibility"] not in {
-            "evidenced",
-            "unknown",
-            "contradicted",
-        }:
-            raise ValueError("candidate cohort eligibility is invalid")
-        raw_values = raw["dimension_values"]
-        if not isinstance(raw_values, list) or len(raw_values) != len(dimensions):
-            raise ValueError("candidate dimension count is invalid")
-        by_key = {}
-        for item in raw_values:
-            if not isinstance(item, dict):
-                raise ValueError("candidate dimension value is invalid")
-            key = item.get("dimension_key")
-            if key in by_key:
-                raise ValueError("candidate dimension keys are duplicated")
-            by_key[key] = item
-        if set(by_key) != {dimension.key for dimension in dimensions}:
-            raise ValueError("candidate dimensions do not match the schema")
-        values = tuple(
-            self._dimension_value(by_key[dimension.key], dimension, packet)
-            for dimension in dimensions
-        )
-        return CandidateProfile(
-            candidate_id=packet.candidate_id,
-            validity=raw["validity"],
-            reason_code=raw["reason_code"],
-            evidence_depth=raw["evidence_depth"],
-            cohort_eligibility=raw["cohort_eligibility"],
-            dimension_values=values,
-        )
+    ) -> CandidateProfile | CandidateProfileFailure:
+        return canonicalize_candidate_profile(packet, dimensions, raw)
 
     def _profile_group(
         self,
@@ -475,7 +547,7 @@ class CandidateProfileBatchService:
         results: dict[str, CandidateProfile | CandidateProfileFailure],
         before_request: Callable[[], None] | None = None,
         retry_cycle: int = 0,
-    ) -> None:
+    ):
         try:
             generated = self._request(
                 packets,
@@ -488,14 +560,17 @@ class CandidateProfileBatchService:
                 raise
             if len(packets) == 1:
                 packet = packets[0]
-                results[packet.candidate_id] = CandidateProfileFailure(
-                    packet.candidate_id, error.code
+                result = _failure(
+                    packet,
+                    error.code,
                 )
+                results[packet.candidate_id] = result
+                yield {packet.candidate_id: result}
                 return
             midpoint = max(1, len(packets) // 2)
             for group in (packets[:midpoint], packets[midpoint:]):
                 if group:
-                    self._profile_group(
+                    yield from self._profile_group(
                         group,
                         dimensions,
                         results,
@@ -511,44 +586,84 @@ class CandidateProfileBatchService:
             if not isinstance(raw_profiles, list):
                 raise ValueError("candidate profiles must be an array")
             raw_by_id = {}
+            duplicate_ids = set()
             for raw in raw_profiles:
                 if not isinstance(raw, dict):
                     continue
                 candidate_id = raw.get("candidate_id")
-                if (
-                    not isinstance(candidate_id, str)
-                    or candidate_id in raw_by_id
-                ):
+                if not isinstance(candidate_id, str):
+                    continue
+                if candidate_id in raw_by_id:
+                    duplicate_ids.add(candidate_id)
                     continue
                 raw_by_id[candidate_id] = raw
         except (KeyError, TypeError, ValueError):
             raw_by_id = {}
+            duplicate_ids = set()
 
-        failed = []
-        expected_ids = {packet.candidate_id for packet in packets}
-        if set(raw_by_id) - expected_ids:
-            raw_by_id = {}
+        response_results: dict[
+            str, CandidateProfile | CandidateProfileFailure
+        ] = {}
+        failed: list[
+            tuple[CandidateEvidencePacket, CandidateProfileFailure | None]
+        ] = []
         for packet in packets:
+            if packet.candidate_id in duplicate_ids:
+                failed.append(
+                    (
+                        packet,
+                        _failure(
+                            packet,
+                            "invalid_response",
+                        ),
+                    )
+                )
+                continue
             try:
                 raw = raw_by_id[packet.candidate_id]
-                results[packet.candidate_id] = self._profile(
+                result = self._profile(
                     raw, packet, dimensions
                 )
             except (KeyError, TypeError, ValueError):
-                failed.append(packet)
+                failed.append((packet, None))
+                continue
+            if isinstance(result, CandidateProfileFailure):
+                failed.append((packet, result))
+                continue
+            results[packet.candidate_id] = result
+            response_results[packet.candidate_id] = result
+
+        if response_results:
+            yield response_results
 
         if not failed:
             return
         if len(packets) == 1:
             packet = packets[0]
-            results[packet.candidate_id] = CandidateProfileFailure(
-                packet.candidate_id, "invalid_response"
+            prior_failure = next(
+                (
+                    failure
+                    for failed_packet, failure in failed
+                    if failed_packet.candidate_id == packet.candidate_id
+                    and failure is not None
+                ),
+                None,
             )
+            result = prior_failure or _failure(
+                packet,
+                "invalid_response",
+            )
+            results[packet.candidate_id] = result
+            yield {packet.candidate_id: result}
             return
-        midpoint = max(1, len(failed) // 2)
-        for group in (failed[:midpoint], failed[midpoint:]):
+        failed_packets = [packet for packet, _failure_value in failed]
+        midpoint = max(1, len(failed_packets) // 2)
+        for group in (
+            failed_packets[:midpoint],
+            failed_packets[midpoint:],
+        ):
             if group:
-                self._profile_group(
+                yield from self._profile_group(
                     tuple(group),
                     dimensions,
                     results,
@@ -583,17 +698,13 @@ class CandidateProfileBatchService:
             estimate_tokens=self.estimate_tokens,
         ):
             results = {}
-            self._profile_group(
+            yield from self._profile_group(
                 batch,
                 dimensions,
                 results,
                 before_request=before_request,
                 retry_cycle=retry_cycle,
             )
-            yield {
-                packet.candidate_id: results[packet.candidate_id]
-                for packet in batch
-            }
 
     def profile(
         self,

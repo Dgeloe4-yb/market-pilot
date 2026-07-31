@@ -168,7 +168,10 @@ class PersonaLibraryTests(unittest.TestCase):
             }
         elif isinstance(dto, PostDTO):
             operation = "fetch_post"
-            request = {"post_id": dto.source_post_id}
+            request = {
+                "post_id": dto.source_post_id,
+                "note_kind": "video" if "video" in dto.media_types else "image",
+            }
             response = {
                 "code": 200,
                 "message": "synthetic success",
