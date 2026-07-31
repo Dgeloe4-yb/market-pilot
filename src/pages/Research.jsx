@@ -25,7 +25,7 @@ import {
 import { useStudyProgress } from '../research/useStudyProgress.js'
 import { useStudyRun } from '../research/useStudyRun.js'
 
-const KNOWN_ERRORS = new Set(['network_error', 'no_valid_persona', 'no_successful_response'])
+const KNOWN_ERRORS = new Set(['invalid_response', 'network_error', 'no_valid_persona', 'no_successful_response'])
 
 function errorMessage(locale, code) {
   return studyCopy(locale, `error.${KNOWN_ERRORS.has(code) ? code : 'default'}`)
@@ -285,6 +285,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
               freshness={progressState.freshness}
               history={Boolean(replay)}
               study={state.study}
+              presentation={state.presentation}
               onCancel={lifecycle.cancel}
             />
           )}
@@ -297,8 +298,12 @@ export default function Research({ replay = null, localization = null, onRetryLo
 
           {!replay && state.phase === 'error' && (
             <section role="alert" className="rounded-2xl border border-ink-200 bg-surface p-5">
-              <div className="text-[14px] font-700 text-ink-800">{studyCopy(locale, 'error.title')}</div>
-              <p className="mt-2 text-[13px] leading-6 text-ink-500">{errorMessage(locale, state.errorCode)}</p>
+              <div className="text-[14px] font-700 text-ink-800">
+                {studyCopy(locale, state.presentation.titleKey)}
+              </div>
+              <p className="mt-2 text-[13px] leading-6 text-ink-500">
+                {studyCopy(locale, state.presentation.detailKey)}
+              </p>
             </section>
           )}
         </div>
@@ -351,6 +356,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
                   <div className="min-h-[420px] p-4 sm:p-6">
                     <PersonaCluster
                       cards={panel.members}
+                      dimensionSchema={panel.persona_dimension_schema || []}
                       answeredCount={answeredCountForPanel(panel, displayReport)}
                       onFavorite={favoritePanelMember}
                     />
@@ -375,14 +381,12 @@ export default function Research({ replay = null, localization = null, onRetryLo
             <Result data={displayReport} />
           ) : (
             <div aria-live="polite" className="flex h-full min-h-[420px] flex-col items-center justify-center px-8 text-center">
-              <div className="h-2 w-2 rounded-full bg-blue-400" />
+              <div className={`h-2 w-2 rounded-full ${state.phase === 'failed' || state.phase === 'cancelled' ? 'bg-ink-400' : 'bg-blue-400'}`} />
               <p className="mt-4 text-[14px] font-700 text-ink-700">
-                {state.study?.status
-                  ? studyCopy(locale, `status.${state.study.status}`)
-                  : studyCopy(locale, 'preflight.loading')}
+                {studyCopy(locale, state.presentation.titleKey)}
               </p>
               <p className="mt-2 max-w-md text-[12.5px] leading-6 text-ink-400">
-                {studyCopy(locale, 'progress.persistent')}
+                {studyCopy(locale, state.presentation.detailKey)}
               </p>
             </div>
           )}

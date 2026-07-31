@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import { researchApi, ResearchApiError } from './api.js'
+import {
+  researchApi,
+  ResearchApiError,
+  resolveResearchExecutionMode,
+} from './api.js'
 import { initialStudyState, studyReducer } from './studyState.js'
 
 const READY_PLAN = {
@@ -24,6 +28,10 @@ state = studyReducer(state, {
 assert.equal(state.phase, 'plan_ready')
 assert.equal(state.draftId, 'draft_1')
 assert.deepEqual(state.plan, READY_PLAN)
+assert.deepEqual(state.presentation, {
+  titleKey: 'preflight.ready',
+  detailKey: 'preflight.readyHint',
+})
 
 state = studyReducer(state, {
   type: 'RUN_CREATED',
@@ -95,9 +103,34 @@ const failed = studyReducer(studyReducer(initialStudyState('en'), {
 })
 assert.equal(failed.phase, 'failed')
 assert.equal(failed.errorCode, 'no_valid_persona')
+assert.deepEqual(failed.presentation, {
+  titleKey: 'status.failed',
+  detailKey: 'error.no_valid_persona',
+})
+
+const invalidResponse = studyReducer(studyReducer(initialStudyState('zh-CN'), {
+  type: 'RUN_CREATED', run: { id: 'run_invalid', status: 'queued' },
+}), {
+  type: 'STATUS',
+  payload: { id: 'run_invalid', status: 'failed', error_code: 'invalid_response' },
+})
+assert.deepEqual(invalidResponse.presentation, {
+  titleKey: 'status.failed',
+  detailKey: 'error.invalid_response',
+})
 
 const requests = []
 const originalFetch = globalThis.fetch
+
+assert.equal(resolveResearchExecutionMode(undefined), 'production')
+assert.equal(resolveResearchExecutionMode(''), 'production')
+assert.equal(resolveResearchExecutionMode('production'), 'production')
+assert.equal(resolveResearchExecutionMode('integration'), 'integration')
+assert.throws(
+  () => resolveResearchExecutionMode('fixture'),
+  /execution mode/,
+)
+
 globalThis.fetch = async (path, options = {}) => {
   requests.push({ path, options })
   return {
@@ -169,6 +202,14 @@ assert.deepEqual(JSON.parse(requests[14].options.body), { draft_id: 'draft / 1' 
 assert.equal(requests[15].options.method, 'PATCH')
 assert.equal(requests[16].options.method, 'DELETE')
 assert.equal(requests[18].options.method, 'DELETE')
+
+await researchApi.confirm('draft local', 'local-key', [], 'integration')
+assert.equal(requests.at(-1).path, '/api/studies/draft%20local/confirm')
+assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+  idempotency_key: 'local-key',
+  execution_mode: 'integration',
+  required_persona_ids: [],
+})
 
 globalThis.fetch = async () => ({
   ok: false,

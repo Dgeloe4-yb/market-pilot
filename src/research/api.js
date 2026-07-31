@@ -1,5 +1,15 @@
 const BASE = import.meta.env?.VITE_API_BASE || ''
 
+export function resolveResearchExecutionMode(value) {
+  if (value == null || value === '' || value === 'production') return 'production'
+  if (value === 'integration') return 'integration'
+  throw new Error('invalid research execution mode')
+}
+
+const RESEARCH_EXECUTION_MODE = resolveResearchExecutionMode(
+  import.meta.env?.VITE_RESEARCH_EXECUTION_MODE,
+)
+
 export class ResearchApiError extends Error {
   constructor(code, status = 0) {
     super(code)
@@ -59,14 +69,16 @@ export const researchApi = {
     `/api/studies/preflight/${segment(draftId)}/source-decision`,
     { decision },
   ),
-  confirm: (draftId, idempotencyKey = globalThis.crypto.randomUUID(), requiredPersonaIds = []) => post(
-    `/api/studies/${segment(draftId)}/confirm`,
-    {
-      idempotency_key: idempotencyKey,
-      execution_mode: 'production',
-      required_persona_ids: [...requiredPersonaIds],
-    },
-  ),
+  confirm: (
+    draftId,
+    idempotencyKey = globalThis.crypto.randomUUID(),
+    requiredPersonaIds = [],
+    executionMode = RESEARCH_EXECUTION_MODE,
+  ) => post(`/api/studies/${segment(draftId)}/confirm`, {
+    idempotency_key: idempotencyKey,
+    execution_mode: resolveResearchExecutionMode(executionMode),
+    required_persona_ids: [...requiredPersonaIds],
+  }),
   study: (id) => request(`/api/studies/${segment(id)}`),
   progress: (id) => request(`/api/studies/${segment(id)}/progress`),
   cancel: (id) => post(`/api/studies/${segment(id)}/cancel`, {}),

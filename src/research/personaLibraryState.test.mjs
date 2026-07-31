@@ -131,6 +131,42 @@ assert.equal(panelEn.panelMemberLabel, 'Panel member P008')
 assert.equal(panelEn.typeLabel, 'Custom persona')
 assert.equal(panelEn.title, customPersona.profile.name)
 
+const dimensionSchema = [
+  { key: 'decision_trigger', label: 'Decision trigger' },
+  { key: 'budget', label: 'Budget' },
+]
+const dimensionPanel = panelMemberModel({
+  panel_member_id: 'P009',
+  persona_type: 'real',
+  availability_status: 'active',
+  profile: realPersona.profile,
+  study_profile: {
+    evidence_depth: 'thin',
+    cohort_eligibility: 'unknown',
+    dimension_values: [
+      {
+        dimension_key: 'decision_trigger',
+        value: 'Needs proof',
+        status: 'evidenced',
+        confidence: 'medium',
+        evidence_refs: ['evidence-public-1'],
+      },
+      {
+        dimension_key: 'budget',
+        value: null,
+        status: 'NA',
+        confidence: 'low',
+        evidence_refs: [],
+      },
+    ],
+  },
+}, 'en', dimensionSchema)
+assert.deepEqual(dimensionPanel.dimensionChips, ['Decision trigger: Needs proof'])
+assert.equal(dimensionPanel.dimensions.length, 2)
+assert.equal(dimensionPanel.dimensions[1].label, 'Budget')
+assert.equal(dimensionPanel.dimensions[1].status, 'NA')
+assert.equal(dimensionPanel.dimensions[1].displayValue, 'NA')
+
 const researchDir = fileURLToPath(new URL('.', import.meta.url))
 const personaLibraryPath = fileURLToPath(new URL('./PersonaLibrary.jsx', import.meta.url))
 const personaClusterPath = fileURLToPath(new URL('../workbench/PersonaCluster.jsx', import.meta.url))
@@ -157,6 +193,8 @@ assert.match(librarySource, /if \(result !== null\) setEditing\(null\)/)
 assert.doesNotMatch(librarySource, /fetch\s*\(/)
 assert.doesNotMatch(librarySource, /source_account_id|masked_nick|nickname|ip_region|profile_url/)
 assert.match(clusterSource, /panelMemberModel/)
+assert.match(clusterSource, /dimensionChips/)
+assert.match(clusterSource, /member\.dimensions/)
 assert.match(clusterSource, /onFavorite/)
 assert.doesNotMatch(clusterSource, /masked_nick|source_account_id|nickname|ip_region|profile_url/)
 assert.doesNotMatch(clusterSource, /card\.persona_id/)
