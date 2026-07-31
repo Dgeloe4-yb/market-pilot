@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import threading
+import traceback
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Literal, Sequence
 
 from .config import PipelineConfig
+from .errors import ProviderError
 from .pipeline import (
     StepActionRequired,
     StepContext,
@@ -35,6 +38,7 @@ WorkerResult = Literal[
     "action_required",
     "failed",
 ]
+_LOGGER = logging.getLogger(__name__)
 _PRODUCTION_STEP_NAMES = frozenset(
     {"collecting", "screening", "building_panel", "answering", "synthesizing"}
 )
@@ -200,6 +204,23 @@ class ResearchWorker:
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
+            if not isinstance(
+                exc,
+                (ProviderError, StepRetry, StepActionRequired, StepFailure),
+            ):
+                frames = traceback.extract_tb(exc.__traceback__)[-8:]
+                safe_stack = " <- ".join(
+                    f"{os.path.basename(frame.filename)}:{frame.lineno}:{frame.name}"
+                    for frame in frames
+                )
+                _LOGGER.error(
+                    "unhandled research step exception run_id=%s step=%s "
+                    "type=%s stack=%s",
+                    run["id"],
+                    step["step_name"],
+                    type(exc).__name__,
+                    safe_stack,
+                )
             failure = exc
         finally:
             lease_retained = heartbeat.stop_and_join()
@@ -217,6 +238,43 @@ class ResearchWorker:
         if not lease_retained:
             return "failed"
         if failure is not None:
+            if (
+                isinstance(failure, ProviderError)
+                and failure.code == "invalid_response"
+                and step["step_name"] == "synthesizing"
+            ):
+                checkpoint = _latest_durable_checkpoint(
+                    self.repo,
+                    run["id"],
+                    step["step_name"],
+                    step["checkpoint"] or {},
+                )
+                if step.get("attempt_count", 0) == 0:
+                    now = self.clock.now()
+                    outcome = self.repo.mark_step_retry(
+                        run["id"],
+                        step["step_name"],
+                        checkpoint,
+                        now,
+                        "source_temporarily_unavailable",
+                        now,
+                    )
+                    if outcome["status"] == "cancelled":
+                        return "cancelled"
+                    return "retry_wait"
+                if step.get("attempt_count") == 1:
+                    outcome = self.repo.mark_step_failed(
+                        run["id"],
+                        step["step_name"],
+                        checkpoint,
+                        "report_generation_failed",
+                        self.clock.now(),
+                    )
+                    return (
+                        "cancelled"
+                        if outcome["status"] == "cancelled"
+                        else "failed"
+                    )
             if isinstance(failure, StepRetry):
                 outcome = self.repo.mark_step_retry(
                     run["id"],

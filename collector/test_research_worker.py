@@ -795,6 +795,87 @@ def run_tests():
             (permanent_run["id"],)
         ), {"status": "failed", "error_code": "internal_failure"})
 
+        report_retry_path = allocate_database(temp_root)
+        db_paths.append(report_retry_path)
+        report_retry_repo = StudyRepository(report_retry_path)
+        report_retry_run = create_run(report_retry_repo, "report-invalid-response")
+        con = sqlite3.connect(report_retry_path)
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='synthesizing',"
+                "current_step='synthesizing' WHERE id=?",
+                (report_retry_run["id"],),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        def invalid_report(_context):
+            raise ProviderError("invalid_response", False, "invalid_response")
+
+        report_retry_worker = ResearchWorker(
+            report_retry_repo,
+            config(),
+            {"synthesizing": invalid_report},
+            "report-retry-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "first invalid report response enters one bounded retry",
+            report_retry_worker.run_once(),
+            "retry_wait",
+        )
+        check(
+            "report retry keeps the run in synthesis",
+            fetch_one(
+                report_retry_path,
+                "SELECT status,current_step,error_code FROM study_runs WHERE id=?",
+                (report_retry_run["id"],),
+            ),
+            {
+                "status": "synthesizing",
+                "current_step": "synthesizing",
+                "error_code": "source_temporarily_unavailable",
+            },
+        )
+        check(
+            "report retry records exactly one completed attempt",
+            fetch_one(
+                report_retry_path,
+                "SELECT status,attempt_count,error_code FROM study_steps "
+                "WHERE study_run_id=? AND step_name='synthesizing'",
+                (report_retry_run["id"],),
+            ),
+            {
+                "status": "retry_wait",
+                "attempt_count": 1,
+                "error_code": "source_temporarily_unavailable",
+            },
+        )
+        check(
+            "second invalid report response stops after the bounded recovery",
+            report_retry_worker.run_once(),
+            "failed",
+        )
+        check(
+            "exhausted report recovery has a stable domain error",
+            fetch_one(
+                report_retry_path,
+                "SELECT status,current_step,error_code FROM study_runs WHERE id=?",
+                (report_retry_run["id"],),
+            ),
+            {
+                "status": "failed",
+                "current_step": "failed",
+                "error_code": "report_generation_failed",
+            },
+        )
+        check(
+            "failed report recovery cannot dispatch a third attempt",
+            report_retry_worker.run_once(),
+            "idle",
+        )
+
         domain_path = allocate_database(temp_root)
         db_paths.append(domain_path)
         domain_repo = StudyRepository(domain_path)

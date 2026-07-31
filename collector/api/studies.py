@@ -916,6 +916,12 @@ def study_panel(
             if schema_row is not None
             else []
         )
+        answered_count = con.execute(
+            "SELECT COUNT(*) FROM persona_responses "
+            "WHERE study_run_id=? AND panel_snapshot_id=? "
+            "AND response_status='success'",
+            (run["id"], snapshot["id"]),
+        ).fetchone()[0]
         members = []
         for row, profile, membership in artifacts:
             projection_context = load_identity_projection_context(
@@ -992,6 +998,7 @@ def study_panel(
         "panel_snapshot_id": snapshot["id"],
         "target_size": snapshot["target_size"],
         "actual_size": snapshot["actual_size"],
+        "answered_count": answered_count,
         "config_version": snapshot["config_version"],
         "frozen_at": snapshot["frozen_at"],
         "persona_dimension_schema": persona_dimension_schema,

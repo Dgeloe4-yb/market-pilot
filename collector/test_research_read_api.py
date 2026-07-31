@@ -516,6 +516,7 @@ class ResearchReadApiTests(unittest.TestCase):
         payload = panel.json()
         self.assertEqual(payload["panel_snapshot_id"], seeded["panel_id"])
         self.assertEqual((payload["target_size"], payload["actual_size"]), (200, 28))
+        self.assertEqual(payload["answered_count"], 27)
         self.assertEqual(payload["config_version"], CONFIG_VERSION)
         self.assertNotIn("persona_id", payload["members"][0])
         self.assertNotIn("persona_version_id", payload["members"][0])

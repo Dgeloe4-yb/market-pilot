@@ -16,7 +16,12 @@ import EvidenceDrawer from '../research/EvidenceDrawer.jsx'
 import { researchApi } from '../research/api.js'
 import { studyCopy } from '../research/copy.js'
 import { progressRunId as resolveProgressRunId, reportReplay } from '../research/historyState.js'
-import { nextOutputTab, OUTPUT_TABS } from '../research/progressArtifactsState.js'
+import {
+  answeredCountForPanel,
+  nextOutputTab,
+  OUTPUT_TABS,
+  shouldRefreshPanelForPhase,
+} from '../research/progressArtifactsState.js'
 import { useStudyProgress } from '../research/useStudyProgress.js'
 import { useStudyRun } from '../research/useStudyRun.js'
 
@@ -127,7 +132,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
   }, [state.runId])
 
   useEffect(() => {
-    if (replay || !['answering', 'synthesizing', 'report_ready'].includes(state.phase)) return
+    if (replay || !shouldRefreshPanelForPhase(state.phase)) return
     refreshPanel()
   }, [refreshPanel, replay, state.phase])
 
@@ -346,7 +351,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
                   <div className="min-h-[420px] p-4 sm:p-6">
                     <PersonaCluster
                       cards={panel.members}
-                      answeredCount={displayReport?.report?.viewpoint_stats?.denominator || 0}
+                      answeredCount={answeredCountForPanel(panel, displayReport)}
                       onFavorite={favoritePanelMember}
                     />
                   </div>

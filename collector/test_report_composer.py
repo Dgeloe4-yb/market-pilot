@@ -1122,6 +1122,43 @@ class ReportValidationTests(ReportFixture):
 
 
 class ReportComposerTests(ReportFixture):
+    def test_composer_recomputes_mechanical_finding_metadata_from_links(self):
+        payload = self.valid_payload()
+        payload["findings"][0]["finding_kind"] = "real_user_finding"
+        payload["findings"][0]["persona_type_breakdown"] = {
+            "real": 99,
+            "custom": 0,
+        }
+        client = FakeModelClient("run-1", payload)
+
+        report = ReportComposer(client).compose(
+            self.context(), self.successful_responses()
+        )
+
+        self.assertEqual(
+            report.findings[0].finding_kind,
+            "mixed_persona_signal",
+        )
+        self.assertEqual(
+            report.findings[0].persona_type_breakdown,
+            {"real": 1, "custom": 1},
+        )
+
+    def test_composer_maps_invalid_model_business_links_to_provider_failure(self):
+        payload = self.valid_payload()
+        payload["findings"][0]["response_links"][0]["response_id"] = (
+            "response-missing"
+        )
+        client = FakeModelClient("run-1", payload)
+
+        with self.assertRaises(ProviderError) as raised:
+            ReportComposer(client).compose(
+                self.context(), self.successful_responses()
+            )
+
+        self.assertEqual(raised.exception.code, "invalid_response")
+        self.assertEqual(len(client.requests), 1)
+
     def test_composer_uses_synthesizing_client_stable_key_and_report_config(self):
         client = FakeModelClient("run-1", self.valid_payload())
         report = ReportComposer(client).compose(
@@ -1671,6 +1708,22 @@ class ReportPersistenceTests(ReportFixture):
                 "technical_failure_count": 1,
             },
         )
+
+    def test_report_publication_refreshes_the_progress_snapshot_atomically(self):
+        self.repo.refresh_progress_snapshot("run-1", NOW)
+
+        persist_report_version(
+            self.claimed_context(),
+            self.validate(),
+            {"core_judgment": "Projected user report"},
+            now=NOW,
+        )
+
+        progress = self.repo.get_progress_snapshot("run-1")
+        self.assertEqual(progress["operational_state"], "complete")
+        self.assertEqual(progress["current_step_id"], "generate_report")
+        self.assertTrue(progress["tabs"]["report"])
+        self.assertEqual(progress["steps"][-1]["status"], "limited")
 
     def test_same_run_reuses_existing_report_version(self):
         validated = self.validate()

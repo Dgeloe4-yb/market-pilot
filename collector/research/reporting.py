@@ -15,6 +15,7 @@ from typing import Any, Literal, Mapping
 from answer import CONFIDENCE_LEVELS
 from induce import compute_viewpoint_stats
 
+from .errors import ProviderError
 from .model_client import ModelRequest, ModelResult
 
 
@@ -618,6 +619,51 @@ def _expand_representative_viewpoint_groups(
         )
         groups[group_index]["response_ids"].append(response_id)
     return groups
+
+
+def _recompute_finding_metadata(
+    value: Any,
+    successful: Mapping[str, Mapping[str, Any]],
+) -> Any:
+    """Own deterministic finding metadata while leaving malformed links rejectable."""
+
+    if not isinstance(value, list):
+        return value
+    normalized = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            normalized.append(raw)
+            continue
+        finding = dict(raw)
+        links = finding.get("response_links")
+        if not isinstance(links, list):
+            normalized.append(finding)
+            continue
+        response_ids = {
+            link.get("response_id")
+            for link in links
+            if isinstance(link, dict)
+            and isinstance(link.get("response_id"), str)
+            and link.get("response_id") in successful
+        }
+        if response_ids:
+            persona_types = {
+                successful[response_id]["persona_type"]
+                for response_id in response_ids
+            }
+            finding["finding_kind"] = _expected_finding_kind(persona_types)
+            finding["persona_type_breakdown"] = {
+                "real": sum(
+                    successful[response_id]["persona_type"] == "real"
+                    for response_id in response_ids
+                ),
+                "custom": sum(
+                    successful[response_id]["persona_type"] == "custom"
+                    for response_id in response_ids
+                ),
+            }
+        normalized.append(finding)
+    return normalized
 
 
 def _parse_viewpoint_groups(
@@ -1455,39 +1501,46 @@ class ReportComposer:
         )
         result = self.model_client.generate_json(request)
         if not isinstance(result, ModelResult):
-            raise ReportValidationError("invalid_response")
-        successful = {
-            response["id"]: response
-            for response in durable_responses
-            if response.get("response_status") == "success"
-        }
-        report_payload = dict(result.data)
-        report_payload["viewpoint_groups"] = (
-            _expand_representative_viewpoint_groups(
-                report_payload.get("viewpoint_groups"), successful
+            raise ProviderError("invalid_response", False, "invalid_response")
+        try:
+            successful = {
+                response["id"]: response
+                for response in durable_responses
+                if response.get("response_status") == "success"
+            }
+            report_payload = dict(result.data)
+            report_payload["viewpoint_groups"] = (
+                _expand_representative_viewpoint_groups(
+                    report_payload.get("viewpoint_groups"), successful
+                )
             )
-        )
-        report_payload["research_boundaries"] = [
-            self._factual_boundary(
-                factual_limitations, ctx.plan["output_locale"]
+            report_payload["findings"] = _recompute_finding_metadata(
+                report_payload.get("findings"), successful
             )
-        ]
-        evidence_ids = self._existing_evidence_ids(
-            ctx.repo.db_path, durable_responses
-        )
-        report = validate_report_draft(
-            report_payload,
-            durable_responses,
-            evidence_ids,
-            run_id=run_id,
-            panel_snapshot_id=panel_snapshot_id,
-            research_question=ctx.plan["research_question"],
-            output_locale=ctx.plan["output_locale"],
-            representative_response_limit=(
-                ctx.config.presentation.representative_response_count
-            ),
-        )
-        return report
+            report_payload["research_boundaries"] = [
+                self._factual_boundary(
+                    factual_limitations, ctx.plan["output_locale"]
+                )
+            ]
+            evidence_ids = self._existing_evidence_ids(
+                ctx.repo.db_path, durable_responses
+            )
+            return validate_report_draft(
+                report_payload,
+                durable_responses,
+                evidence_ids,
+                run_id=run_id,
+                panel_snapshot_id=panel_snapshot_id,
+                research_question=ctx.plan["research_question"],
+                output_locale=ctx.plan["output_locale"],
+                representative_response_limit=(
+                    ctx.config.presentation.representative_response_count
+                ),
+            )
+        except ReportValidationError:
+            raise ProviderError(
+                "invalid_response", False, "invalid_response"
+            ) from None
 
 
 def _time(value: Any) -> str:
@@ -1885,6 +1938,12 @@ def persist_report_version(
         )
         if updated.rowcount != 1:
             raise ReportValidationError("study run changed during report persistence")
+        refresh_progress = getattr(
+            ctx.repo, "_refresh_progress_snapshot_in_transaction", None
+        )
+        if not callable(refresh_progress):
+            raise TypeError("report repository cannot refresh public progress")
+        refresh_progress(con, report.run_id, created_at)
         con.commit()
         return report_id, version_id
     except Exception:
