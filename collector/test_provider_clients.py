@@ -97,7 +97,7 @@ def mark_ready(repo: StudyRepository, draft: dict) -> None:
         con.close()
 
 
-def create_claimed_run(path: str, *, execution_mode: str = "integration"):
+def create_claimed_run(path: str, *, execution_mode: str = "fixture"):
     create_database(path)
     repo = StudyRepository(path)
     draft = repo.create_draft(1, "provider fixture", NOW)
@@ -417,6 +417,15 @@ class ProviderClientTests(unittest.TestCase):
             self.assertNotIn("authorization", row["request_json"].casefold())
 
     def test_account_hydration_preserves_the_observed_comment_account_identity(self):
+        con = sqlite3.connect(self.db_path)
+        try:
+            con.execute(
+                "UPDATE study_runs SET execution_mode='integration' WHERE id=?",
+                (self.run["id"],),
+            )
+            con.commit()
+        finally:
+            con.close()
         payload = load_fixture("account.json")
         payload["data"]["data"]["user_id"] = "canonical-account-from-profile"
         observed_account_id = "comment-account-lookup-alias"
@@ -1341,6 +1350,430 @@ class ProviderClientTests(unittest.TestCase):
         with self.assertRaises(ProviderBudgetExceeded):
             client.search_posts("deadline", None, "deadline:blocked")
         self.assertEqual(len(handler.requests), 0)
+
+    def test_collection_deadline_does_not_block_downstream_model_stages(self):
+        limited = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
+        )
+        limited = replace(
+            limited,
+            collection=ConfigSection(
+                MappingProxyType(
+                    {
+                        **dict(limited.collection.values),
+                        "time_limit_seconds": 1,
+                    }
+                )
+            ),
+        )
+        con = sqlite3.connect(self.db_path)
+        con.row_factory = sqlite3.Row
+        try:
+            for stage in ("answering", "synthesizing"):
+                with self.subTest(stage=stage):
+                    StudyRepository._assert_provider_budget_in_connection(
+                        con,
+                        self.run["id"],
+                        "deepseek",
+                        "persona_response" if stage == "answering" else "report_compose",
+                        limited,
+                        stage=stage,
+                        attempt_started_at=later(NOW, 2),
+                        reserved_input_tokens=1,
+                        reserved_output_tokens=1,
+                    )
+        finally:
+            con.close()
+
+    def test_deepseek_call_budget_reserves_panel_and_report_capacity(self):
+        limited = config_with(
+            model={"max_retries": 0},
+            budget={"hard_model_calls": 1},
+        )
+        response = {
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+        first, first_handler = self.model([response], config=limited)
+        first.generate_json(
+            ModelRequest(
+                call_key="downstream-reserve:collection",
+                operation="candidate_profile_batch",
+                messages=({"role": "user", "content": "fixture"},),
+                max_tokens=limited.candidate_profile.max_output_tokens,
+                temperature=0.0,
+            )
+        )
+        self.assertEqual(len(first_handler.requests), 1)
+
+        con = sqlite3.connect(self.db_path)
+        con.row_factory = sqlite3.Row
+        try:
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "candidate_profile_batch",
+                    limited,
+                    stage="collecting",
+                    reserved_input_tokens=1,
+                    reserved_output_tokens=1,
+                )
+            for index in range(limited.panel.target_size):
+                call_id = f"call-answer-capacity-{index}"
+                con.execute(
+                    "INSERT INTO provider_calls("
+                    "id,study_run_id,idempotency_key,stage,provider,operation,"
+                    "request_hash,status,attempt_count,started_at,completed_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        call_id,
+                        self.run["id"],
+                        f"answer-capacity:{index}",
+                        "answering",
+                        "deepseek",
+                        "persona_response",
+                        "b" * 64,
+                        "succeeded",
+                        1,
+                        NOW,
+                        NOW,
+                    ),
+                )
+                con.execute(
+                    "INSERT INTO usage_ledger("
+                    "id,study_run_id,provider_call_id,attempt_no,stage,provider,"
+                    "operation,final_status,started_at,completed_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        f"usage-answer-capacity-{index}",
+                        self.run["id"],
+                        call_id,
+                        1,
+                        "answering",
+                        "deepseek",
+                        "persona_response",
+                        "succeeded",
+                        NOW,
+                        NOW,
+                    ),
+                )
+            con.commit()
+
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "persona_response",
+                    limited,
+                    stage="answering",
+                )
+            StudyRepository._assert_provider_budget_in_connection(
+                con,
+                self.run["id"],
+                "deepseek",
+                "report_compose",
+                limited,
+                stage="synthesizing",
+            )
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,started_at,completed_at) "
+                "VALUES('call-report-capacity',?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.run["id"],
+                    "report-capacity:0",
+                    "synthesizing",
+                    "deepseek",
+                    "report_compose",
+                    "c" * 64,
+                    "succeeded",
+                    1,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO usage_ledger("
+                "id,study_run_id,provider_call_id,attempt_no,stage,provider,"
+                "operation,final_status,started_at,completed_at) "
+                "VALUES('usage-report-capacity',?,'call-report-capacity',1,"
+                "'synthesizing','deepseek','report_compose','succeeded',?,?)",
+                (self.run["id"], NOW, NOW),
+            )
+            con.commit()
+            StudyRepository._assert_provider_budget_in_connection(
+                con,
+                self.run["id"],
+                "deepseek",
+                "report_compose",
+                limited,
+                stage="synthesizing",
+            )
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,started_at,completed_at) "
+                "VALUES('call-report-recovery-capacity',?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.run["id"],
+                    "report-capacity:recovery:1",
+                    "synthesizing",
+                    "deepseek",
+                    "report_compose",
+                    "d" * 64,
+                    "succeeded",
+                    1,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO usage_ledger("
+                "id,study_run_id,provider_call_id,attempt_no,stage,provider,"
+                "operation,final_status,started_at,completed_at) "
+                "VALUES('usage-report-recovery-capacity',?,"
+                "'call-report-recovery-capacity',1,'synthesizing','deepseek',"
+                "'report_compose','succeeded',?,?)",
+                (self.run["id"], NOW, NOW),
+            )
+            con.commit()
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "report_compose",
+                    limited,
+                    stage="synthesizing",
+                )
+        finally:
+            con.close()
+
+    def test_deepseek_token_budget_reserves_answering_and_report_capacity(self):
+        limited = config_with(
+            model={"max_retries": 0},
+            budget={
+                "hard_input_tokens": 10,
+                "hard_output_tokens": 10,
+            },
+        )
+        con = sqlite3.connect(self.db_path)
+        con.row_factory = sqlite3.Row
+        try:
+            call_id = "call-token-budget-consumed"
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,started_at,completed_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    call_id,
+                    self.run["id"],
+                    "token-budget:consumed",
+                    "collecting",
+                    "deepseek",
+                    "candidate_profile_batch",
+                    "a" * 64,
+                    "succeeded",
+                    1,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO usage_ledger("
+                "id,study_run_id,provider_call_id,attempt_no,stage,provider,operation,"
+                "request_units,input_tokens,output_tokens,"
+                "estimated_cost_microusd,final_status,started_at,completed_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "usage-token-budget-consumed",
+                    self.run["id"],
+                    call_id,
+                    1,
+                    "collecting",
+                    "deepseek",
+                    "candidate_profile_batch",
+                    0,
+                    10,
+                    10,
+                    0,
+                    "succeeded",
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.commit()
+
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "candidate_profile_batch",
+                    limited,
+                    stage="collecting",
+                    reserved_input_tokens=1,
+                    reserved_output_tokens=1,
+                )
+            answer_output_capacity = (
+                limited.panel.target_size
+                * limited.model.response_max_tokens
+            )
+            StudyRepository._assert_provider_budget_in_connection(
+                con,
+                self.run["id"],
+                "deepseek",
+                "persona_response",
+                limited,
+                stage="answering",
+                reserved_input_tokens=10,
+                reserved_output_tokens=answer_output_capacity,
+            )
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,started_at,completed_at) "
+                "VALUES('call-token-answering',?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.run["id"],
+                    "token-budget:answering",
+                    "answering",
+                    "deepseek",
+                    "persona_response",
+                    "b" * 64,
+                    "succeeded",
+                    1,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO usage_ledger("
+                "id,study_run_id,provider_call_id,attempt_no,stage,provider,operation,"
+                "request_units,input_tokens,output_tokens,estimated_cost_microusd,"
+                "final_status,started_at,completed_at) VALUES("
+                "'usage-token-answering',?,'call-token-answering',1,'answering',"
+                "'deepseek','persona_response',0,10,?,0,'succeeded',?,?)",
+                (self.run["id"], answer_output_capacity, NOW, NOW),
+            )
+            con.commit()
+
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "persona_response",
+                    limited,
+                    stage="answering",
+                    reserved_input_tokens=1,
+                )
+            initial_report_output_capacity = limited.model.report_max_tokens
+            StudyRepository._assert_provider_budget_in_connection(
+                con,
+                self.run["id"],
+                "deepseek",
+                "report_compose",
+                limited,
+                stage="synthesizing",
+                reserved_input_tokens=10,
+                reserved_output_tokens=initial_report_output_capacity,
+            )
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,started_at,completed_at) "
+                "VALUES('call-token-report',?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.run["id"],
+                    "token-budget:report",
+                    "synthesizing",
+                    "deepseek",
+                    "report_compose",
+                    "c" * 64,
+                    "succeeded",
+                    1,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO usage_ledger("
+                "id,study_run_id,provider_call_id,attempt_no,stage,provider,operation,"
+                "request_units,input_tokens,output_tokens,estimated_cost_microusd,"
+                "final_status,started_at,completed_at) VALUES("
+                "'usage-token-report',?,'call-token-report',1,'synthesizing',"
+                "'deepseek','report_compose',0,10,?,0,'succeeded',?,?)",
+                (self.run["id"], initial_report_output_capacity, NOW, NOW),
+            )
+            con.commit()
+
+            recovery_report_output_capacity = limited.model.report_max_tokens * 2
+            StudyRepository._assert_provider_budget_in_connection(
+                con,
+                self.run["id"],
+                "deepseek",
+                "report_compose",
+                limited,
+                stage="synthesizing",
+                reserved_input_tokens=10,
+                reserved_output_tokens=recovery_report_output_capacity,
+            )
+            con.execute(
+                "INSERT INTO provider_calls("
+                "id,study_run_id,idempotency_key,stage,provider,operation,"
+                "request_hash,status,attempt_count,started_at,completed_at) "
+                "VALUES('call-token-report-recovery',?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.run["id"],
+                    "token-budget:report:recovery:1",
+                    "synthesizing",
+                    "deepseek",
+                    "report_compose",
+                    "d" * 64,
+                    "succeeded",
+                    1,
+                    NOW,
+                    NOW,
+                ),
+            )
+            con.execute(
+                "INSERT INTO usage_ledger("
+                "id,study_run_id,provider_call_id,attempt_no,stage,provider,operation,"
+                "request_units,input_tokens,output_tokens,estimated_cost_microusd,"
+                "final_status,started_at,completed_at) VALUES("
+                "'usage-token-report-recovery',?,'call-token-report-recovery',1,"
+                "'synthesizing','deepseek','report_compose',0,10,?,0,'succeeded',?,?)",
+                (self.run["id"], recovery_report_output_capacity, NOW, NOW),
+            )
+            con.commit()
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "report_compose",
+                    limited,
+                    stage="synthesizing",
+                    reserved_input_tokens=1,
+                )
+            with self.assertRaises(ProviderBudgetExceeded):
+                StudyRepository._assert_provider_budget_in_connection(
+                    con,
+                    self.run["id"],
+                    "deepseek",
+                    "report_compose",
+                    limited,
+                    stage="synthesizing",
+                    reserved_output_tokens=1,
+                )
+        finally:
+            con.close()
 
     def test_completed_call_replays_across_repository_instances_without_http_or_billing(self):
         first, first_handler = self.rednote([load_fixture("search_page.json")])

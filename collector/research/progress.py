@@ -88,6 +88,7 @@ _PUBLIC_STOP_REASONS = {
     "post_cap": "collection_limit_reached",
     "soft_budget": "collection_limit_reached",
     "hard_budget": "collection_limit_reached",
+    "model_budget": "collection_limit_reached",
     "time_limit": "time_limit_reached",
     "two_zero_yield_rounds": "available_evidence_exhausted",
     "low_yield": "available_evidence_exhausted",

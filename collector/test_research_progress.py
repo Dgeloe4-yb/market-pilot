@@ -463,6 +463,39 @@ class PublicProgressContractTests(unittest.TestCase):
             "available_evidence_exhausted",
         )
 
+    def test_model_budget_is_projected_as_a_collection_limit(self):
+        con = _build_case_connection()
+        checkpoint = json.loads(
+            con.execute(
+                "SELECT checkpoint_json FROM study_steps "
+                "WHERE study_run_id=? AND step_name='collecting'",
+                (RUN_ID,),
+            ).fetchone()["checkpoint_json"]
+        )
+        checkpoint["collection_checkpoint"]["stop_reason"] = "model_budget"
+        con.execute(
+            "UPDATE study_steps SET checkpoint_json=? "
+            "WHERE study_run_id=? AND step_name='collecting'",
+            (json.dumps(checkpoint), RUN_ID),
+        )
+        con.commit()
+
+        snapshot = project_public_progress(
+            con,
+            RUN_ID,
+            NOW,
+            runtime_target_size=10,
+        )
+
+        self.assertEqual(
+            snapshot["collection_stop_reason"],
+            "collection_limit_reached",
+        )
+        self.assertEqual(
+            snapshot["steps"][2]["reason_code"],
+            "collection_limit_reached",
+        )
+
     def test_public_projection_is_canonical_and_never_exposes_internals(self):
         con = _build_case_connection()
         snapshot = project_public_progress(

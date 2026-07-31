@@ -37,6 +37,7 @@ from research.query_planner import (
     SearchDirection,
     TargetConstraint,
 )
+from research.repository import ProviderBudgetExceeded
 from research.scheduler import ExecuteWork, ExpandDirections, select_next_action
 from research.work_keys import parse_work_key
 
@@ -1267,6 +1268,118 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             result.public_code, "provider_authorization_required"
         )
         self.assertIsNone(result.checkpoint.stop_reason)
+
+    def test_v4_hard_model_budget_preserves_existing_personas_and_closes_work(self):
+        detail = post("post-1", "author-1", "author expression")
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-1", "post-1", "acct-1", "comment signal"),),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, repo, rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=200,
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=200
+        )
+        existing_persona_ids = [
+            f"persona:existing-{index}" for index in range(198)
+        ]
+        state["provisional_persona_ids"] = existing_persona_ids
+        calls_before_resume = list(rednote.calls)
+
+        def reject_deepseek(_run_id, provider, _operation, _config):
+            if provider == "deepseek":
+                raise ProviderBudgetExceeded("hard model call budget is exhausted")
+
+        repo.assert_provider_budget = reject_deepseek
+        ctx.run["step"]["checkpoint"] = state
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(result.checkpoint.stop_reason, "model_budget")
+        self.assertEqual(
+            result.checkpoint.provisional_persona_ids,
+            tuple(existing_persona_ids),
+        )
+        self.assertEqual(rednote.calls, calls_before_resume)
+        self.assertEqual(profiler.calls, [])
+        self.assertEqual(
+            result.checkpoint.post_state["post-1"]["settled_comment_pages"],
+            result.checkpoint.post_state["post-1"]["comment_pages"],
+        )
+        self.assertFalse(
+            any(
+                isinstance(profile.get("pending_profile"), dict)
+                for profile in result.checkpoint.candidate_profile_state.values()
+            )
+        )
+        self.assertFalse(
+            any(
+                work["status"] in {"ready", "cooling_down", "soft_paused"}
+                for work in result.checkpoint.work_unit_state.values()
+            )
+        )
+        CollectionCheckpoint.from_dict(result.checkpoint.to_dict())
+
+    def test_v4_hard_model_budget_without_personas_stays_action_required(self):
+        detail = post("post-1", "author-1", "author expression")
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-1", "post-1", "acct-1", "comment signal"),),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, repo, rednote, _evidence, _personas, profiler = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=200,
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=200
+        )
+        calls_before_resume = list(rednote.calls)
+
+        def reject_deepseek(_run_id, provider, _operation, _config):
+            if provider == "deepseek":
+                raise ProviderBudgetExceeded("hard model call budget is exhausted")
+
+        repo.assert_provider_budget = reject_deepseek
+        ctx.run["step"]["checkpoint"] = state
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "action_required")
+        self.assertEqual(result.public_code, "hard_budget_required")
+        self.assertIsNone(result.checkpoint.stop_reason)
+        self.assertEqual(result.checkpoint.provisional_persona_ids, ())
+        self.assertEqual(rednote.calls, calls_before_resume)
+        self.assertEqual(profiler.calls, [])
+        self.assertTrue(self._pending_profiles(result.checkpoint.to_dict()))
 
     def test_only_successful_planner_no_new_can_finish_evidence_exhausted(self):
         feedback_planner = NoNewDirectionPlanner()

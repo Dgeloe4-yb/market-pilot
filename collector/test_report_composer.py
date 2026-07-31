@@ -1152,6 +1152,128 @@ class ReportComposerTests(ReportFixture):
             request.json_schema["properties"],
         )
 
+    def test_report_recovery_uses_a_new_key_and_larger_output_window(self):
+        client = FakeModelClient("run-1", self.valid_payload())
+        ctx = self.context()
+        ctx.run["step"] = {"attempt_count": 1}
+
+        ReportComposer(client).compose(ctx, self.successful_responses())
+
+        request = client.requests[0]
+        self.assertEqual(
+            request.call_key,
+            "run-1:report:panel-1:recovery:2",
+        )
+        self.assertEqual(
+            request.max_tokens,
+            self.config.model.report_max_tokens * 2,
+        )
+
+    def test_report_recovery_rejects_a_second_logical_generation(self):
+        client = FakeModelClient("run-1", self.valid_payload())
+        ctx = self.context()
+        ctx.run["step"] = {"attempt_count": 2}
+
+        with self.assertRaises(ReportValidationError):
+            ReportComposer(client).compose(ctx, self.successful_responses())
+
+        self.assertEqual(client.requests, [])
+
+    def test_report_prompt_bounds_non_exhaustive_output_growth(self):
+        client = FakeModelClient("run-1", self.valid_payload())
+
+        ReportComposer(client).compose(
+            self.context(), self.successful_responses()
+        )
+
+        system_prompt = client.requests[0].messages[0]["content"]
+        self.assertIn("no more than 8 viewpoint_groups", system_prompt)
+        self.assertIn("no more than 6 findings", system_prompt)
+        self.assertIn("no more than 8 response_links", system_prompt)
+        self.assertIn("no more than 8 evidence_links", system_prompt)
+        self.assertIn("no more than 6 recommended_actions", system_prompt)
+        self.assertIn(
+            "exactly one representative response ID in each viewpoint group",
+            system_prompt,
+        )
+        self.assertIn(
+            "Python will deterministically assign every remaining successful response ID",
+            system_prompt,
+        )
+        self.assertIn(
+            "Set research_boundaries to an empty array",
+            system_prompt,
+        )
+
+    def test_composer_expands_representative_groups_to_exact_success_coverage(self):
+        payload = self.valid_payload()
+        payload["viewpoint_groups"] = [payload["viewpoint_groups"][0]]
+        client = FakeModelClient("run-1", payload)
+
+        report = ReportComposer(client).compose(
+            self.context(), self.successful_responses()
+        )
+
+        self.assertEqual(len(report.viewpoint_groups), 1)
+        self.assertEqual(
+            report.viewpoint_groups[0].response_ids,
+            ("response-1", "response-2"),
+        )
+
+    def test_composer_owns_the_localized_factual_research_boundary(self):
+        payload = self.valid_payload()
+        payload["research_boundaries"] = ["Model-authored boundary to discard."]
+        client = FakeModelClient("run-1", payload)
+
+        report = ReportComposer(client).compose(
+            self.context(), self.successful_responses()
+        )
+
+        user_payload = json.loads(client.requests[0].messages[1]["content"])
+        self.assertEqual(
+            report.research_boundaries,
+            (
+                ReportComposer._factual_boundary(
+                    user_payload["factual_limitations"], "en"
+                ),
+            ),
+        )
+
+    def test_chinese_factual_boundary_localizes_internal_status_codes(self):
+        cases = (
+            ("target_reached", 200, True, "已达到目标样本"),
+            ("evidence_exhausted", 197, False, "可用证据已耗尽"),
+            ("model_budget", 197, False, "模型处理额度已用尽"),
+            (None, 197, False, "未记录"),
+        )
+        for stop_reason, actual, target_met, expected_label in cases:
+            with self.subTest(stop_reason=stop_reason):
+                boundary = ReportComposer._factual_boundary(
+                    {
+                        "panel_target_size": 200,
+                        "panel_actual_size": actual,
+                        "target_met": target_met,
+                        "collection_stop_reason": stop_reason,
+                        "directions_probed": 5,
+                        "image_posts_processed": 44,
+                        "comment_pages_processed": 47,
+                        "independent_reply_pagination": False,
+                    },
+                    "zh-CN",
+                )
+
+                self.assertIn(f"样本面板实际 {actual}/200", boundary)
+                self.assertIn(expected_label, boundary)
+                self.assertIn("报告生成完成", boundary)
+                for internal_term in (
+                    "target_reached",
+                    "model_budget",
+                    "evidence_exhausted",
+                    "Panel",
+                    "report_ready",
+                ):
+                    self.assertNotIn(internal_term, boundary)
+
     def test_composer_rejects_caller_tampering_against_durable_responses(self):
         for field, value in (
             ("response_text", "fabricated replacement text"),
@@ -1183,7 +1305,7 @@ class ReportComposerTests(ReportFixture):
         payload["viewpoint_groups"] = [
             {
                 "label": "shared need for verifiable proof",
-                "response_ids": ["response-1", "response-2"],
+                "response_ids": ["response-1"],
             }
         ]
 
@@ -1276,6 +1398,43 @@ class ReportComposerTests(ReportFixture):
         )
         self.assertTrue(
             any("37/200" in boundary for boundary in report.research_boundaries)
+        )
+
+    def test_model_budget_partial_panel_keeps_factual_collection_limit(self):
+        checkpoint = {
+            "schema_version": 4,
+            "direction_state": {},
+            "processed_post_count": 44,
+            "comment_page_count": 47,
+            "stop_reason": "model_budget",
+        }
+        con = self.connect()
+        try:
+            con.execute(
+                "UPDATE study_panel_snapshots SET actual_size=197 "
+                "WHERE id='panel-1'"
+            )
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=?,updated_at=? "
+                "WHERE study_run_id='run-1' AND step_name='collecting'",
+                (json.dumps(checkpoint), NOW),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        client = FakeModelClient("run-1", self.valid_payload())
+        ReportComposer(client).compose(
+            self.context(), self.successful_responses()
+        )
+
+        user_payload = json.loads(client.requests[0].messages[1]["content"])
+        self.assertEqual(
+            user_payload["factual_limitations"]["collection_stop_reason"],
+            "model_budget",
+        )
+        self.assertEqual(
+            user_payload["factual_limitations"]["panel_actual_size"], 197
         )
 
     def test_zero_member_panel_never_generates_a_report(self):

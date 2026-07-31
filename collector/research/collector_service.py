@@ -229,6 +229,7 @@ class CollectionCheckpoint:
             None,
             "target_reached",
             "evidence_exhausted",
+            "model_budget",
         }:
             raise ValueError("checkpoint v4 has an invalid terminal reason")
         for value in (
@@ -1019,6 +1020,37 @@ class RealtimeCollector:
                 )
         state["planner_exhausted"] = True
 
+    @classmethod
+    def _seal_v4_model_budget(cls, state) -> None:
+        unsettled_post_ids = set()
+        for profile_state in state["candidate_profile_state"].values():
+            pending = profile_state.get("pending_profile")
+            if not isinstance(pending, dict):
+                continue
+            work = state["work_unit_state"].get(pending["work_unit_id"])
+            if (
+                not isinstance(work, dict)
+                or work.get("kind") != "candidate_profile"
+                or work.get("status") not in {"ready", "cooling_down"}
+            ):
+                raise RuntimeError(
+                    "model budget cannot settle an invalid candidate work unit"
+                )
+            work.update(
+                {
+                    "status": "exhausted",
+                    "next_retry_at": None,
+                    "last_safe_failure_class": None,
+                }
+            )
+            if pending["source_kind"] == "comment_page":
+                unsettled_post_ids.add(pending["post_id"])
+            profile_state.pop("pending_profile")
+        for post_id in unsettled_post_ids:
+            post_state = state["post_state"][post_id]
+            post_state["settled_comment_pages"] = post_state["comment_pages"]
+        cls._seal_v4_post_cap(state)
+
     @staticmethod
     def _public_action_code(error: ProviderError) -> str:
         mapping = {
@@ -1159,6 +1191,19 @@ class RealtimeCollector:
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "global_external_failure":
+                if (
+                    error.code == "hard_budget_exhausted"
+                    and provider == "deepseek"
+                    and state["provisional_persona_ids"]
+                ):
+                    self._seal_v4_model_budget(state)
+                    checkpoint = self._save_checkpoint(
+                        ctx, state, "model_budget"
+                    )
+                    return CollectionResult(
+                        "evidence_exhausted",
+                        checkpoint,
+                    )
                 work.update(
                     {
                         "status": "ready",

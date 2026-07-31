@@ -39,9 +39,7 @@ TERMINAL_STATUSES = ("report_ready", "cancelled", "failed")
 RESERVATION_REF_TYPE = "reservation_claim_epoch"
 ORPHANED_RESERVATION = "orphaned_reservation"
 REPORT_LOCALIZATION_STAGE = "report_localization"
-RUN_DEADLINE_STAGES = frozenset(
-    {"collecting", "screening", "building_panel", "answering", "synthesizing"}
-)
+RUN_DEADLINE_STAGES = frozenset({"collecting"})
 RETRYABLE_PROVIDER_ERRORS = frozenset(
     {"timeout", "rate_limited", "provider_unavailable"}
 )
@@ -3996,13 +3994,49 @@ class StudyRepository:
                 "WHERE study_run_id=? AND provider='deepseek'",
                 (run_id,),
             ).fetchone()
-            if usage[0] >= config.budget.hard_model_calls:
+            hard_model_calls = config.budget.hard_model_calls
+            downstream_attempts = config.model.max_retries + 1
+            report_generation_output_multipliers = (1, 2)
+            if stage in {"answering", "synthesizing"}:
+                hard_model_calls += (
+                    config.panel.target_size * downstream_attempts
+                )
+            if stage == "synthesizing":
+                hard_model_calls += (
+                    len(report_generation_output_multipliers)
+                    * downstream_attempts
+                )
+            if usage[0] >= hard_model_calls:
                 raise ProviderBudgetExceeded("hard model call budget is exhausted")
-            if usage[1] + reserved_input_tokens > config.budget.hard_input_tokens:
+            hard_input_tokens = config.budget.hard_input_tokens
+            hard_output_tokens = config.budget.hard_output_tokens
+            if stage in {"answering", "synthesizing"}:
+                # The legacy hard token window belongs to collection. Give the
+                # answering phase its own input window and its configured maximum
+                # output capacity so collection cannot starve downstream work.
+                hard_input_tokens += config.budget.hard_input_tokens
+                hard_output_tokens += (
+                    config.panel.target_size
+                    * downstream_attempts
+                    * config.model.response_max_tokens
+                )
+            if stage == "synthesizing":
+                # Reserve separate bounded windows for the initial report and one
+                # logical recovery. Provider retries remain bounded independently.
+                hard_input_tokens += (
+                    len(report_generation_output_multipliers)
+                    * config.budget.hard_input_tokens
+                )
+                hard_output_tokens += (
+                    downstream_attempts
+                    * config.model.report_max_tokens
+                    * sum(report_generation_output_multipliers)
+                )
+            if usage[1] + reserved_input_tokens > hard_input_tokens:
                 raise ProviderBudgetExceeded(
                     "hard model input token budget is exhausted"
                 )
-            if usage[2] + reserved_output_tokens > config.budget.hard_output_tokens:
+            if usage[2] + reserved_output_tokens > hard_output_tokens:
                 raise ProviderBudgetExceeded(
                     "hard model output token budget is exhausted"
                 )
@@ -4614,7 +4648,12 @@ class StudyRepository:
             if row is None:
                 return None
             result = dict(row)
-            result["checkpoint"] = json.loads(result["checkpoint_json"])
+            checkpoint_json = result["checkpoint_json"]
+            result["checkpoint"] = (
+                json.loads(checkpoint_json)
+                if checkpoint_json is not None
+                else None
+            )
             return result
         finally:
             con.close()

@@ -1854,6 +1854,32 @@ def run_tests():
         check("new current step is pending", initial_step["status"], "pending")
         check("new current step has no checkpoint", initial_step["checkpoint"], None)
         check("new current step has zero attempts", initial_step["attempt_count"], 0)
+        execute_sql(
+            retry_path,
+            "INSERT INTO study_steps("
+            "id,study_run_id,step_name,status,idempotency_key,checkpoint_json,"
+            "attempt_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                "persisted-null-step",
+                retry_run["id"],
+                "collecting",
+                "pending",
+                f"{retry_run['id']}:collecting",
+                None,
+                0,
+                NOW,
+                NOW,
+            ),
+        )
+        check(
+            "persisted pending step preserves a null checkpoint",
+            retry_owner.get_step(retry_run["id"], "collecting")["checkpoint"],
+            None,
+        )
+        execute_sql(
+            retry_path,
+            "DELETE FROM study_steps WHERE id='persisted-null-step'",
+        )
         check(
             "non-owner cannot inspect claimed step",
             raises(
