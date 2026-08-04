@@ -727,6 +727,7 @@ def _prepare_formal_worker(db_path, tikhub_key, deepseek_key, rednote_delegate, 
         f"real-smoke:{metadata['approval_hash']}",
         "integration",
         clock.now(),
+        allow_legacy_integration=int(config.schema_version) < 5,
     )
     expected_limits = {
         "query_plan": config.query_planner.max_tokens,
@@ -1270,6 +1271,7 @@ class _OfflineProvider:
                 profiles.append(
                     {
                         "candidate_id": candidate["candidate_id"],
+                        "relevant": True,
                         "validity": "usable",
                         "reason_code": "authentic_expression",
                         "evidence_depth": "thin",
@@ -1298,7 +1300,12 @@ class _OfflineProvider:
             payload = {
                 "core_judgment": "消费者会综合考虑可重复使用水杯的清洁、握持和耐用。",
                 "findings": [{"finding_id": "product-factors", "finding_kind": "real_user_finding", "statement": "成功回答共同关注清洁、握持和耐用。", "business_implication": "产品说明应清楚展示清洁便利和耐用设计。", "evidence_status": "supported", "response_links": [{"response_id": value, "link_type": "supports"} for value in response_ids], "evidence_links": ([{"evidence_id": evidence_ids[0], "link_type": "supports"}] if evidence_ids else []), "persona_type_breakdown": {"real": len(response_ids), "custom": 0}, "scope_text": f"适用于本次 {len(response_ids)} 个成功人设回答。"}],
-                "viewpoint_groups": [{"label": "清洁与耐用", "response_ids": response_ids}],
+                "viewpoint_groups": [
+                    {
+                        "label": "清洁与耐用",
+                        "response_ids": response_ids[:1],
+                    }
+                ],
                 "recommended_actions": ["展示清洁便利、握持体验和耐用设计。"],
                 "research_boundaries": ["结果仅基于本次成功人设回答。"],
             }

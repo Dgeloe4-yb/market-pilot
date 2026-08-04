@@ -1097,6 +1097,7 @@ class FormalRuntimeWiringTests(unittest.TestCase):
             authorized = RealStudyOrchestrationTests()._authorized(root, database)
 
             config = validate_candidate_runtime(database)
+            self.assertEqual(config.schema_version, 3)
             first = submit_formal_run(
                 authorized,
                 config=config,

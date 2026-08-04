@@ -708,6 +708,8 @@ def submit_formal_run(
         "integration",
         now,
         required_persona_limit=authorized.target,
+        run_target_size=authorized.target,
+        allow_legacy_integration=int(config.schema_version) < 5,
     )
     return run["id"]
 
