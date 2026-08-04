@@ -178,6 +178,10 @@ assert.equal(
   'taking_longer',
 )
 assert.equal(
+  progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-27T05:00:01Z'), 'live'),
+  'taking_longer',
+)
+assert.equal(
   progressFreshness('2026-07-27T03:00:00Z', Date.parse('2026-07-28T03:00:00Z'), 'history'),
   'current',
 )

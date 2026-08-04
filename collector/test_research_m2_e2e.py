@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gc
 import copy
+import hashlib
 import json
 import os
 import sqlite3
@@ -15,6 +16,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -24,6 +26,7 @@ from research.collector_service import (
     CollectionResult,
     RealtimeCollector,
 )
+from research.budget_authority import BudgetAuthority
 from research.config import PipelineConfig
 from research.evidence import EvidenceService
 from research.errors import ProviderError
@@ -60,7 +63,7 @@ QUESTION = "研究咖啡订阅用户体验"
 PLAN = {
     "research_question": QUESTION,
     "output_locale": "zh-CN",
-    "config_version": "realtime-pipeline-v3-bounded-frontier-1",
+    "config_version": "realtime-pipeline-v3-continuous-run-1",
 }
 
 
@@ -272,6 +275,21 @@ def create_database(path):
         )
         con.commit()
         apply_research_migrations(con)
+        resolved = Path(path).resolve()
+        canonical_path_digest = hashlib.sha256(
+            os.path.normcase(str(resolved)).encode("utf-8")
+        ).hexdigest()
+        con.execute(
+            "INSERT INTO run_database_metadata("
+            "singleton,database_instance_id,canonical_path_digest,"
+            "schema_contract_version,created_at) VALUES(1,?,?,5,?)",
+            (
+                "m2-run-db-" + canonical_path_digest[:32],
+                canonical_path_digest,
+                NOW,
+            ),
+        )
+        con.commit()
     finally:
         con.close()
 
@@ -280,23 +298,116 @@ def ready_production_run(
     repo, idempotency_key, plan=PLAN, *, execution_mode="production"
 ):
     draft = repo.create_draft(1, QUESTION, NOW)
-    con = sqlite3.connect(repo.db_path)
-    try:
-        con.execute(
-            "UPDATE study_drafts SET status='plan_ready',plan_json=?,updated_at=? "
-            "WHERE id=?",
-            (
-                json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-                NOW,
-                draft["id"],
-            ),
-        )
-        con.commit()
-    finally:
-        con.close()
-    return repo.confirm_draft(
-        1, draft["id"], plan, idempotency_key, execution_mode, NOW
+    ready = repo.complete_preflight(
+        1,
+        draft["id"],
+        "plan_ready",
+        plan,
+        None,
+        NOW,
     )
+    if ready is None:
+        raise AssertionError("preflight did not freeze the M2 draft")
+    if execution_mode == "fixture":
+        return repo.confirm_draft(
+            1, draft["id"], plan, idempotency_key, execution_mode, NOW
+        )
+
+    config_snapshot = {
+        "config_version": plan["config_version"],
+        "pipeline_schema_version": 5,
+        "panel_target_size": 200,
+        "provider_spend_guard_mode": "certified_request_maximum",
+        "tikhub_hard_cap_microusd": 7_000_000,
+    }
+
+    def digest(value):
+        payload = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    with tempfile.TemporaryDirectory() as authority_root:
+        authority_now = "2026-07-23T08:00:00.000000Z"
+        authority_path = Path(authority_root, "live-budget-authority.sqlite")
+        manifest = {
+            "database_instance_id": "m2-authority-" + digest(idempotency_key)[:24],
+            "live_budget_scope_id": "m2-scope-" + digest(idempotency_key)[:24],
+            "canonical_database_path": str(authority_path.resolve()),
+            "hard_tikhub_cost_microusd": 7_000_000,
+            "currency": "USD",
+            "provider_spend_guard_mode": "certified_request_maximum",
+        }
+        authority = BudgetAuthority.open_verified(manifest, authority_now)
+        pricing_version_id = "m2-pricing-" + digest(idempotency_key)[:24]
+        con = sqlite3.connect(authority_path)
+        try:
+            con.execute(
+                "INSERT INTO pricing_versions("
+                "pricing_version_id,scope_id,artifact_digest,captured_at,valid_until,"
+                "billing_account_id,plan_id,credential_fingerprint,"
+                "provider_spend_guard_mode,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    pricing_version_id,
+                    manifest["live_budget_scope_id"],
+                    digest({"pricing": pricing_version_id}),
+                    authority_now,
+                    "2026-07-23T10:00:00.000000Z",
+                    "m2-billing",
+                    "m2-plan",
+                    digest({"credential": "m2"}),
+                    "certified_request_maximum",
+                    authority_now,
+                ),
+            )
+            for operation in ("fetch_comments", "fetch_post", "search_posts"):
+                con.execute(
+                    "INSERT INTO pricing_operation_registrations("
+                    "pricing_version_id,operation,http_method,endpoint,billing_sku,"
+                    "request_shape_digest,certified_request_maximum_microusd) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (
+                        pricing_version_id,
+                        operation,
+                        "GET",
+                        f"/m2/{operation}",
+                        f"m2-{operation}",
+                        digest({"operation": operation}),
+                        1000,
+                    ),
+                )
+            con.commit()
+        finally:
+            con.close()
+        registration_id = authority.register_run_database_preflight(
+            Path(repo.db_path).resolve(),
+            digest(config_snapshot),
+            pricing_version_id,
+            authority_now,
+        )
+        intent_id = repo.prepare_study_creation_intent(
+            user_id=1,
+            draft_id=draft["id"],
+            plan=plan,
+            idempotency_key=idempotency_key,
+            execution_mode=execution_mode,
+            config_snapshot=config_snapshot,
+            preflight_registration_id=registration_id,
+            now=NOW,
+            required_persona_ids=[],
+            required_persona_limit=200,
+            run_target_size=200,
+        )
+        receipt = authority.activate_run(intent_id, authority_now)
+        return repo.promote_activated_study(
+            intent_id,
+            receipt["activation_receipt_id"],
+            authority_now,
+        )
 
 
 def initial_checkpoint(*, stop_reason=None):

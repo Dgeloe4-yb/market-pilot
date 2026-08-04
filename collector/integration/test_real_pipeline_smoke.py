@@ -190,8 +190,8 @@ def _initialize_database(db_path) -> None:
         con.commit()
         apply_research_migrations(con)
         versions = [row[0] for row in con.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        if versions != [1, 2, 3, 4, 5, 6, 7, 8]:
-            raise AssertionError("real smoke database must apply migrations 001-008")
+        if versions != [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]:
+            raise AssertionError("real smoke database must apply migrations 001-010")
         con.execute(
             "CREATE TABLE IF NOT EXISTS integration_attempts("
             "category TEXT PRIMARY KEY,attempt_count INTEGER NOT NULL CHECK(attempt_count>=0))"

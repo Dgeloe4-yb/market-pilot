@@ -58,12 +58,12 @@ StopReason = Literal[
     "post_cap",
     "provider_budget",
     "model_budget",
-    "time_limit",
     "sources_exhausted",
     "low_yield",
     "cancelled",
     "technical_failure",
 ]
+LegacyStopReason = Literal["time_limit"]
 _STOP_REASONS = frozenset(
     {
         "target_reached",
@@ -71,7 +71,6 @@ _STOP_REASONS = frozenset(
         "post_cap",
         "provider_budget",
         "model_budget",
-        "time_limit",
         "sources_exhausted",
         "low_yield",
         "cancelled",
@@ -133,13 +132,6 @@ def _canonical_time(value: Any) -> str:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("clock and run times must include a timezone")
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _seconds_between(start: str, end: str) -> float:
-    return (
-        datetime.fromisoformat(end.replace("Z", "+00:00"))
-        - datetime.fromisoformat(start.replace("Z", "+00:00"))
-    ).total_seconds()
 
 
 def _copy_json(value: Any) -> Any:
@@ -210,7 +202,7 @@ class CollectionCheckpoint:
     model_calls_made: int
     recoverable_content_failure_count: int
     safe_source_observation_count: int
-    stop_reason: StopReason | None
+    stop_reason: StopReason | LegacyStopReason | None
     started_at: str
     direction_history: tuple[dict[str, Any], ...] = ()
     work_unit_state: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -223,7 +215,13 @@ class CollectionCheckpoint:
     def __post_init__(self) -> None:
         if self.schema_version not in {3, 4}:
             raise ValueError("collection checkpoint must use schema version 3 or 4")
-        if self.stop_reason is not None and self.stop_reason not in _STOP_REASONS:
+        valid_stop_reasons = _STOP_REASONS
+        if self.schema_version == 3:
+            valid_stop_reasons = valid_stop_reasons | {"time_limit"}
+        if (
+            self.stop_reason is not None
+            and self.stop_reason not in valid_stop_reasons
+        ):
             raise ValueError("unsupported collection stop reason")
         if self.schema_version == 4 and self.stop_reason not in {
             None,
@@ -3280,13 +3278,6 @@ class RealtimeCollector:
     def _guard_non_call(self, ctx, state):
         if ctx.repo.is_cancel_requested(ctx.run["id"]):
             raise _StopCollection("cancelled")
-        if state.get("schema_version") == 4:
-            return
-        if (
-            _seconds_between(state["started_at"], self._now())
-            >= ctx.config.collection.time_limit_seconds
-        ):
-            raise _StopCollection("time_limit")
 
     def _guard_external(self, ctx, state, provider, operation):
         self._guard_non_call(ctx, state)

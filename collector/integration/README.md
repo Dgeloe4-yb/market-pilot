@@ -44,7 +44,7 @@ python integration/run_real_study.py `
 - DeepSeek 最多 260 次
 - DeepSeek 输入 Token 最多 3,000,000
 - DeepSeek 输出 Token 最多 1,500,000
-- 全 Run 最长 1,800 秒
+- 全 Run 不设置累计墙钟 deadline；停止条件仅来自显式取消、Provider/预算边界、证据耗尽或真实终态
 - `config/realtime_pipeline.v3.json` 的 SHA-256
 - 当次 TikHub/DeepSeek 价格快照、批准有效期和随机 32 位十六进制 `run_nonce`
 
@@ -60,12 +60,12 @@ PreflightService
   -> report_ready
 ```
 
-- 数据库必须严格包含 migrations 001–008。
+- 数据库必须严格包含 migrations 001–010。
 - 仅允许 REDnote 图文帖子；客户端使用图文搜索/详情契约，并对视频结果再次拒绝。
 - 正式 DeepSeek operation 白名单只有 `query_plan`、`query_plan_expand`、`candidate_profile_batch`、`persona_response`、`report_compose`，每项 `max_tokens` 必须与已批准 v3 配置完全一致。
 - 每次 DeepSeek HTTP 前，在同一 SQLite reservation 事务中保守预留输入 Token 和该请求的最大输出 Token；当前用量加预留量超过硬上限时，不发送 HTTP。
-- 每次 Provider reservation 都以 Run 的 `created_at + 1800 秒` 检查截止时间。父 Runner 在启动子进程、等待 lease 和等待子进程时也检查同一 deadline；到期后不再启动新调用并生成 incomplete checkpoint。
-- Provider 鉴权、余额/配额、全局故障、硬预算、deadline、结构错误或用户取消都会停止；不自动回退 Mock。
+- 批准清单必须显式声明 `global_run_deadline=false`。Run 的累计墙钟时间不再阻止 Provider reservation、Worker 恢复或阶段推进；单次 Provider 请求仍使用独立超时与有限重试。
+- Provider 鉴权、余额/配额、全局故障、硬预算、结构错误或用户取消仍会形成可解释的停止或恢复状态；不自动回退 Mock。
 
 ## 隔离、恢复与验收
 
@@ -84,4 +84,4 @@ python test_real_study_runner.py
 python -m unittest integration.test_real_rednote_client integration.test_real_model_client integration.test_real_pipeline_smoke -v
 ```
 
-离线验证必须覆盖授权先行、配置摘要、operation 白名单、deadline、原子预算预留、独立数据库、进程重启、幂等 replay 和失败回执。
+离线验证必须覆盖授权先行、连续运行授权契约、历史截止快照兼容、配置摘要、operation 白名单、原子预算预留、独立数据库、进程重启、幂等 replay 和失败回执。

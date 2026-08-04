@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "config_version": "realtime-pipeline-v3-bounded-frontier-1",
+  "config_version": "realtime-pipeline-v3-continuous-run-1",
   "calibration_status": "candidate",
   "allowed_statuses": ["queued", "collecting", "screening", "building_panel", "answering", "synthesizing", "report_ready", "cancel_requested", "cancelled", "failed"],
   "panel": {"target_size": 200},

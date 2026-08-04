@@ -20,7 +20,7 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -35,7 +35,7 @@ _TARGET_200_LIMITS = {
     "deepseek_calls": 260,
     "deepseek_input_tokens": 3_000_000,
     "deepseek_output_tokens": 1_500_000,
-    "wall_clock_seconds": 1800,
+    "global_run_deadline": False,
 }
 _TARGET_200_MANIFEST_FIELDS = {
     "schema_version",
@@ -165,7 +165,7 @@ class ManagedRun:
     run_id: str
     database_path: Path
     config: object
-    deadline_at: datetime
+    deadline_at: datetime | None = None
 
 
 def _atomic_json(path: Path, value: Mapping) -> None:
@@ -198,24 +198,9 @@ def orchestrate_run(
 ) -> dict:
     """Drive independent worker subprocesses and persist the restart seam."""
 
-    clock = now or (lambda: datetime.now(timezone.utc))
-    deadline = (
-        None
-        if deadline_at is None
-        else _aware_utc(deadline_at, "run deadline")
-    )
-    deadline_text = (
-        None if deadline is None else deadline.isoformat().replace("+00:00", "Z")
-    )
-
-    def deadline_reached() -> bool:
-        return deadline is not None and _aware_utc(clock(), "current time") >= deadline
-
-    def stop_for_deadline(state: dict, checkpoint_path: Path) -> dict:
-        state["status"] = "incomplete"
-        state["reason"] = "run_deadline_exhausted"
-        _atomic_json(checkpoint_path, state)
-        return dict(state)
+    # Kept in the call signature so old approval wrappers can replay their
+    # checkpoint, but elapsed wall-clock time no longer controls a Run.
+    _ = deadline_at, now
 
     run_id = submit(authorized)
     if not isinstance(run_id, str) or _SAFE_RUN_ID.fullmatch(run_id) is None:
@@ -231,14 +216,20 @@ def orchestrate_run(
         expected = authorized.persisted_metadata()
         if any(state.get(key) != value for key, value in expected.items()):
             raise RunnerContractError("existing runner checkpoint belongs to another scope")
-        if state.get("deadline_at") != deadline_text:
-            raise RunnerContractError("existing runner checkpoint has another deadline")
         if state.get("run_id") != run_id:
             raise RunnerContractError("existing runner checkpoint has another run id")
         _atomic_text(latest_path, run_id + "\n")
         if state.get("status") == "report_ready":
             return dict(state)
-        if state.get("status") == "incomplete":
+        if (
+            state.get("status") == "incomplete"
+            and state.get("reason") == "run_deadline_exhausted"
+        ):
+            state["status"] = "running"
+            state.pop("reason", None)
+            state["deadline_at"] = None
+            _atomic_json(checkpoint_path, state)
+        elif state.get("status") == "incomplete":
             raise RunnerContractError("incomplete real study requires a new approval")
     else:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -253,7 +244,7 @@ def orchestrate_run(
             **authorized.persisted_metadata(),
             "run_id": run_id,
             "status": "running",
-            "deadline_at": deadline_text,
+            "deadline_at": None,
             "processes": [],
             "stages": [],
             "restart": {
@@ -265,17 +256,16 @@ def orchestrate_run(
         }
         _atomic_text(latest_path, run_id + "\n")
         _atomic_json(checkpoint_path, state)
-    if deadline_reached():
-        return stop_for_deadline(state, checkpoint_path)
     if state["restart"]["requested"] and not state["restart"]["completed"]:
-        if wait_for_recovery(run_id) is False or deadline_reached():
-            return stop_for_deadline(state, checkpoint_path)
+        if wait_for_recovery(run_id) is False:
+            state["status"] = "incomplete"
+            state["reason"] = "lease_recovery_failed"
+            _atomic_json(checkpoint_path, state)
+            return dict(state)
         state["restart"]["completed"] = True
         _atomic_json(checkpoint_path, state)
 
     for _index in range(max_child_processes):
-        if deadline_reached():
-            return stop_for_deadline(state, checkpoint_path)
         current = progress(run_id)
         state["stages"].append(
             {
@@ -299,8 +289,6 @@ def orchestrate_run(
                 return dict(state)
             interrupt_after = max(1, current.panel_actual // 2)
 
-        if deadline_reached():
-            return stop_for_deadline(state, checkpoint_path)
         child = launch_child(run_id, interrupt_after)
         state["processes"].append(
             {"pid": child.pid, "exit_code": child.exit_code}
@@ -319,8 +307,11 @@ def orchestrate_run(
             state["restart"]["requested"] = True
             state["restart"]["before_calls"] = baseline
             _atomic_json(checkpoint_path, state)
-            if wait_for_recovery(run_id) is False or deadline_reached():
-                return stop_for_deadline(state, checkpoint_path)
+            if wait_for_recovery(run_id) is False:
+                state["status"] = "incomplete"
+                state["reason"] = "lease_recovery_failed"
+                _atomic_json(checkpoint_path, state)
+                return dict(state)
             state["restart"]["completed"] = True
             _atomic_json(checkpoint_path, state)
             continue
@@ -328,8 +319,6 @@ def orchestrate_run(
             state["status"] = "incomplete"
             if child.worker_result == "retry_wait":
                 state["reason"] = "provider_unavailable"
-            elif child.worker_result == "deadline":
-                state["reason"] = "run_deadline_exhausted"
             else:
                 state["reason"] = "worker_process_failed"
             _atomic_json(checkpoint_path, state)
@@ -621,7 +610,7 @@ def validate_candidate_runtime(
     config.assert_mode_allowed("integration")
     expected = {
         "panel.target_size": (config.panel.target_size, 200),
-        "collection.time_limit_seconds": (
+        "collection.compatibility_time_limit_seconds": (
             config.collection.time_limit_seconds,
             1800,
         ),
@@ -639,7 +628,7 @@ def validate_candidate_runtime(
     changed = [name for name, (actual, frozen) in expected.items() if actual != frozen]
     if changed:
         raise RunnerContractError(
-            "candidate hard limits changed: " + ", ".join(changed)
+            "candidate frozen limits changed: " + ", ".join(changed)
         )
     con = sqlite3.connect(database_path)
     try:
@@ -651,13 +640,13 @@ def validate_candidate_runtime(
         ]
     except sqlite3.Error as exc:
         raise RunnerContractError(
-            "real study database must already contain migrations 001-008"
+            "real study database must already contain migrations 001-010"
         ) from exc
     finally:
         con.close()
-    if versions != [1, 2, 3, 4, 5, 6, 7, 8]:
+    if versions != [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]:
         raise RunnerContractError(
-            "real study database must already contain migrations 001-008"
+            "real study database must already contain migrations 001-010"
         )
     return config
 
@@ -804,23 +793,6 @@ def _managed_run_in_database(
     return row[0] if row is not None else None
 
 
-def _managed_run_deadline(database_path: Path, run_id: str, config) -> datetime:
-    con = sqlite3.connect(database_path)
-    try:
-        row = con.execute(
-            "SELECT created_at FROM study_runs WHERE id=?", (run_id,)
-        ).fetchone()
-    finally:
-        con.close()
-    if row is None:
-        raise RunnerContractError("managed run disappeared before deadline freeze")
-    try:
-        created_at = _aware_utc(row[0], "run created_at")
-    except AuthorizationError as exc:
-        raise RunnerContractError("managed run created_at is invalid") from exc
-    return created_at + timedelta(seconds=config.collection.time_limit_seconds)
-
-
 def _find_promoted_run(
     authorized: AuthorizedRequest, *, user_id: int
 ) -> tuple[str, Path] | None:
@@ -855,12 +827,7 @@ def prepare_managed_run(
             database_path,
             expected_config_digest=authorized.runtime_config_digest,
         )
-        return ManagedRun(
-            run_id,
-            database_path,
-            config,
-            _managed_run_deadline(database_path, run_id, config),
-        )
+        return ManagedRun(run_id, database_path, config)
 
     initialize_managed_database(
         authorized.database_path, user_id=user_id, now=now
@@ -897,12 +864,7 @@ def prepare_managed_run(
                     "staging database has an unclosed SQLite sidecar"
                 )
         authorized.database_path.replace(destination)
-    return ManagedRun(
-        run_id,
-        destination,
-        config,
-        _managed_run_deadline(destination, run_id, config),
-    )
+    return ManagedRun(run_id, destination, config)
 
 
 class InterruptAfterDurableAnswers:
@@ -989,15 +951,11 @@ def wait_for_lease_recovery(
     """Wait for the killed child claim to become recoverable; never mutate it."""
 
     clock = now or (lambda: datetime.now(timezone.utc))
-    deadline = (
-        None
-        if deadline_at is None
-        else _aware_utc(deadline_at, "run deadline")
-    )
+    # Retained only so older approval wrappers can replay their call shape.
+    # A Run's wall-clock age is not a recovery stop condition.
+    _ = deadline_at
     while True:
         current = _aware_utc(clock(), "current time")
-        if deadline is not None and current >= deadline:
-            return False
         con = sqlite3.connect(database_path)
         try:
             row = con.execute(
@@ -1013,10 +971,7 @@ def wait_for_lease_recovery(
         remaining = (expires - current).total_seconds()
         if remaining <= 0:
             return True
-        deadline_remaining = (
-            remaining if deadline is None else (deadline - current).total_seconds()
-        )
-        sleep(min(2.0, remaining, deadline_remaining))
+        sleep(min(2.0, remaining))
 
 
 def _assert_isolated_active_run(database_path: Path, run_id: str | None = None) -> None:
@@ -1206,22 +1161,8 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
         ]
         if interrupt_after is not None:
             command.extend(("--_interrupt-after", str(interrupt_after)))
-        remaining = (
-            managed.deadline_at - clock.now().astimezone(timezone.utc)
-        ).total_seconds()
-        if remaining <= 0:
-            return ChildResult(0, 78, "deadline")
         process = subprocess.Popen(command, cwd=authorized.collector_root)
-        try:
-            exit_code = process.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            return ChildResult(process.pid, 78, "deadline")
+        exit_code = process.wait()
         worker_result = "retry_wait" if exit_code == 76 else None
         return ChildResult(process.pid, exit_code, worker_result)
 
@@ -1238,7 +1179,6 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
         wait_for_recovery=lambda run_id: wait_for_lease_recovery(
             authorized.database_path,
             run_id,
-            deadline_at=managed.deadline_at,
         ),
         audit=lambda run_id, _baseline: audit_real_study(
             authorized.database_path,
@@ -1246,8 +1186,6 @@ def main(argv=None, *, environ: Mapping[str, str] | None = None) -> int:
             target=authorized.target,
             query=authorized.query,
         ),
-        deadline_at=managed.deadline_at,
-        now=clock.now,
     )
     print(
         json.dumps(

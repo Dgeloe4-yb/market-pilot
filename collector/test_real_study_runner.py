@@ -45,7 +45,7 @@ def _target_200_environment(
             "deepseek_calls": 260,
             "deepseek_input_tokens": 3_000_000,
             "deepseek_output_tokens": 1_500_000,
-            "wall_clock_seconds": 1800,
+            "global_run_deadline": False,
         },
         "runtime_config_sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
         "pricing_snapshot": {
@@ -66,6 +66,34 @@ def _target_200_environment(
 
 
 class RealStudyAuthorizationTests(unittest.TestCase):
+    def test_legacy_wall_clock_manifest_cannot_authorize_continuous_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            collector_root = Path(folder)
+            local_root = collector_root / ".local"
+            local_root.mkdir()
+            query = "Approved public research query"
+            query_file = local_root / "approved-query.txt"
+            query_file.write_text(query, encoding="utf-8")
+            environment = _target_200_environment(query)
+            manifest = json.loads(
+                environment["MP_TARGET_200_REAL_STUDY_APPROVAL_MANIFEST"]
+            )
+            manifest["limits"].pop("global_run_deadline")
+            manifest["limits"]["wall_clock_seconds"] = 1800
+            environment["MP_TARGET_200_REAL_STUDY_APPROVAL_MANIFEST"] = json.dumps(
+                manifest, ensure_ascii=False, sort_keys=True
+            )
+
+            with self.assertRaisesRegex(AuthorizationError, "limits are invalid"):
+                authorize_request(
+                    collector_root=collector_root,
+                    query_file=query_file,
+                    target=200,
+                    approval_id="approved-once",
+                    environ=environment,
+                    ignored_path=lambda _path: True,
+                )
+
     def test_target_200_runner_rejects_legacy_smoke_approval_namespace(self):
         with tempfile.TemporaryDirectory() as folder:
             collector_root = Path(folder)
@@ -289,7 +317,7 @@ class RealStudyAuthorizationTests(unittest.TestCase):
 
 
 class RealStudyOrchestrationTests(unittest.TestCase):
-    def test_parent_deadline_stops_before_launching_another_child(self):
+    def test_parent_deadline_is_compatibility_metadata_and_does_not_stop_run(self):
         from datetime import datetime, timedelta, timezone
 
         with tempfile.TemporaryDirectory() as folder:
@@ -298,25 +326,82 @@ class RealStudyOrchestrationTests(unittest.TestCase):
             database.touch()
             authorized = self._authorized(root, database)
             started_at = datetime(2026, 7, 29, tzinfo=timezone.utc)
+            launches = []
+            statuses = iter(("answering", "report_ready", "report_ready"))
+
+            def launch(_run_id, interrupt_after):
+                launches.append("child")
+                self.assertEqual(interrupt_after, 1)
+                return ChildResult(123, CONTROLLED_RESTART_EXIT)
 
             result = orchestrate_run(
                 authorized,
                 submit=lambda _request: "run-deadline",
                 progress=lambda _run_id: RunProgress(
-                    "collecting", "collecting", 0, 0, 0
+                    (status := next(statuses)),
+                    status,
+                    1,
+                    1 if status == "report_ready" else 0,
+                    0,
                 ),
-                launch_child=lambda *_args: self.fail(
-                    "expired runner must not launch a child"
-                ),
-                call_snapshot=lambda _run_id: {},
+                launch_child=launch,
+                call_snapshot=lambda _run_id: {"run-deadline:response:P1": 1},
                 wait_for_recovery=lambda _run_id: None,
-                audit=lambda *_args: self.fail("expired runner is not accepted"),
+                audit=lambda *_args: {"status": "passed"},
                 deadline_at=started_at,
-                now=lambda: started_at + timedelta(seconds=1),
+                now=lambda: started_at + timedelta(minutes=120),
             )
 
-            self.assertEqual(result["status"], "incomplete")
-            self.assertEqual(result["reason"], "run_deadline_exhausted")
+            self.assertEqual(result["status"], "report_ready")
+            self.assertEqual(launches, ["child"])
+
+    def test_legacy_run_deadline_checkpoint_can_resume(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            database = root / "study.sqlite"
+            database.touch()
+            authorized = self._authorized(root, database)
+            run_id = "run-legacy-deadline"
+            run_dir = authorized.output_root / run_id
+            run_dir.mkdir(parents=True)
+            checkpoint = {
+                **authorized.persisted_metadata(),
+                "run_id": run_id,
+                "status": "incomplete",
+                "reason": "run_deadline_exhausted",
+                "deadline_at": "2026-07-29T00:30:00Z",
+                "processes": [],
+                "stages": [],
+                "restart": {
+                    "required": True,
+                    "requested": True,
+                    "completed": True,
+                    "before_calls": {},
+                },
+            }
+            (run_dir / "runner-checkpoint.json").write_text(
+                json.dumps(checkpoint), encoding="utf-8"
+            )
+            statuses = iter(("collecting", "report_ready", "report_ready"))
+
+            result = orchestrate_run(
+                authorized,
+                submit=lambda _request: run_id,
+                progress=lambda _run_id: RunProgress(
+                    (status := next(statuses)),
+                    status,
+                    1,
+                    1 if status == "report_ready" else 0,
+                    0,
+                ),
+                launch_child=lambda *_args: ChildResult(123, 0),
+                call_snapshot=lambda _run_id: {},
+                wait_for_recovery=lambda _run_id: None,
+                audit=lambda *_args: {"status": "passed"},
+            )
+
+            self.assertEqual(result["status"], "report_ready")
+            self.assertNotIn("reason", result)
 
     def test_promoted_database_directory_can_receive_first_runner_checkpoint(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -558,7 +643,7 @@ raise SystemExit(exit_code)
             self.assertEqual(launches, ["child"])
             self.assertEqual(result["reason"], "provider_unavailable")
 
-    def test_child_deadline_stops_with_deadline_reason(self):
+    def test_legacy_child_deadline_result_is_not_a_run_time_limit(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             database = root / "study.sqlite"
@@ -586,7 +671,7 @@ raise SystemExit(exit_code)
 
             self.assertEqual(launches, ["child"])
             self.assertEqual(result["status"], "incomplete")
-            self.assertEqual(result["reason"], "run_deadline_exhausted")
+            self.assertEqual(result["reason"], "worker_process_failed")
 
     def test_one_persona_can_restart_after_its_durable_answer_and_finish(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1041,7 +1126,7 @@ class FormalRuntimeWiringTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     [row[0] for row in con.execute("SELECT version FROM schema_migrations ORDER BY version")],
-                    [1, 2, 3, 4, 5, 6, 7, 8],
+                    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
                 )
             finally:
                 con.close()
@@ -1145,6 +1230,7 @@ class FormalRuntimeWiringTests(unittest.TestCase):
                 "run-lease",
                 sleep=sleep,
                 now=lambda: current[0],
+                deadline_at=start - timedelta(seconds=1),
             )
 
             self.assertEqual(waits, [2.0, 2.0, 1.0])
@@ -1233,7 +1319,7 @@ class FormalRuntimeWiringTests(unittest.TestCase):
             try:
                 self.assertEqual(
                     [row[0] for row in con.execute("SELECT version FROM schema_migrations ORDER BY version")],
-                    [1, 2, 3, 4, 5, 6, 7, 8],
+                    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
                 )
                 self.assertEqual(con.execute("SELECT COUNT(*) FROM study_runs").fetchone()[0], 1)
             finally:

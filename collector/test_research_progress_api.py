@@ -99,9 +99,10 @@ class ResearchProgressApiTests(unittest.TestCase):
             draft["id"],
             plan,
             f"progress-submit-{suffix}",
-            "production",
+            "integration",
             NOW,
             run_target_size=run_target_size,
+            allow_legacy_integration=True,
         )
 
     def _set_retry_wait(self, run_id: str, available_at: str):
@@ -291,6 +292,35 @@ class ResearchProgressApiTests(unittest.TestCase):
             "private.invalid",
         ):
             self.assertNotIn(forbidden, serialized)
+
+    def test_collecting_run_remains_live_after_more_than_two_hours(self):
+        owner_id, owner = self._user_client()
+        run = self._run(owner_id, run_target_size=200)
+        old_time = "2026-07-27T00:00:00+00:00"
+        con = db.connect()
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='collecting',"
+                "current_step='collecting',created_at=?,updated_at=? WHERE id=?",
+                (old_time, old_time, run["id"]),
+            )
+            con.execute(
+                "DELETE FROM study_progress_snapshots WHERE study_run_id=?",
+                (run["id"],),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        payload = owner.get(
+            f"/api/studies/{run['id']}/progress"
+        ).json()
+
+        self.assertEqual(payload["mode"], "live")
+        self.assertEqual(payload["operational_state"], "running")
+        self.assertEqual(payload["current_step_id"], "discover_content")
+        self.assertIsNone(payload["next_retry_at"])
+        self.assertIsNone(payload["action_required_code"])
 
     def test_missing_old_snapshot_is_rebuilt_once_with_exact_runtime_config(self):
         owner_id, owner = self._user_client()

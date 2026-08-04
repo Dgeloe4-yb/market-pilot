@@ -39,7 +39,6 @@ TERMINAL_STATUSES = ("report_ready", "cancelled", "failed")
 RESERVATION_REF_TYPE = "reservation_claim_epoch"
 ORPHANED_RESERVATION = "orphaned_reservation"
 REPORT_LOCALIZATION_STAGE = "report_localization"
-RUN_DEADLINE_STAGES = frozenset({"collecting"})
 RETRYABLE_PROVIDER_ERRORS = frozenset(
     {"timeout", "rate_limited", "provider_unavailable"}
 )
@@ -3974,21 +3973,6 @@ class StudyRepository:
             raise ValueError("reserved_input_tokens must be a non-negative integer")
         if type(reserved_output_tokens) is not int or reserved_output_tokens < 0:
             raise ValueError("reserved_output_tokens must be a non-negative integer")
-        if (
-            attempt_started_at is not None
-            and config.schema_version >= 3
-            and stage in RUN_DEADLINE_STAGES
-        ):
-            created = con.execute(
-                "SELECT created_at FROM study_runs WHERE id=?", (run_id,)
-            ).fetchone()
-            if created is None:
-                raise LookupError("run not found")
-            deadline = cls._datetime(created["created_at"]) + timedelta(
-                seconds=config.collection.time_limit_seconds
-            )
-            if cls._datetime(attempt_started_at) >= deadline:
-                raise ProviderBudgetExceeded("hard run time limit is exhausted")
         if provider == "tikhub":
             consumed = con.execute(
                 "SELECT COALESCE(SUM(CASE WHEN final_status='reserved' "

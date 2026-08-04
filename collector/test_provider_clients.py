@@ -1325,7 +1325,7 @@ class ProviderClientTests(unittest.TestCase):
             ))
         self.assertEqual(len(handler.requests), 0)
 
-    def test_run_deadline_blocks_provider_reservation_before_http(self):
+    def test_collecting_provider_reservation_ignores_total_run_age(self):
         limited = PipelineConfig.load(
             Path(__file__).parent / "config" / "realtime_pipeline.v3.json"
         )
@@ -1336,20 +1336,75 @@ class ProviderClientTests(unittest.TestCase):
                 "time_limit_seconds": 1,
             })),
         )
-        handler = SequenceHandler([load_fixture("search_page.json")])
-        client = REDnoteClient(
-            repository=self.repo,
-            config=limited,
-            study_run_id=self.run["id"],
-            stage="collecting",
-            http_client=http_client(handler),
-            api_key="fixture-tikhub-key",
-            now=lambda: later(NOW, 2),
-        )
+        model_response = {
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
 
-        with self.assertRaises(ProviderBudgetExceeded):
-            client.search_posts("deadline", None, "deadline:blocked")
-        self.assertEqual(len(handler.requests), 0)
+        for elapsed_minutes in (31, 60, 120):
+            with self.subTest(elapsed_minutes=elapsed_minutes):
+                attempt_time = later(NOW, elapsed_minutes * 60)
+                con = sqlite3.connect(self.db_path)
+                try:
+                    con.execute(
+                        "UPDATE study_runs SET lease_expires_at=? WHERE id=?",
+                        (later(attempt_time, 600), self.run["id"]),
+                    )
+                    con.commit()
+                finally:
+                    con.close()
+
+                rednote_handler = SequenceHandler(
+                    [load_fixture("search_page.json")]
+                )
+                rednote = REDnoteClient(
+                    repository=self.repo,
+                    config=limited,
+                    study_run_id=self.run["id"],
+                    stage="collecting",
+                    http_client=http_client(rednote_handler),
+                    api_key="fixture-tikhub-key",
+                    now=lambda value=attempt_time: value,
+                )
+                rednote.search_posts(
+                    "long runtime",
+                    None,
+                    f"long-runtime:tikhub:{elapsed_minutes}",
+                )
+
+                model_handler = SequenceHandler([model_response])
+                model = ModelClient(
+                    repository=self.repo,
+                    config=limited,
+                    study_run_id=self.run["id"],
+                    stage="collecting",
+                    http_client=http_client(model_handler),
+                    api_key="fixture-deepseek-key",
+                    now=lambda value=attempt_time: value,
+                )
+                model.generate_json(
+                    ModelRequest(
+                        call_key=f"long-runtime:deepseek:{elapsed_minutes}",
+                        operation="long_runtime",
+                        messages=({"role": "user", "content": "fixture"},),
+                        max_tokens=1,
+                        temperature=0.0,
+                    )
+                )
+
+                self.assertEqual(len(rednote_handler.requests), 1)
+                self.assertEqual(len(model_handler.requests), 1)
+
+        completed = rows(
+            self.db_path,
+            "SELECT provider,final_status FROM usage_ledger "
+            "WHERE operation IN ('search_posts','long_runtime') "
+            "ORDER BY provider,started_at",
+        )
+        self.assertEqual(len(completed), 6)
+        self.assertTrue(
+            all(row["final_status"] == "succeeded" for row in completed)
+        )
 
     def test_collection_deadline_does_not_block_downstream_model_stages(self):
         limited = PipelineConfig.load(

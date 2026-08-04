@@ -763,6 +763,32 @@ def build(
 
 
 class RealtimeCollectorV2ContractTests(unittest.TestCase):
+    def test_elapsed_wall_clock_does_not_stop_collection(self):
+        elapsed_times = {
+            31: "2026-07-28T08:31:00Z",
+            60: "2026-07-28T09:00:00Z",
+            120: "2026-07-28T10:00:00Z",
+        }
+
+        for elapsed_minutes, current_time in elapsed_times.items():
+            with self.subTest(elapsed_minutes=elapsed_minutes):
+                collector, ctx, _repo, rednote, *_rest = build(
+                    summaries=(),
+                    details={},
+                )
+                collector.clock = SimpleNamespace(
+                    now=lambda value=current_time: value
+                )
+
+                checkpoint = collector.collect(ctx)
+
+                self.assertNotEqual(checkpoint.stop_reason, "time_limit")
+                self.assertIn(
+                    checkpoint.stop_reason,
+                    {"evidence_exhausted", "sources_exhausted"},
+                )
+                self.assertEqual(len(rednote.calls), 1)
+
     @staticmethod
     def _open_due_circuit(state, provider):
         state["provider_circuit_state"][provider] = {
@@ -989,6 +1015,45 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
         self.assertEqual(
             [call[0] for call in rednote.calls], ["search_posts"]
+        )
+
+    def test_v4_source_exhaustion_at_one_hundred_ninety_nine_finishes_honestly(self):
+        collector, ctx, repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            target=200,
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["provisional_persona_ids"] = [
+            f"persona-{index}" for index in range(199)
+        ]
+        checkpoint["planner_exhausted"] = True
+        checkpoint["direction_state"]["direction-1"][
+            "source_exhausted"
+        ] = True
+        checkpoint["direction_history"][0]["status"] = "exhausted"
+        checkpoint["work_unit_state"]["search:direction-1:0"][
+            "status"
+        ] = "exhausted"
+        repo.candidates = {
+            f"account-{index}": {
+                "study_run_id": "run-1",
+                "filter_status": "accepted",
+                "accepted_persona_id": f"persona-{index}",
+            }
+            for index in range(199)
+        }
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(result.checkpoint.stop_reason, "evidence_exhausted")
+        self.assertEqual(len(result.checkpoint.provisional_persona_ids), 199)
+        self.assertEqual(rednote.calls, [])
+        self.assertEqual(
+            repo.checkpoints[-1][2]["stop_reason"],
+            "evidence_exhausted",
         )
 
     def test_v4_search_uses_rednote_logical_request_for_ledger_replay(self):
@@ -3201,6 +3266,44 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
                         missing,
                         expected_direction_ids=("direction-1",),
                     )
+
+    def test_legacy_v3_time_limit_checkpoint_is_readable_and_resumes_active(self):
+        collector, ctx, *_rest = build(summaries=(), details={})
+        payload = {
+            "schema_version": 3,
+            "direction_state": {
+                "direction-1": {
+                    "search_cursor": None,
+                    "search_pages": 0,
+                    "processed_post_ids": [],
+                    "provider_calls": 0,
+                    "usable_unique_personas": 0,
+                    "source_exhausted": False,
+                }
+            },
+            "post_state": {},
+            "observed_account_ids": [],
+            "candidate_profile_state": {},
+            "provisional_persona_ids": [],
+            "processed_post_count": 0,
+            "comment_page_count": 0,
+            "provider_calls_made": 0,
+            "model_calls_made": 0,
+            "recoverable_content_failure_count": 0,
+            "safe_source_observation_count": 0,
+            "stop_reason": "time_limit",
+            "started_at": NOW,
+        }
+
+        checkpoint = CollectionCheckpoint.from_dict(
+            payload,
+            expected_direction_ids=("direction-1",),
+        )
+        ctx.run["step"]["checkpoint"] = payload
+        resumed = collector._restore_state(ctx, collector._directions())
+
+        self.assertEqual(checkpoint.stop_reason, "time_limit")
+        self.assertIsNone(resumed["stop_reason"])
 
     def test_invalid_search_closes_only_that_direction_and_continues_next(self):
         invalid = ProviderError(

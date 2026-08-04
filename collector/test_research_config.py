@@ -183,9 +183,9 @@ checks = [
         True,
     ),
     check(
-        "v3 bounded-frontier config has a new claim version",
+        "v3 continuous-run config has a new claim version",
         getattr(v3_cfg, "config_version", None),
-        "realtime-pipeline-v3-bounded-frontier-1",
+        "realtime-pipeline-v3-continuous-run-1",
     ),
     check(
         "v3 first pass fetches one comment page",

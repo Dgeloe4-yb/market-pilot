@@ -605,6 +605,103 @@ def run_tests():
         check("restart after completed checkpoint", resumed_worker.run_once(), "completed")
         check("completed handler is skipped", resumed_calls, ["screening"])
 
+        checkpoint_crash_path = allocate_database(temp_root)
+        db_paths.append(checkpoint_crash_path)
+        checkpoint_crash_first = StudyRepository(checkpoint_crash_path)
+        checkpoint_crash_run = create_run(
+            checkpoint_crash_first,
+            "final-checkpoint-before-step-transition",
+        )
+        checkpoint_crash_first.claim_next("checkpoint-crash-first", NOW, 2)
+        final_collection_checkpoint = {
+            "schema_version": 4,
+            "stop_reason": "evidence_exhausted",
+            "planner_exhausted": True,
+        }
+        checkpoint_crash_first.save_step_checkpoint(
+            checkpoint_crash_run["id"],
+            "collecting",
+            final_collection_checkpoint,
+            later(NOW, 1),
+        )
+        checkpoint_crash_seen = []
+
+        def finish_durable_collection(context):
+            checkpoint_crash_seen.append(context.run["step"]["checkpoint"])
+            return StepResult(context.run["step"]["checkpoint"], "screening")
+
+        checkpoint_crash_worker = ResearchWorker(
+            StudyRepository(checkpoint_crash_path),
+            config(),
+            {"collecting": finish_durable_collection},
+            "checkpoint-crash-second",
+            FrozenClock(later(NOW, 3)),
+        )
+        check(
+            "restart after final checkpoint before step transition",
+            checkpoint_crash_worker.run_once(),
+            "completed",
+        )
+        check(
+            "restart receives exact final collecting checkpoint",
+            checkpoint_crash_seen,
+            [final_collection_checkpoint],
+        )
+        check(
+            "final checkpoint restart activates screening",
+            fetch_one(
+                checkpoint_crash_path,
+                "SELECT status,current_step FROM study_runs WHERE id=?",
+                (checkpoint_crash_run["id"],),
+            ),
+            {"status": "screening", "current_step": "screening"},
+        )
+
+        duplicate_path = allocate_database(temp_root)
+        db_paths.append(duplicate_path)
+        duplicate_repo = StudyRepository(duplicate_path)
+        duplicate_run = create_run(duplicate_repo, "late-collecting-completion")
+        duplicate_repo.claim_next("duplicate-worker", NOW, 10)
+        stale_claim = duplicate_repo._claim_tokens[duplicate_run["id"]]
+        duplicate_repo.complete_step(
+            duplicate_run["id"],
+            "collecting",
+            {"cursor": "canonical"},
+            "screening",
+            later(NOW, 1),
+        )
+        duplicate_repo._claim_tokens[duplicate_run["id"]] = stale_claim
+        duplicate_rejected = False
+        try:
+            duplicate_repo.complete_step(
+                duplicate_run["id"],
+                "collecting",
+                {"cursor": "late-stale-result"},
+                "screening",
+                later(NOW, 2),
+            )
+        except LeaseOwnershipError:
+            duplicate_rejected = True
+        check(
+            "late duplicate collecting completion is rejected",
+            duplicate_rejected,
+            True,
+        )
+        check(
+            "late duplicate keeps screening active",
+            fetch_one(
+                duplicate_path,
+                "SELECT status,current_step FROM study_runs WHERE id=?",
+                (duplicate_run["id"],),
+            ),
+            {"status": "screening", "current_step": "screening"},
+        )
+        check(
+            "late duplicate cannot overwrite canonical collecting checkpoint",
+            duplicate_repo.get_step(duplicate_run["id"], "collecting")["checkpoint"],
+            {"cursor": "canonical"},
+        )
+
         retry_path = allocate_database(temp_root)
         db_paths.append(retry_path)
         retry_first = StudyRepository(retry_path)
