@@ -587,6 +587,11 @@ def _read_registered_creation_intent(
         expected_confirmed_plan["required_persona_ids"] = plan.get(
             "required_persona_ids"
         )
+        research_question = plan.get("research_question")
+        legacy_question = plan.get("question")
+        plan_question = (
+            research_question if research_question is not None else legacy_question
+        )
         expected_core_digest = _canonical_digest(
             "study_creation_intent_core:v1", _creation_intent_core(value)
         )
@@ -598,7 +603,12 @@ def _read_registered_creation_intent(
             or _plain_digest(plan) != value["plan_digest"]
             or _plain_digest(config) != value["config_digest"]
             or _text_digest(str(value["query_text"])) != value["query_digest"]
-            or plan.get("question") != value["query_text"]
+            or plan_question != value["query_text"]
+            or (
+                research_question is not None
+                and legacy_question is not None
+                and research_question != legacy_question
+            )
             or plan.get("output_locale") != value["locale"]
             or config.get("config_version") != plan.get("config_version")
             or config.get("pipeline_schema_version") != 5

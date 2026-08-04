@@ -41,7 +41,7 @@ from .query_planner import (
 )
 from .rednote_client import REDnoteClient
 from .repository import FrozenPlanMismatch
-from .resilience import closed_circuit
+from .resilience import closed_circuit, next_retry_at
 from .reporting import (
     ReportComposer,
     _synthesis_checkpoint,
@@ -88,7 +88,7 @@ def _restore_planner_retry_checkpoint(value: Any) -> int:
         raise ValueError("planner retry checkpoint kind is invalid")
     retry_cycle = value["retry_cycle"]
     codes = value["validation_codes"]
-    if type(retry_cycle) is not int or retry_cycle < 1:
+    if type(retry_cycle) is not int or retry_cycle < 0:
         raise ValueError("planner retry cycle is invalid")
     if (
         not isinstance(codes, list)
@@ -487,9 +487,9 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         raise TypeError("deps must be HandlerDependencies")
 
     def collecting(ctx: StepContext) -> StepResult:
-        if ctx.config.schema_version != 3:
+        if ctx.config.schema_version not in {3, 5}:
             raise FrozenPlanMismatch(
-                "legacy realtime runs are read-only and cannot use the v3 scheduler"
+                "unsupported realtime schema is read-only and cannot use the scheduler"
             )
         _assert_config_version(ctx)
         if ctx.repo is not deps.repository:
@@ -613,9 +613,9 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         return StepResult(final_envelope, "screening")
 
     def screening(ctx: StepContext) -> StepResult:
-        if ctx.config.schema_version != 3:
+        if ctx.config.schema_version not in {3, 5}:
             raise FrozenPlanMismatch(
-                "legacy realtime runs are read-only and cannot use the v3 scheduler"
+                "unsupported realtime schema is read-only and cannot use the scheduler"
             )
         _assert_config_version(ctx)
         if ctx.repo is not deps.repository:
@@ -741,7 +741,20 @@ def build_handlers(deps: HandlerDependencies) -> dict[str, StepHandler]:
         if summary.pending_count:
             if deps.repository.is_cancel_requested(ctx.run["id"]):
                 return StepResult(checkpoint, "synthesizing")
-            raise ValueError("answering completed with pending responses")
+            step = ctx.run.get("step") or {}
+            attempt_count = step.get("attempt_count", 0)
+            if type(attempt_count) is not int or attempt_count < 0:
+                raise ValueError("answering attempt count is invalid")
+            raise StepRetry(
+                "source_temporarily_unavailable",
+                checkpoint,
+                next_retry_at(
+                    deps.clock.now(),
+                    attempt_count + 1,
+                    None,
+                    ctx.config.resilience,
+                ),
+            )
         if summary.success_count == 0:
             raise StepFailure("no_successful_response", checkpoint)
         return StepResult(checkpoint, "synthesizing")

@@ -1078,9 +1078,13 @@ class QueryPlanner:
                     raise
                 validation_codes.append("invalid_field_type")
                 continue
+            plan_data = result.data
+            if isinstance(plan_data, dict):
+                plan_data = dict(plan_data)
+                plan_data["research_question"] = query
             try:
                 return _project_v2_plan(
-                    result.data,
+                    plan_data,
                     query,
                     self.max_directions,
                     self.max_persona_dimensions,

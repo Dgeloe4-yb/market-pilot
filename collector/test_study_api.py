@@ -272,6 +272,30 @@ class StudyApiTests(unittest.TestCase):
             int(runtime.valid_persona_limit),
         )
 
+    def test_v3_integration_confirms_without_v5_budget_authority(self):
+        user_id, client = self._user_client()
+        ready = self._ready_draft(user_id, "v3 local integration")
+        runtime = PipelineConfig.load()
+
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies,
+            "_open_creation_authority",
+            side_effect=BudgetAuthorityError("v5 authority is unavailable"),
+        ):
+            response = self._confirm(
+                client,
+                ready["id"],
+                "client-submit-v3-integration-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(201, response.status_code, response.json())
+        run = self.repo.get_run_for_user(user_id, response.json()["id"])
+        self.assertEqual("queued", run["status"])
+        self.assertEqual("integration", run["execution_mode"])
+
     def test_integration_confirm_uses_creation_saga_and_never_legacy_confirm(self):
         user_id, client = self._user_client()
         plan = dict(PLAN)

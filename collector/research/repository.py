@@ -903,8 +903,12 @@ class StudyRepository:
         required_persona_ids=(),
         required_persona_limit=None,
         run_target_size=None,
+        allow_legacy_integration=False,
     ) -> dict:
-        if execution_mode != "fixture":
+        legacy_integration_allowed = (
+            execution_mode == "integration" and allow_legacy_integration is True
+        )
+        if execution_mode != "fixture" and not legacy_integration_allowed:
             raise InvalidTransition(
                 "non-fixture Study creation requires the v5 creation saga"
             )
@@ -1071,10 +1075,20 @@ class StudyRepository:
         plan_digest = _text_digest(plan_json)
         config_json = _canonical_json(config_snapshot)
         config_digest = _text_digest(config_json)
-        query_text = plan.get("question")
+        research_question = plan.get("research_question")
+        legacy_question = plan.get("question")
+        if (
+            research_question is not None
+            and legacy_question is not None
+            and research_question != legacy_question
+        ):
+            raise FrozenPlanError("submitted plan has conflicting research questions")
+        query_text = (
+            research_question if research_question is not None else legacy_question
+        )
         locale = plan.get("output_locale")
         if not isinstance(query_text, str) or not query_text.strip():
-            raise FrozenPlanError("submitted plan requires question")
+            raise FrozenPlanError("submitted plan requires research_question")
         if not isinstance(locale, str) or not locale.strip():
             raise FrozenPlanError("submitted plan requires output_locale")
         canonical_run_path = str(Path(self.db_path).resolve())

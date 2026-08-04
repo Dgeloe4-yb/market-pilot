@@ -4,7 +4,11 @@ import {
   ResearchApiError,
   resolveResearchExecutionMode,
 } from './api.js'
-import { initialStudyState, studyReducer } from './studyState.js'
+import {
+  initialStudyState,
+  researchQuestionForStudy,
+  studyReducer,
+} from './studyState.js'
 
 const READY_PLAN = {
   research_question: 'How do REDnote users evaluate an EV?',
@@ -20,6 +24,18 @@ assert.equal(state.phase, 'idle')
 const restored = studyReducer(state, { type: 'RUN_RESTORED', runId: 'run_existing' })
 assert.equal(restored.phase, 'loading_run')
 assert.equal(restored.runId, 'run_existing')
+const restoredWithQuestion = studyReducer(restored, {
+  type: 'STATUS',
+  payload: {
+    id: 'run_existing',
+    status: 'collecting',
+    research_question: 'What do people need from sleep treatment?',
+  },
+})
+assert.equal(
+  researchQuestionForStudy(restoredWithQuestion, ''),
+  'What do people need from sleep treatment?',
+)
 
 state = studyReducer(state, {
   type: 'PREFLIGHT_READY',

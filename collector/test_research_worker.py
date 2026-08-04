@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -1550,12 +1551,22 @@ def run_tests():
         prior_app_db = os.environ.get("APP_DB")
         os.environ["APP_DB"] = cli_path
         try:
-            cli_exit = worker_main(["--once"])
+            with mock.patch.object(
+                PipelineConfig,
+                "load_runtime",
+                wraps=PipelineConfig.load_runtime,
+            ) as runtime_config_loader:
+                cli_exit = worker_main(["--once"])
         finally:
             if prior_app_db is None:
                 os.environ.pop("APP_DB", None)
             else:
                 os.environ["APP_DB"] = prior_app_db
+        check(
+            "CLI loads the runtime-selected pipeline config",
+            runtime_config_loader.call_count,
+            1,
+        )
         check("complete production registry runs through CLI", cli_exit, 0)
         check("real handler fails closed without completed screening assets", fetch_one(
             cli_path,

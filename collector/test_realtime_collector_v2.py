@@ -270,6 +270,18 @@ class FakeRepository:
     ):
         self.checkpoints.append((run_id, step_name, checkpoint, now))
 
+    def list_collection_asset_ids(self, run_id):
+        return {
+            "observation_ids": [],
+            "persona_ids": sorted(
+                row["accepted_persona_id"]
+                for row in self.candidates.values()
+                if row["study_run_id"] == run_id
+                and row["filter_status"] == "accepted"
+                and row["accepted_persona_id"] is not None
+            ),
+        }
+
     def record_study_candidate(
         self,
         run_id,
@@ -923,7 +935,7 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
 
     def test_v4_stops_at_exactly_two_hundred_before_any_external_call(self):
-        collector, ctx, _repo, rednote, *_ = build(
+        collector, ctx, repo, rednote, *_ = build(
             summaries=(),
             details={},
             target=200,
@@ -932,6 +944,14 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         checkpoint["provisional_persona_ids"] = [
             f"persona-{index}" for index in range(200)
         ]
+        repo.candidates = {
+            f"account-{index}": {
+                "study_run_id": "run-1",
+                "filter_status": "accepted",
+                "accepted_persona_id": f"persona-{index}",
+            }
+            for index in range(200)
+        }
         ctx.run["step"]["checkpoint"] = checkpoint
 
         result = collector.collect(ctx)
@@ -939,6 +959,37 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         self.assertEqual(result.disposition, "target_reached")
         self.assertEqual(result.checkpoint.stop_reason, "target_reached")
         self.assertEqual(rednote.calls, [])
+
+    def test_v4_target_reconciles_durable_accepted_personas_before_stopping(self):
+        collector, ctx, repo, rednote, *_ = build(
+            summaries=(),
+            details={},
+            target=200,
+        )
+        checkpoint = valid_v4_checkpoint()
+        checkpoint["provisional_persona_ids"] = [
+            f"persona-{index}" for index in range(200)
+        ]
+        checkpoint["planner_exhausted"] = True
+        repo.candidates = {
+            f"account-{index}": {
+                "study_run_id": "run-1",
+                "filter_status": "accepted",
+                "accepted_persona_id": f"persona-{index}",
+            }
+            for index in range(199)
+        }
+        ctx.run["step"]["checkpoint"] = checkpoint
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(
+            len(result.checkpoint.provisional_persona_ids), 199
+        )
+        self.assertEqual(
+            [call[0] for call in rednote.calls], ["search_posts"]
+        )
 
     def test_v4_search_uses_rednote_logical_request_for_ledger_replay(self):
         collector, ctx, repo, _rednote, *_ = build(
@@ -2339,6 +2390,70 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             "ready",
         )
 
+    def test_later_invalid_profile_does_not_downgrade_usable_persona(self):
+        pages = {
+            ("post-1", None): CommentPageDTO(
+                "rednote",
+                "post-1",
+                (comment("comment-1", "post-1", "acct-1", "first signal"),),
+                "page-2",
+                True,
+                NOW,
+            ),
+            ("post-1", "page-2"): CommentPageDTO(
+                "rednote",
+                "post-1",
+                (comment("comment-2", "post-1", "acct-1", "new signal"),),
+                None,
+                False,
+                NOW,
+            ),
+        }
+        collector, ctx, repo, _rednote, evidence, *_ = build(
+            summaries=(),
+            details={},
+            comment_pages=pages,
+            target=200,
+        )
+        self._seed_comment_post_context(evidence)
+        state, first_page_work = self._comment_resume_state(
+            pages=0,
+            usable=0,
+            cursor=None,
+            work_status="ready",
+        )
+        state["post_state"]["post-1"]["last_page_gain"] = 0
+
+        collector._execute_v4_work(
+            ctx, state, first_page_work, target=200
+        )
+        first_profile_work = self._pending_profiles(state)[0]["work_unit_id"]
+        collector._execute_v4_work(
+            ctx, state, first_profile_work, target=200
+        )
+        second_page_work = "comments:direction-1:post-1:1"
+        collector._execute_v4_work(
+            ctx, state, second_page_work, target=200
+        )
+        collector.candidate_profile_service = OutcomeProfiler(
+            repo, "ambiguous"
+        )
+        second_profile_work = self._pending_profiles(state)[0]["work_unit_id"]
+
+        collector._execute_v4_work(
+            ctx, state, second_profile_work, target=200
+        )
+
+        self.assertEqual(
+            repo.candidates["acct-1"]["filter_status"], "accepted"
+        )
+        self.assertEqual(
+            state["candidate_profile_state"]["acct-1"]["status"], "usable"
+        )
+        self.assertEqual(
+            state["provisional_persona_ids"], ["persona:acct-1"]
+        )
+
     def test_first_page_waits_for_author_and_comment_profiles_before_rotation(self):
         detail = post("post-1", "author-1", "author expression")
         page = CommentPageDTO(
@@ -2799,6 +2914,14 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         state["provisional_persona_ids"] = [
             f"persona:existing-{index}" for index in range(199)
         ]
+        repo.candidates = {
+            f"existing-{index}": {
+                "study_run_id": "run-1",
+                "filter_status": "accepted",
+                "accepted_persona_id": f"persona:existing-{index}",
+            }
+            for index in range(199)
+        }
         state["work_unit_state"]["search:direction-1:0"][
             "status"
         ] = "completed"

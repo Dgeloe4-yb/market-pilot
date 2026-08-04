@@ -79,6 +79,10 @@ export function initialStudyState(locale = 'en') {
   }
 }
 
+export function researchQuestionForStudy(state, prompt = '') {
+  return state?.plan?.research_question || state?.study?.research_question || prompt
+}
+
 function draftState(state, draft) {
   const phases = {
     source_confirmation_required: 'source_confirmation',

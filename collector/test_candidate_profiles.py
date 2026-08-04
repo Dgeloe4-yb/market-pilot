@@ -932,6 +932,36 @@ class CandidateProfileTests(unittest.TestCase):
             ),
         )
 
+    def test_numeric_confidence_with_own_evidence_is_normalized(self):
+        candidate = packet(
+            "candidate-numeric-confidence",
+            "acct-numeric-confidence",
+            "ev-numeric-confidence",
+            "I prefer warm lighting and wooden tables",
+        )
+        raw = model_profile(candidate.candidate_id)
+        raw["dimension_values"][0] = dimension_value(
+            "stance",
+            value="prefers warm lighting and wooden tables",
+            status="evidenced",
+            confidence=0.7,
+            evidence_refs=("ev-numeric-confidence",),
+        )
+
+        result = self.canonicalize(candidate, raw)
+
+        self.assertIsInstance(result, CandidateProfile)
+        value = self.values_by_key(result)["stance"]
+        self.assertEqual(
+            (value.status, value.value, value.confidence, value.evidence_refs),
+            (
+                "evidenced",
+                "prefers warm lighting and wooden tables",
+                "medium",
+                ("ev-numeric-confidence",),
+            ),
+        )
+
     def test_explicit_status_with_foreign_evidence_degrades_to_na(self):
         candidate = packet(
             "candidate-explicit-foreign",
@@ -1196,6 +1226,31 @@ class CandidateProfileTests(unittest.TestCase):
         self.assertIn(
             'Never return "explicit", "implicit", "inferred", "unsupported", '
             '"not_supported", or "not_mentioned" as a status',
+            prompt,
+        )
+        dimension_schema = (
+            model.requests[0]
+            .json_schema["properties"]["profiles"]["items"]
+            ["properties"]["dimension_values"]["items"]["properties"]
+        )
+        self.assertEqual(
+            dict(dimension_schema["status"]),
+            {"type": "string", "enum": ("evidenced", "NA")},
+        )
+        self.assertEqual(
+            dict(dimension_schema["confidence"]),
+            {"type": "string", "enum": ("low", "medium", "high")},
+        )
+        self.assertEqual(
+            dimension_schema["evidence_refs"]["type"],
+            "array",
+        )
+        self.assertEqual(
+            dict(dimension_schema["evidence_refs"]["items"]),
+            {"type": "string"},
+        )
+        self.assertIn(
+            'confidence must be exactly "low", "medium", or "high"',
             prompt,
         )
 

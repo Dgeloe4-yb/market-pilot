@@ -150,6 +150,15 @@ class QueryPlannerV2Tests(unittest.TestCase):
             self.assertLessEqual(len(direction.keyword), 20)
             self.assertLessEqual(len(direction.keyword.split()), 4)
 
+    def test_plan_uses_frozen_question_when_model_echo_changes_punctuation(self):
+        payload = valid_payload()
+        payload["research_question"] = QUESTION + "\u3002"
+        planner, _client = self.planner(payload)
+
+        plan = planner.plan(QUESTION, "zh-CN")
+
+        self.assertEqual(plan.research_question, QUESTION)
+
     def test_planner_persists_generic_dynamic_dimensions(self):
         planner, _client = self.planner()
         plan = planner.plan(QUESTION, "zh-CN")

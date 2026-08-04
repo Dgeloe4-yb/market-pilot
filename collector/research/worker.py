@@ -489,7 +489,7 @@ def _load_handler_registry(config, *, repo=None, clock=None):
 
 
 def _build_worker(handler_registry=None) -> ResearchWorker:
-    pipeline_config = PipelineConfig.load()
+    pipeline_config = PipelineConfig.load_runtime()
     from api import db
 
     db.init_db()

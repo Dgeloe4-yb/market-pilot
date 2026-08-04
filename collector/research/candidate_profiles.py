@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -123,6 +124,21 @@ def _na_dimension(
     return DimensionValue(dimension.key, None, "NA", "low", ())
 
 
+def _canonical_confidence(raw: Any) -> Literal["low", "medium", "high"] | None:
+    if isinstance(raw, str) and raw in {"low", "medium", "high"}:
+        return raw
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = float(raw)
+    if not math.isfinite(value) or value < 0 or value > 1:
+        return None
+    if value < 0.4:
+        return "low"
+    if value < 0.8:
+        return "medium"
+    return "high"
+
+
 def _candidate_quality(packet: CandidateEvidencePacket) -> tuple[str, str]:
     own_texts = tuple(
         packet.evidence_text_by_ref[ref]
@@ -168,8 +184,8 @@ def _canonical_dimension(
         not isinstance(ref, str) or not ref for ref in refs
     ) or len(refs) != len(set(refs)):
         return _na_dimension(dimension)
-    confidence = raw.get("confidence")
-    if confidence not in {"low", "medium", "high"}:
+    confidence = _canonical_confidence(raw.get("confidence"))
+    if confidence is None:
         return _na_dimension(dimension)
     if status == "NA":
         if raw.get("value") is None and not refs:
@@ -351,9 +367,18 @@ _PROFILE_SCHEMA = {
                             "properties": {
                                 "dimension_key": {"type": "string"},
                                 "value": {},
-                                "status": {},
-                                "confidence": {},
-                                "evidence_refs": {},
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["evidenced", "NA"],
+                                },
+                                "confidence": {
+                                    "type": "string",
+                                    "enum": ["low", "medium", "high"],
+                                },
+                                "evidence_refs": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
                             },
                             "additionalProperties": False,
                         },
@@ -520,6 +545,7 @@ class CandidateProfileBatchService:
                         "must be exactly \"evidenced\" or \"NA\". Never return "
                         "\"explicit\", \"implicit\", \"inferred\", \"unsupported\", "
                         "\"not_supported\", or \"not_mentioned\" as a status. Use "
+                        "confidence must be exactly \"low\", \"medium\", or \"high\". "
                         "NA with null value, low confidence, and no Evidence refs "
                         "when the candidate's own expression does not directly "
                         "support a value. Every evidenced value must cite only "

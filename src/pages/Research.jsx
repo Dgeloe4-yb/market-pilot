@@ -24,6 +24,7 @@ import {
 } from '../research/progressArtifactsState.js'
 import { useStudyProgress } from '../research/useStudyProgress.js'
 import { useStudyRun } from '../research/useStudyRun.js'
+import { researchQuestionForStudy } from '../research/studyState.js'
 
 const KNOWN_ERRORS = new Set(['invalid_response', 'network_error', 'no_valid_persona', 'no_successful_response'])
 
@@ -55,7 +56,7 @@ export default function Research({ replay = null, localization = null, onRetryLo
   const localizationState = replay ? localization : localized.detail?.localization
   const retryLocalization = replay ? onRetryLocalization : localized.retry
   const localizationMessage = localizationCopy(localizationState?.status, locale)
-  const planQuestion = state.plan?.research_question || prompt
+  const planQuestion = researchQuestionForStudy(state, prompt)
   const isPlanning = ['idle', 'preflight', 'source_confirmation', 'source_declined', 'plan_ready'].includes(state.phase)
   const [personas, setPersonas] = useState([])
   const [libraryLoading, setLibraryLoading] = useState(false)

@@ -27,7 +27,11 @@ from research.collector_service import (
 from research.config import PipelineConfig
 from research.evidence import EvidenceService
 from research.errors import ProviderError
-from research.handlers import HandlerDependencies, build_handlers
+from research.handlers import (
+    HandlerDependencies,
+    _restore_planner_retry_checkpoint,
+    build_handlers,
+)
 from research.model_client import ModelClient
 from research.personas import PersonaService
 from research.pipeline import (
@@ -66,6 +70,20 @@ class FixedClock:
 
     def now(self):
         return self.value
+
+
+class PlannerRetryCheckpointTests(unittest.TestCase):
+    def test_cached_initial_cycle_is_a_valid_recovery_checkpoint(self):
+        retry_cycle = _restore_planner_retry_checkpoint(
+            {
+                "schema_version": 1,
+                "kind": "query_planner_retry",
+                "retry_cycle": 0,
+                "validation_codes": ["invalid_field_type"] * 3,
+            }
+        )
+
+        self.assertEqual(retry_cycle, 0)
 
 
 class CountingPlanner:
@@ -341,6 +359,83 @@ def context(repo, run, config, checkpoint=None, plan=PLAN):
     current = dict(run)
     current["step"] = {"checkpoint": checkpoint}
     return StepContext(current, plan, config, repo, "worker-m2")
+
+
+class V5HandlerCompatibilityTests(unittest.TestCase):
+    def test_v5_runtime_can_collect_and_continue_to_screening(self):
+        class FakeRepository:
+            def __init__(self):
+                self.steps = {}
+
+            def save_persona_dimension_schema(self, *_args):
+                return None
+
+            def save_step_checkpoint(
+                self, _run_id, step_name, checkpoint, _now
+            ):
+                self.steps[step_name] = {
+                    "status": "in_progress",
+                    "checkpoint": checkpoint,
+                }
+
+            def get_step(self, _run_id, step_name):
+                return self.steps.get(step_name)
+
+            def list_collection_asset_ids(self, _run_id):
+                return {"observation_ids": [], "persona_ids": []}
+
+            def validate_collection_assets(
+                self, _run_id, observation_ids, persona_ids, _now
+            ):
+                return {
+                    "observation_ids": observation_ids,
+                    "persona_ids": persona_ids,
+                    "observation_count": len(observation_ids),
+                    "persona_count": len(persona_ids),
+                }
+
+        config = replace(PipelineConfig.load(), schema_version=5)
+        repo = FakeRepository()
+        planner = CountingPlanner()
+        final = initial_checkpoint(stop_reason="evidence_exhausted")
+        handlers = build_handlers(
+            HandlerDependencies(
+                repository=repo,
+                clock=FixedClock(),
+                model_client_factory=lambda _run_id, _stage: object(),
+                rednote_client_factory=lambda _run_id, _stage: object(),
+                query_planner_factory=lambda _model, _run_id: planner,
+                evidence_service_factory=lambda: object(),
+                persona_service_factory=lambda: object(),
+                collector_factory=lambda **_kwargs: RecordingCollector(final),
+            )
+        )
+        run = {
+            "id": "v5-handler-run",
+            "status": "collecting",
+            "current_step": "collecting",
+            "execution_mode": "integration",
+            "config_version": config.config_version,
+        }
+
+        collected = handlers["collecting"](
+            context(repo, run, config)
+        )
+        self.assertEqual(collected.next_status, "screening")
+        repo.steps["collecting"] = {
+            "status": "completed",
+            "checkpoint": collected.checkpoint,
+        }
+        screening_run = {
+            **run,
+            "status": "screening",
+            "current_step": "screening",
+        }
+
+        screened = handlers["screening"](
+            context(repo, screening_run, config)
+        )
+        self.assertEqual(screened.next_status, "building_panel")
 
 
 class HandlerContractTests(unittest.TestCase):

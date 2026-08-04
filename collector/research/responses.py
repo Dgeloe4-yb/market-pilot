@@ -17,7 +17,7 @@ from answer import (
 )
 
 from .errors import ProviderError
-from .model_client import ModelRequest, ModelResult
+from .model_client import RETRYABLE_PROVIDER_ERRORS, ModelRequest, ModelResult
 
 
 @dataclass(frozen=True)
@@ -216,7 +216,24 @@ class ResponseService:
         )
 
     @staticmethod
-    def _request_for_member(ctx, member: _Member) -> ModelRequest:
+    def _retry_wait(member: _Member, error: ProviderError) -> PersonaResponseResult:
+        return PersonaResponseResult(
+            response_status="retry_wait",
+            response_text=None,
+            confidence=None,
+            evidence_refs=(),
+            uncertainty=None,
+            dynamic_viewpoint_tags=(),
+            persona_type=member.persona_type,
+            error_code=error.code,
+        )
+
+    @staticmethod
+    def _request_for_member(
+        ctx, member: _Member, *, retry_cycle: int = 0
+    ) -> ModelRequest:
+        if type(retry_cycle) is not int or retry_cycle < 0:
+            raise ValueError("response retry cycle must be a non-negative integer")
         profile = json.loads(member.profile_json)
         if not isinstance(profile, dict):
             raise ValueError("persona profile must be a JSON object")
@@ -236,11 +253,14 @@ class ResponseService:
             persona_dimension_schema=member.dimension_schema,
             persona_dimension_values=member.dimension_values,
         )
+        call_key = (
+            f"{ctx.run['id']}:response:{member.panel_member_id}:"
+            f"{member.persona_version_id}"
+        )
+        if retry_cycle:
+            call_key += f":cycle:{retry_cycle}:v3"
         return ModelRequest(
-            call_key=(
-                f"{ctx.run['id']}:response:{member.panel_member_id}:"
-                f"{member.persona_version_id}"
-            ),
+            call_key=call_key,
             operation="persona_response",
             messages=tuple(messages),
             max_tokens=ctx.config.model.response_max_tokens,
@@ -266,7 +286,31 @@ class ResponseService:
         except Exception as error:
             if ctx.repo.is_cancel_requested(ctx.run["id"]):
                 return None
+            if isinstance(error, ProviderError) and error.retryable:
+                return self._retry_wait(member, error)
             return self._technical_failure(member, error)
+
+    @staticmethod
+    def _requeue_retryable_failures(con, run_id: str, panel_snapshot_id: str, now: str):
+        placeholders = ",".join("?" for _ in RETRYABLE_PROVIDER_ERRORS)
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            con.execute(
+                "UPDATE persona_responses SET response_status='retry_wait',updated_at=? "
+                "WHERE study_run_id=? AND panel_snapshot_id=? "
+                "AND response_status='technical_failure' "
+                f"AND error_code IN ({placeholders})",
+                (
+                    now,
+                    run_id,
+                    panel_snapshot_id,
+                    *sorted(RETRYABLE_PROVIDER_ERRORS),
+                ),
+            )
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
 
     def _persist_outcome(self, con, run_id, panel_snapshot_id, member, outcome, now):
         con.execute("BEGIN IMMEDIATE")
@@ -360,24 +404,36 @@ class ResponseService:
             )
             now = _time(self.now())
             self._ensure_pending_rows(con, run_id, panel_snapshot_id, members, now)
+            self._requeue_retryable_failures(
+                con, run_id, panel_snapshot_id, _time(self.now())
+            )
             states = {
-                row["panel_member_id"]: row["response_status"]
+                row["panel_member_id"]: {
+                    "response_status": row["response_status"],
+                    "attempt_count": row["attempt_count"],
+                }
                 for row in con.execute(
-                    "SELECT panel_member_id,response_status FROM persona_responses "
+                    "SELECT panel_member_id,response_status,attempt_count "
+                    "FROM persona_responses "
                     "WHERE study_run_id=? AND panel_snapshot_id=?",
                     (run_id, panel_snapshot_id),
                 ).fetchall()
             }
             pending = [
                 member for member in members
-                if states.get(member.panel_member_id) in {"pending", "retry_wait"}
+                if states.get(member.panel_member_id, {}).get("response_status")
+                in {"pending", "retry_wait"}
             ]
             prepared = []
             for member in pending:
                 if ctx.repo.is_cancel_requested(run_id):
                     break
                 try:
-                    request = self._request_for_member(ctx, member)
+                    request = self._request_for_member(
+                        ctx,
+                        member,
+                        retry_cycle=states[member.panel_member_id]["attempt_count"],
+                    )
                 except Exception as error:
                     if ctx.repo.is_cancel_requested(run_id):
                         break
@@ -398,26 +454,48 @@ class ResponseService:
             by_key = {key: member for key, member, _request in prepared}
             expected_keys = set(by_key)
             seen_keys = set()
+            transient_failure_streak = 0
+            circuit_threshold = ctx.config.resilience.circuit_failure_threshold
+            if type(circuit_threshold) is not int or circuit_threshold < 1:
+                raise ValueError("response circuit threshold must be positive")
+            batch_paused = False
             keyed_requests = tuple(
                 (key, request) for key, _member, request in prepared
             )
-            for key, result in self.model_client.generate_json_many(keyed_requests):
-                member = by_key.get(key)
-                if member is None:
-                    raise ValueError("model batch returned an unknown member key")
-                if key in seen_keys:
-                    raise ValueError("model batch returned a duplicate member key")
-                seen_keys.add(key)
-                if ctx.repo.is_cancel_requested(run_id):
-                    continue
-                outcome = self._outcome_for_result(ctx, member, result)
-                if outcome is None or ctx.repo.is_cancel_requested(run_id):
-                    continue
-                self._persist_outcome(
-                    con, run_id, panel_snapshot_id, member, outcome, _time(self.now())
-                )
+            results = self.model_client.generate_json_many(keyed_requests)
+            try:
+                for key, result in results:
+                    member = by_key.get(key)
+                    if member is None:
+                        raise ValueError("model batch returned an unknown member key")
+                    if key in seen_keys:
+                        raise ValueError("model batch returned a duplicate member key")
+                    seen_keys.add(key)
+                    if ctx.repo.is_cancel_requested(run_id):
+                        continue
+                    outcome = self._outcome_for_result(ctx, member, result)
+                    if outcome is None or ctx.repo.is_cancel_requested(run_id):
+                        continue
+                    self._persist_outcome(
+                        con,
+                        run_id,
+                        panel_snapshot_id,
+                        member,
+                        outcome,
+                        _time(self.now()),
+                    )
+                    if outcome.response_status == "retry_wait":
+                        transient_failure_streak += 1
+                        if transient_failure_streak >= circuit_threshold:
+                            batch_paused = True
+                            break
+                    else:
+                        transient_failure_streak = 0
+            finally:
+                if batch_paused and callable(getattr(results, "close", None)):
+                    results.close()
             missing_keys = expected_keys - seen_keys
-            if missing_keys:
+            if missing_keys and not batch_paused:
                 raise ValueError(
                     "model batch returned missing member keys: "
                     + ", ".join(sorted(missing_keys))

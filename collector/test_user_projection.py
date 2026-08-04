@@ -501,6 +501,38 @@ class ResponseAndReportProjectionTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, visible)
 
+    def test_report_preserves_scoped_finding_id_when_nickname_matches_hash_fragment(self):
+        finding_id = "finding_ad0123456789abcdef0123456789abcd"
+        raw = {
+            "core_judgment": "ad 提到睡眠改善",
+            "findings": [
+                {
+                    "finding_id": finding_id,
+                    "finding_kind": "real_user_finding",
+                    "statement": "ad 提到睡眠改善",
+                    "business_implication": "关注睡眠改善",
+                    "evidence_status": "supported",
+                    "scope_text": "仅限本面板",
+                    "persona_type_breakdown": {"real": 1, "custom": 0},
+                    "response_ids": [],
+                    "evidence_ids": [],
+                }
+            ],
+            "viewpoint_stats": {"denominator": 1, "groups": []},
+            "recommended_actions": [],
+            "research_boundaries": [],
+            "representative_simulated_responses": [],
+        }
+
+        result = project_report(
+            raw,
+            "zh-CN",
+            sensitive_context={"source": {"nickname": "ad"}},
+        )
+
+        self.assertEqual(result["findings"][0]["finding_id"], finding_id)
+        self.assertNotIn("ad", result["findings"][0]["statement"])
+
     def test_allowed_projection_fields_fail_closed_on_wrong_types_and_invalid_numbers(self):
         evidence = project_evidence(
             {

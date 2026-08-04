@@ -94,7 +94,7 @@ class FixtureModelClient:
                         "evidence_status": "limited",
                         "response_links": [
                             {"response_id": response_id, "link_type": "supports"}
-                            for response_id in response_ids
+                            for response_id in response_ids[:8]
                         ],
                         "evidence_links": [],
                         "persona_type_breakdown": {"real": 0, "custom": count},
@@ -106,7 +106,7 @@ class FixtureModelClient:
                 "viewpoint_groups": [
                     {
                         "label": "transparent proof",
-                        "response_ids": response_ids,
+                        "response_ids": response_ids[:1],
                     }
                 ],
                 "recommended_actions": [
@@ -479,6 +479,80 @@ class M3WorkerE2ETests(unittest.TestCase):
         self.assertEqual(report_count, 1)
         self.assertIn("answering", stage_calls)
         self.assertIn("synthesizing", stage_calls)
+
+    def test_transient_answer_outage_pauses_without_exhausting_the_panel(self):
+        run_id, _plan = self.seed_run("answer-outage", 10)
+        stage_calls = []
+        requested_members = []
+
+        class TransientAnswerClient(FixtureModelClient):
+            def generate_json_many(inner_self, keyed_requests):
+                stage_calls.append("answering")
+                for member_id, _request in keyed_requests:
+                    requested_members.append(member_id)
+                    yield member_id, ProviderError("timeout", True, "timeout")
+
+        base = self.dependencies((), stage_calls)
+
+        def model_client_factory(claimed_run_id, stage):
+            if stage == "answering":
+                return TransientAnswerClient(
+                    claimed_run_id, stage, (), stage_calls
+                )
+            return FixtureModelClient(claimed_run_id, stage, (), stage_calls)
+
+        deps = HandlerDependencies(
+            repository=base.repository,
+            clock=base.clock,
+            model_client_factory=model_client_factory,
+            rednote_client_factory=base.rednote_client_factory,
+            query_planner_factory=base.query_planner_factory,
+            evidence_service_factory=base.evidence_service_factory,
+            persona_service_factory=base.persona_service_factory,
+            collector_factory=base.collector_factory,
+            enable_m3=True,
+        )
+        worker = ResearchWorker(
+            self.repo,
+            self.config,
+            build_handlers(deps),
+            "m3-e2e-worker",
+            self.clock,
+        )
+
+        self.assertEqual(worker.run_once(), "completed")
+        self.assertEqual(worker.run_once(), "retry_wait")
+
+        run = self.repo.get_run_for_user(1, run_id)
+        con = self.connect()
+        try:
+            response_counts = dict(
+                con.execute(
+                    "SELECT response_status,COUNT(*) FROM persona_responses "
+                    "WHERE study_run_id=? GROUP BY response_status",
+                    (run_id,),
+                ).fetchall()
+            )
+            step = con.execute(
+                "SELECT status,error_code,available_at FROM study_steps "
+                "WHERE study_run_id=? AND step_name='answering'",
+                (run_id,),
+            ).fetchone()
+        finally:
+            con.close()
+
+        self.assertEqual(requested_members, ["P001", "P002", "P003"])
+        self.assertEqual(response_counts, {"pending": 7, "retry_wait": 3})
+        self.assertEqual((run["status"], run["current_step"]), ("answering", "answering"))
+        self.assertEqual(run["error_code"], "source_temporarily_unavailable")
+        self.assertEqual(
+            tuple(step),
+            (
+                "retry_wait",
+                "source_temporarily_unavailable",
+                "2026-07-23T12:00:30.000000Z",
+            ),
+        )
 
     def test_zero_persona_ignores_global_library_and_stops_before_answering(self):
         run_id, _plan = self.seed_run("empty", 0)

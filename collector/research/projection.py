@@ -571,7 +571,7 @@ def _project_finding(
     if finding_id is None:
         finding_id = source.get("id")
     return {
-        "finding_id": _identifier(finding_id, sensitive, nicks=nicks),
+        "finding_id": _string(finding_id),
         "finding_kind": _string(source.get("finding_kind"), _FINDING_KINDS),
         "content_label": "研究发现" if locale == "zh-CN" else "Finding",
         "statement": _text(source.get("statement"), sensitive, nicks=nicks),

@@ -664,9 +664,14 @@ def confirm_study(
                     status_code=409, detail="pipeline_config_not_calibrated"
                 ) from None
 
-        if body.execution_mode == "fixture":
+        legacy_v3_integration = (
+            body.execution_mode == "integration"
+            and config is not None
+            and int(config.schema_version) < 5
+        )
+        if body.execution_mode == "fixture" or legacy_v3_integration:
             if config is None:
-                raise RuntimeError("fixture confirmation requires runtime config")
+                raise RuntimeError("legacy confirmation requires runtime config")
             now = _now()
             run = repo.confirm_draft(
                 user["id"],
@@ -678,6 +683,7 @@ def confirm_study(
                 required_persona_ids,
                 int(config.panel.target_size),
                 int(config.valid_persona_limit),
+                allow_legacy_integration=legacy_v3_integration,
             )
         else:
             try:

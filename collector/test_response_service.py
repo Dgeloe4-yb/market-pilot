@@ -297,6 +297,7 @@ class ResponseServiceTests(unittest.TestCase):
                 response_max_tokens=700,
                 response_temperature=0.2,
             ),
+            resilience=SimpleNamespace(circuit_failure_threshold=3),
         )
         return SimpleNamespace(
             run={
@@ -475,6 +476,7 @@ class ResponseServiceTests(unittest.TestCase):
                 response_max_tokens=700,
                 response_temperature=0.2,
             ),
+            resilience=SimpleNamespace(circuit_failure_threshold=3),
         )
         summary = ResponseService(client, now=lambda: NOW).answer_panel(
             self.context(config), "panel-1"
@@ -649,6 +651,96 @@ class ResponseServiceTests(unittest.TestCase):
         self.assertEqual(summary.technical_failure_count, 1)
         self.assertEqual([row["attempt_count"] for row in self.rows()], [0, 0, 1, 1])
 
+    def test_restart_requeues_transient_failures_with_new_cycle_call_keys(self):
+        self.seed_panel(3)
+        con = self.connection()
+        try:
+            base = (
+                "study_run_id,panel_snapshot_id,panel_member_id,persona_id,"
+                "persona_version_id,persona_type,created_at,updated_at"
+            )
+            for index, error_code in enumerate(
+                ("timeout", "provider_unavailable", "invalid_response"), start=1
+            ):
+                con.execute(
+                    f"INSERT INTO persona_responses(id,{base},response_status,"
+                    "attempt_count,error_code) VALUES(?,?,?,?,?,?,?,?,?,"
+                    "'technical_failure',1,?)",
+                    (
+                        f"response-{index}",
+                        "run-1",
+                        "panel-1",
+                        f"P{index:03d}",
+                        f"persona-{index}",
+                        f"version-{index}",
+                        "custom",
+                        NOW,
+                        NOW,
+                        error_code,
+                    ),
+                )
+            con.commit()
+        finally:
+            con.close()
+
+        client = FakeModelClient(
+            "run-1",
+            {
+                "P001": success_payload("custom"),
+                "P002": success_payload("custom"),
+            },
+        )
+        summary = ResponseService(client, now=lambda: NOW).answer_panel(
+            self.context(), "panel-1"
+        )
+
+        self.assertEqual(summary.success_count, 2)
+        self.assertEqual(summary.technical_failure_count, 1)
+        self.assertEqual(summary.pending_count, 0)
+        self.assertEqual(
+            {request.call_key for request in client.requests},
+            {
+                "run-1:response:P001:version-1:cycle:1:v3",
+                "run-1:response:P002:version-2:cycle:1:v3",
+            },
+        )
+        self.assertEqual(
+            [row["attempt_count"] for row in self.rows()], [2, 2, 1]
+        )
+
+    def test_transient_failure_streak_pauses_before_exhausting_the_panel(self):
+        self.seed_panel(10)
+
+        class TransientOutageClient:
+            study_run_id = "run-1"
+            stage = "answering"
+
+            def __init__(inner_self):
+                inner_self.requested_keys = []
+
+            def generate_json_many(inner_self, keyed_requests):
+                for key, _request in keyed_requests:
+                    inner_self.requested_keys.append(key)
+                    yield key, ProviderError("timeout", True, "timeout")
+
+        client = TransientOutageClient()
+        summary = ResponseService(client, now=lambda: NOW).answer_panel(
+            self.context(), "panel-1"
+        )
+
+        self.assertEqual(client.requested_keys, ["P001", "P002", "P003"])
+        self.assertEqual(summary.success_count, 0)
+        self.assertEqual(summary.technical_failure_count, 0)
+        self.assertEqual(summary.pending_count, 10)
+        rows = self.rows()
+        self.assertEqual(
+            [row["response_status"] for row in rows],
+            ["retry_wait"] * 3 + ["pending"] * 7,
+        )
+        self.assertEqual(
+            [row["attempt_count"] for row in rows], [1] * 3 + [0] * 7
+        )
+
     def test_cancelled_run_starts_no_new_model_calls_and_keeps_pending(self):
         self.seed_panel(3)
         con = self.connection()
@@ -788,9 +880,14 @@ class ResponseServiceTests(unittest.TestCase):
         base_config = PipelineConfig.load()
         budget_values = dict(base_config.budget.values)
         budget_values["hard_model_calls"] = 1
+        panel_values = dict(base_config.panel.values)
+        # This test isolates the base hard-call gate. Production answering adds a
+        # separate target-sized downstream allowance, which is covered elsewhere.
+        panel_values["target_size"] = 0
         config = replace(
             base_config,
             budget=ConfigSection(MappingProxyType(budget_values)),
+            panel=ConfigSection(MappingProxyType(panel_values)),
         )
         self.seed_panel(2, config_version=config.config_version)
         claimed = self.repo.claim_next(

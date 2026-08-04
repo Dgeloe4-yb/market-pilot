@@ -936,10 +936,28 @@ class RealtimeCollector:
                     public_code="source_temporarily_unavailable",
                 )
             if isinstance(action, TargetReached):
+                if (
+                    self._reconcile_v4_provisional_personas(ctx, state)
+                    < target
+                ):
+                    continue
                 return self._complete_v4(ctx, state, "target_reached")
             if isinstance(action, EvidenceExhausted):
                 return self._complete_v4(ctx, state, "evidence_exhausted")
             raise RuntimeError("scheduler returned an unsupported action")
+
+    def _reconcile_v4_provisional_personas(self, ctx, state) -> int:
+        durable_persona_ids = set(
+            ctx.repo.list_collection_asset_ids(ctx.run["id"])[
+                "persona_ids"
+            ]
+        )
+        state["provisional_persona_ids"] = [
+            persona_id
+            for persona_id in state["provisional_persona_ids"]
+            if persona_id in durable_persona_ids
+        ]
+        return len(state["provisional_persona_ids"])
 
     @staticmethod
     def _ready_work(kind: str) -> dict[str, Any]:
@@ -1784,20 +1802,23 @@ class RealtimeCollector:
         self._sync_usage(ctx, state)
         result = results[packet.candidate_id]
         if isinstance(result, CandidateProfileFailure):
-            self._record_candidate(
-                ctx,
-                candidate,
-                "ambiguous",
-                result.error_code,
-                None,
-                {
-                    "filter_stage": "candidate_profile",
-                    "allowed_evidence_refs": sorted(
-                        packet.allowed_evidence_refs
-                    ),
-                },
-            )
-            self._mark_observed(state, account_id, "technical_failure")
+            if not self._has_usable_profile(state, account_id):
+                self._record_candidate(
+                    ctx,
+                    candidate,
+                    "ambiguous",
+                    result.error_code,
+                    None,
+                    {
+                        "filter_stage": "candidate_profile",
+                        "allowed_evidence_refs": sorted(
+                            packet.allowed_evidence_refs
+                        ),
+                    },
+                )
+                self._mark_observed(
+                    state, account_id, "technical_failure"
+                )
             gained = 0
         else:
             before = state["direction_state"][pending["direction_id"]][
@@ -1865,20 +1886,23 @@ class RealtimeCollector:
             account_snapshot_id=pending["account_snapshot_id"],
             account_evidence_id=pending["account_evidence_id"],
         )
-        self._record_candidate(
-            ctx,
-            candidate,
-            "ambiguous",
-            error_code,
-            None,
-            {
-                "filter_stage": "candidate_profile",
-                "allowed_evidence_refs": sorted(
-                    pending["allowed_evidence_refs"]
-                ),
-            },
-        )
-        self._mark_observed(state, account_id, "technical_failure")
+        if not self._has_usable_profile(state, account_id):
+            self._record_candidate(
+                ctx,
+                candidate,
+                "ambiguous",
+                error_code,
+                None,
+                {
+                    "filter_stage": "candidate_profile",
+                    "allowed_evidence_refs": sorted(
+                        pending["allowed_evidence_refs"]
+                    ),
+                },
+            )
+            self._mark_observed(
+                state, account_id, "technical_failure"
+            )
 
     def _settle_v4_profile(
         self, ctx, state, work_id, *, gained, target
@@ -2826,6 +2850,10 @@ class RealtimeCollector:
                 )
             )
             if decision.status != "accepted":
+                if self._has_usable_profile(
+                    state, candidate.source_account_id
+                ):
+                    continue
                 self._record_candidate(
                     ctx,
                     candidate,
@@ -2964,6 +2992,10 @@ class RealtimeCollector:
         if not isinstance(profile, CandidateProfile):
             raise TypeError("candidate profiler returned an invalid result")
         if profile.validity != "usable":
+            if self._has_usable_profile(
+                state, candidate.source_account_id
+            ):
+                return
             self._record_candidate(
                 ctx,
                 candidate,
@@ -3173,6 +3205,15 @@ class RealtimeCollector:
             )
         if deferred_stop is not None:
             raise deferred_stop
+
+    @staticmethod
+    def _has_usable_profile(state, account_id) -> bool:
+        return (
+            state["candidate_profile_state"]
+            .get(account_id, {})
+            .get("status")
+            == "usable"
+        )
 
     def _mark_observed(self, state, account_id, status):
         if account_id not in state["observed_account_ids"]:

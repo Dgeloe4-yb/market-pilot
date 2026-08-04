@@ -512,6 +512,27 @@ class StudyCreationSagaRedTests(unittest.TestCase):
             self._work_counts(),
         )
 
+    def test_preflight_research_question_plan_can_activate_v5_run(self):
+        preflight_plan = deepcopy(PLAN)
+        preflight_plan["research_question"] = preflight_plan.pop("question")
+        draft = self.repo.create_draft(
+            1, preflight_plan["research_question"], NOW
+        )
+        ready = self.repo.complete_preflight(
+            1,
+            draft["id"],
+            "plan_ready",
+            preflight_plan,
+            None,
+            NOW,
+        )
+        self.assertIsNotNone(ready)
+
+        intent_id = self._prepare(dict(ready))
+        receipt = self._activate(intent_id)
+
+        self.assertEqual(intent_id, receipt["creation_request_id"])
+
     def test_arbitrary_64_char_preflight_digest_cannot_activate_and_is_zero_write(self):
         forged_path = self.run_database_path.with_name("forged-study.db")
         _create_run_database(forged_path)
