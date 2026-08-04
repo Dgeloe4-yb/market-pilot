@@ -3973,6 +3973,12 @@ class StudyRepository:
             raise ValueError("reserved_input_tokens must be a non-negative integer")
         if type(reserved_output_tokens) is not int or reserved_output_tokens < 0:
             raise ValueError("reserved_output_tokens must be a non-negative integer")
+        if config.schema_version == 5:
+            if config.budget is not None or config.live_budget is None:
+                raise ValueError("v5 provider budget configuration is invalid")
+            return
+        if config.budget is None:
+            raise ValueError("legacy provider budget configuration is missing")
         if provider == "tikhub":
             consumed = con.execute(
                 "SELECT COALESCE(SUM(CASE WHEN final_status='reserved' "

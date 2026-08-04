@@ -1,5 +1,63 @@
 # Market Pilot · 交接文档 (handoff)
 
+> **2026-08-04 当前权威入口：** 先读下方“Realtime Persona 无删除收口基线”。本文其余章节是历史记录；凡与本节冲突，以本节和 2026-08-04 连续运行 SPEC 为准。
+
+## 0. Realtime Persona 无删除收口基线（当前）
+
+### 代码身份
+
+- Worktree：`D:\market pilot\realtime-pipeline.local`
+- Branch：`codex/realtime-persona-profile-contract-fix`
+- 当前 HEAD：`6b931c27b6a3747d524253222b83fdd62fbbfaa9`
+- 已提交跑通基线：`2a832d6af141b20851c6085db6bff8c8523dde37`
+- 已提交连续运行修复：`6b931c2 fix(research): remove global run deadline`
+- 当前业务代码仅有两处未提交 tracked 修改；另有本交接文档的收口更新。没有 untracked / deleted 文件：
+  - `collector/research/repository.py`
+  - `collector/test_provider_clients.py`
+- 两处修改共同修复 v5 Provider 调用预留仍读取已移除旧 `budget` 字段的问题；不得把它们误当成实验代码清掉。
+
+### 活跃运行身份
+
+- Database：`D:\market pilot\realtime-pipeline.local\collector\.local\manual-live\study.db`
+- 最新成功锚点 Run：`ec5d1c0d-298d-46f4-8ac2-42ac724179bd`
+- 状态：`report_ready`；配置：`realtime-pipeline-v3-continuous-run-1`
+- collecting、screening、building_panel、answering、synthesizing 均为 `completed`
+- Provider Calls：456 `succeeded`、22 `technical_failure`
+- Candidates：200 accepted、3 ambiguous、20 rejected
+- Panel：200 / 200
+- Persona Profiles：200 / 200 具有非空动态维度
+- Persona Responses：180 success、20 technical_failure
+- Report：1 个版本；Findings：6 条 `supported`
+
+### 已完成的零成本验证
+
+- v5 DeepSeek / TikHub 预留边界回归：2 / 2 通过。
+- `collector/test_provider_clients.py`：59 / 59 通过。
+- `collector/test_research_worker.py`：121 / 121 通过。
+- 隔离 `APP_DB` 的 `collector/test_study_api.py`：28 / 28 通过。
+- M2 Handler：18 / 18；M3 E2E：4 / 4 通过。
+- Realtime collection、resilience、scheduler、v5 runtime、creation saga、report persistence、Persona cards、candidate profiles、read/progress API、completion 聚焦脚本通过。
+- `npm.cmd test` 全部通过，包含生产 SSG build 和全部串行前端脚本。
+- `python -m compileall research api` 与 `git diff --check` 通过。
+- 当前服务监听：前端 `127.0.0.1:5173`，API `127.0.0.1:8001`；研究 Worker 存在。
+
+### 已知测试夹具债（不是当前产品链路回归）
+
+- `test_research_repository.py`、`test_research_progress.py` 的持久化分组，以及 `test_realtime_pipeline_acceptance.py` 仍通过旧的 `production + confirm_draft` 入口直接创建 Run；v5 creation saga 已明确禁止该入口，因此这些脚本在测试准备阶段失败。
+- `test_realtime_pipeline_acceptance.py` 还把 migration 固定为 1–8；当前数据库实际包含 1–10。
+- `test_study_api.py` 若不显式使用隔离 `APP_DB`，会受到模块导入期全局数据库状态污染；使用隔离数据库后 28 / 28 通过。
+- 上述盲区不得用于否定成功 Run，也不得通过放宽正式 v5 边界来“修绿”；后续应单独迁移测试夹具到 creation saga。
+
+### 收口与启动纪律
+
+1. 不删除、重置、clean、checkout 覆盖、迁移或清空活跃数据库。
+2. API 与 Worker 必须显式指向同一绝对 `APP_DB`；新 Run 前先核对数据库和 Worker 唯一性。
+3. 不再使用本文下方旧 `serve.py:8000`、Tesla 固定样本或 `data/tesla/tesla.db` 作为 Realtime Persona 启动说明。
+4. 当前正确入口是 FastAPI `collector/api` 的 `8001` 与 Vite 的 `5173`；前端通过 `/api` 代理访问后端。
+5. 真实 Run 数据继续留在本地 SQLite；Git 只收代码、测试和文档，不收 `.local`、数据库、密钥或真实受访者文本。
+
+---
+
 > 给「新 session 的 Claude」与用户接续用。读完这份就能无缝继续。
 > 最后更新：**前端 UI 深色 Linear 改版进行中**（分支 `feat/ui-polish`）。当前**两个 session 并行**：A=Home 页、B=技术原理(Tech)页。见 §-4（最新）。OTP 改造见 §-3，邮箱登录见 §-2，P0/部署见 §-1。
 

@@ -1117,6 +1117,54 @@ class ProviderClientTests(unittest.TestCase):
             "SELECT COUNT(*) AS count FROM provider_calls",
         )[0]["count"], 1)
 
+    def test_v5_deepseek_reservation_does_not_require_removed_legacy_budget(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v5.json"
+        )
+        reservation = self.repo.reserve_provider_attempt(
+            self.run["id"],
+            "v5-budget-contract:deepseek",
+            "collecting",
+            "deepseek",
+            "query_plan",
+            provider_request_hash({"messages": [{"role": "user", "content": "fixture"}]}),
+            1,
+            NOW,
+            budget_config=config,
+            reserved_input_tokens=1,
+            reserved_output_tokens=config.query_planner.max_tokens,
+        )
+
+        self.assertTrue(reservation["should_execute"])
+        self.assertEqual(rows(
+            self.db_path,
+            "SELECT final_status FROM usage_ledger WHERE provider_call_id=?",
+            (reservation["id"],),
+        ), [{"final_status": "reserved"}])
+
+    def test_v5_tikhub_reservation_does_not_require_removed_legacy_budget(self):
+        config = PipelineConfig.load(
+            Path(__file__).parent / "config" / "realtime_pipeline.v5.json"
+        )
+        reservation = self.repo.reserve_provider_attempt(
+            self.run["id"],
+            "v5-budget-contract:tikhub",
+            "collecting",
+            "tikhub",
+            "search_posts",
+            provider_request_hash({"query": "fixture", "cursor": None}),
+            1,
+            NOW,
+            budget_config=config,
+        )
+
+        self.assertTrue(reservation["should_execute"])
+        self.assertEqual(rows(
+            self.db_path,
+            "SELECT final_status FROM usage_ledger WHERE provider_call_id=?",
+            (reservation["id"],),
+        ), [{"final_status": "reserved"}])
+
     def test_cancel_and_hard_budget_are_rechecked_between_retry_attempts(self):
         def cancel_during_first_attempt(request):
             self.repo.request_cancel(1, self.run["id"], NOW)
