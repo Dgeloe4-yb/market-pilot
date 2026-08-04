@@ -12,7 +12,7 @@
 - 已提交跑通基线：`2a832d6af141b20851c6085db6bff8c8523dde37`。
 - 已提交连续运行修复：`6b931c27b6a3747d524253222b83fdd62fbbfaa9`。
 - 已提交 v5 Provider 预算契约修复：`44507a4bc0be24452dfcb0e10b7702ed199d156f`。
-- 已提交历史 schema v3 集成入口兼容修复：`af179ad742b60ed35d097a17854b80c009e58994`；v5 正式入口仍强制走 creation saga。
+- 已提交历史 schema v3 集成入口兼容修复：`af179ad5001b2bbcfd3a64391020c1310c98f242`；v5 正式入口仍强制走 creation saga。
 - `44507a4` 已包含 `collector/research/repository.py` 与 `collector/test_provider_clients.py` 的两处原未提交修复；不得把它们误当成实验代码清掉。
 - 2026-08-04 发布前审计确认：当前分支相对 GitLab `main` 有 6 个待发布业务提交；MR 17/18 的 source commits 均在当前祖先链中，两个 merge shell 仅存在于 `main`；双方可无冲突合并。
 
