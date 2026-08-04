@@ -8,13 +8,13 @@
 
 - Worktree：`D:\market pilot\realtime-pipeline.local`
 - Branch：`codex/realtime-persona-profile-contract-fix`
-- 当前 HEAD：`6b931c27b6a3747d524253222b83fdd62fbbfaa9`
-- 已提交跑通基线：`2a832d6af141b20851c6085db6bff8c8523dde37`
-- 已提交连续运行修复：`6b931c2 fix(research): remove global run deadline`
-- 当前业务代码仅有两处未提交 tracked 修改；另有本交接文档的收口更新。没有 untracked / deleted 文件：
-  - `collector/research/repository.py`
-  - `collector/test_provider_clients.py`
-- 两处修改共同修复 v5 Provider 调用预留仍读取已移除旧 `budget` 字段的问题；不得把它们误当成实验代码清掉。
+- GitLab `main` 收口基线：`ce7a1fbe013ac08d66d6e316a31db6d2fe54934a`（MR 18）。
+- 已提交跑通基线：`2a832d6af141b20851c6085db6bff8c8523dde37`。
+- 已提交连续运行修复：`6b931c27b6a3747d524253222b83fdd62fbbfaa9`。
+- 已提交 v5 Provider 预算契约修复：`44507a4bc0be24452dfcb0e10b7702ed199d156f`。
+- 已提交历史 schema v3 集成入口兼容修复：`af179ad742b60ed35d097a17854b80c009e58994`；v5 正式入口仍强制走 creation saga。
+- `44507a4` 已包含 `collector/research/repository.py` 与 `collector/test_provider_clients.py` 的两处原未提交修复；不得把它们误当成实验代码清掉。
+- 2026-08-04 发布前审计确认：当前分支相对 GitLab `main` 有 6 个待发布业务提交；MR 17/18 的 source commits 均在当前祖先链中，两个 merge shell 仅存在于 `main`；双方可无冲突合并。
 
 ### 活跃运行身份
 
@@ -39,6 +39,8 @@
 - Realtime collection、resilience、scheduler、v5 runtime、creation saga、report persistence、Persona cards、candidate profiles、read/progress API、completion 聚焦脚本通过。
 - `npm.cmd test` 全部通过，包含生产 SSG build 和全部串行前端脚本。
 - `python -m compileall research api` 与 `git diff --check` 通过。
+- schema v3 真实入口回归：`test_real_study_runner.py` 31 / 31、`integration.test_real_pipeline_smoke` 14 通过 / 1 个 live-provider gate 跳过、`test_study_creation_saga.py` 28 / 28。
+- 发布前剩余聚焦回归全部通过；其中 read API 32 / 32、Study API 28 / 28 使用彼此隔离的 `APP_DB`，避免模块导入阶段污染活跃数据库。
 - 当前服务监听：前端 `127.0.0.1:5173`，API `127.0.0.1:8001`；研究 Worker 存在。
 
 ### 已知测试夹具债（不是当前产品链路回归）
