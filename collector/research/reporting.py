@@ -945,6 +945,8 @@ def _select_representative_responses(
     successful: Mapping[str, Mapping[str, Any]],
     groups: tuple[ViewpointGroupDraft, ...],
     limit: int,
+    *,
+    output_locale: str,
 ) -> tuple[dict[str, Any], ...]:
     if type(limit) is not int or limit <= 0:
         raise ValueError("representative_response_limit must be positive")
@@ -999,7 +1001,13 @@ def _select_representative_responses(
         chosen = min(remaining, key=key)
         remaining.remove(chosen)
         add(chosen)
-    return tuple(_representative_response(successful[item]) for item in selected_ids)
+    return tuple(
+        _representative_response(
+            successful[item],
+            output_locale=output_locale,
+        )
+        for item in selected_ids
+    )
 
 
 def validate_report_draft(
@@ -1159,7 +1167,10 @@ def validate_report_draft(
             payload["research_boundaries"], "research_boundaries"
         ),
         representative_simulated_responses=_select_representative_responses(
-            successful, viewpoint_groups, representative_limit
+            successful,
+            viewpoint_groups,
+            representative_limit,
+            output_locale=output_locale,
         ),
     )
     _validate_output_language(report)
@@ -1275,7 +1286,11 @@ def _assert_supplied_successes_match_durable(supplied, durable) -> None:
             raise ReportValidationError("supplied response differs from durable response")
 
 
-def _representative_response(response: Mapping[str, Any]) -> dict[str, Any]:
+def _representative_response(
+    response: Mapping[str, Any],
+    *,
+    output_locale: str,
+) -> dict[str, Any]:
     return {
         "response_id": response["id"],
         "panel_member_id": response.get("panel_member_id"),
@@ -1284,7 +1299,9 @@ def _representative_response(response: Mapping[str, Any]) -> dict[str, Any]:
         "confidence": response.get("confidence"),
         "uncertainty": response.get("uncertainty"),
         "dynamic_viewpoint_tags": list(
-            response.get("dynamic_viewpoint_tags") or ()
+            tag
+            for tag in response.get("dynamic_viewpoint_tags") or ()
+            if isinstance(tag, str) and _label_matches_locale(tag, output_locale)
         ),
         "evidence_ids": list(response.get("evidence_refs") or ()),
     }
@@ -1968,7 +1985,10 @@ def _validate_report_against_durable(con, report: ReportDraft, limit: int) -> No
         if response["response_status"] == "success"
     }
     expected_representatives = _select_representative_responses(
-        successful, report.viewpoint_groups, limit
+        successful,
+        report.viewpoint_groups,
+        limit,
+        output_locale=report.output_locale,
     )
     if not _exact_json_equal(
         list(report.representative_simulated_responses), list(expected_representatives)

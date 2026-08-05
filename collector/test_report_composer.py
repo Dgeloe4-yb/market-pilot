@@ -521,6 +521,39 @@ class ReportValidationTests(ReportFixture):
         responses[1]["dynamic_viewpoint_tags"] = ["需要独立证据"]
         return payload, responses
 
+    def test_chinese_report_omits_nonlocalized_representative_tags_without_mutating_responses(self):
+        payload, responses = self.valid_chinese_case()
+        responses[0]["dynamic_viewpoint_tags"] = [
+            "谨慎核验总价",
+            "owner",
+            "positive",
+            "actual_use",
+            "关注价格透明",
+        ]
+        original_tags = list(responses[0]["dynamic_viewpoint_tags"])
+
+        report = validate_report_draft(
+            payload,
+            responses,
+            {"ev-real"},
+            run_id="run-1",
+            panel_snapshot_id="panel-1",
+            research_question=self.plan["research_question"],
+            output_locale="zh-CN",
+            representative_response_limit=2,
+        )
+
+        representative = next(
+            item
+            for item in report.representative_simulated_responses
+            if item["response_id"] == "response-1"
+        )
+        self.assertEqual(
+            representative["dynamic_viewpoint_tags"],
+            ["谨慎核验总价", "关注价格透明"],
+        )
+        self.assertEqual(responses[0]["dynamic_viewpoint_tags"], original_tags)
+
     def test_valid_draft_uses_code_recomputed_stats_and_response_backed_representatives(self):
         report = self.validate()
 
