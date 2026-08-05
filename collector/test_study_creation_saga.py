@@ -687,6 +687,47 @@ class StudyCreationSagaRedTests(unittest.TestCase):
         self.assertEqual(expected_registration_id, self.registration_id)
         self.assertEqual(coverage_digest, proof["covered_operations_digest"])
 
+    def test_released_first_activation_allows_same_valid_registration_for_second_run(self):
+        first_draft = self._ready_draft()
+        first_intent = self._prepare(first_draft, idempotency_key="serial-same-registration-first")
+        first_receipt = self._activate(first_intent)
+        first_run = self._promote(
+            first_intent,
+            str(first_receipt["activation_receipt_id"]),
+        )
+        self.repo.set_status(str(first_run["id"]), "failed", RETRY_AT)
+        self.authority.reconcile_terminal_active_run(RETRY_AT)
+
+        second_draft = self._ready_draft()
+        second_intent = self._prepare(
+            second_draft,
+            idempotency_key="serial-same-registration-second",
+        )
+        second_receipt = self._activate(second_intent, now=RETRY_AT)
+
+        self.assertNotEqual(
+            first_receipt["activation_id"], second_receipt["activation_id"]
+        )
+        con = self._connect_authority()
+        try:
+            activation_rows = con.execute(
+                "SELECT activation_id,registration_id FROM run_activations "
+                "ORDER BY created_at,activation_id"
+            ).fetchall()
+            self.assertEqual(2, len(activation_rows))
+            self.assertEqual(
+                [self.registration_id, self.registration_id],
+                [row["registration_id"] for row in activation_rows],
+            )
+            self.assertEqual(
+                second_receipt["activation_id"],
+                con.execute(
+                    "SELECT activation_id FROM active_run_slots WHERE slot_key=1"
+                ).fetchone()[0],
+            )
+        finally:
+            con.close()
+
     def test_released_first_activation_allows_a_new_registration_and_second_run(self):
         first_draft = self._ready_draft()
         first_intent = self._prepare(first_draft, idempotency_key="serial-first")

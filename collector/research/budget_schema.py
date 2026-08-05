@@ -11,6 +11,11 @@ from typing import Mapping
 
 
 _AUTHORITY_SCHEMA_VERSION = 1
+_LATEST_MIGRATION_VERSION = 2
+_MIGRATION_NAMES = {
+    1: "initial_budget_authority",
+    2: "allow_reusable_preflight_registration",
+}
 _HARD_CAP_MICROUSD = 7_000_000
 _CURRENCY = "USD"
 _SPEND_GUARD_MODE = "certified_request_maximum"
@@ -21,6 +26,36 @@ CREATE TABLE IF NOT EXISTS budget_schema_migrations(
   version INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
   applied_at TEXT NOT NULL CHECK(julianday(applied_at) IS NOT NULL)
+)
+"""
+
+_RUN_ACTIVATIONS_V2_SQL = """
+CREATE TABLE run_activations_v2(
+  activation_id TEXT PRIMARY KEY,
+  creation_request_id TEXT NOT NULL UNIQUE CHECK(length(creation_request_id)>0),
+  activation_receipt_id TEXT NOT NULL UNIQUE
+    CHECK(length(activation_receipt_id)>0),
+  scope_id TEXT NOT NULL,
+  run_id TEXT NOT NULL UNIQUE,
+  registration_id TEXT NOT NULL,
+  run_database_instance_id TEXT NOT NULL,
+  canonical_run_database_path_digest TEXT NOT NULL
+    CHECK(length(canonical_run_database_path_digest)=64),
+  config_digest TEXT NOT NULL CHECK(length(config_digest)=64),
+  valid_until TEXT NOT NULL CHECK(julianday(valid_until) IS NOT NULL),
+  activated_event_id TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL CHECK(julianday(created_at) IS NOT NULL),
+  UNIQUE(activation_id,scope_id),
+  FOREIGN KEY(scope_id) REFERENCES live_budget_scopes(scope_id),
+  FOREIGN KEY(registration_id)
+    REFERENCES run_database_preflight_registrations(registration_id),
+  FOREIGN KEY(
+    registration_id,scope_id,run_database_instance_id,
+    canonical_run_database_path_digest
+  ) REFERENCES run_database_preflight_registrations(
+    registration_id,scope_id,run_database_instance_id,canonical_path_digest
+  ),
+  FOREIGN KEY(activated_event_id) REFERENCES budget_authority_events(event_id)
 )
 """
 
@@ -1951,19 +1986,73 @@ def _schema_sql_map(con: sqlite3.Connection) -> dict[tuple[str, str], str]:
     }
 
 
-def _canonical_schema_sql_map() -> dict[tuple[str, str], str]:
+def _apply_migration_002(con: sqlite3.Connection) -> None:
+    triggers = [
+        (row[0], row[1])
+        for row in con.execute(
+            """
+            SELECT name,sql
+            FROM sqlite_master
+            WHERE type='trigger'
+              AND name<>'run_activations_no_registration_id_replace'
+              AND sql IS NOT NULL
+            ORDER BY name
+            """
+        )
+    ]
+    all_trigger_names = [
+        row[0]
+        for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' ORDER BY name"
+        )
+    ]
+    for trigger_name in all_trigger_names:
+        con.execute(f'DROP TRIGGER "{trigger_name}"')
+    con.execute(_RUN_ACTIVATIONS_V2_SQL)
+    con.execute(
+        """
+        INSERT INTO run_activations_v2(
+          activation_id,creation_request_id,activation_receipt_id,
+          scope_id,run_id,registration_id,run_database_instance_id,
+          canonical_run_database_path_digest,config_digest,valid_until,
+          activated_event_id,created_at
+        )
+        SELECT
+          activation_id,creation_request_id,activation_receipt_id,
+          scope_id,run_id,registration_id,run_database_instance_id,
+          canonical_run_database_path_digest,config_digest,valid_until,
+          activated_event_id,created_at
+        FROM run_activations
+        """
+    )
+    con.execute("DROP TABLE run_activations")
+    con.execute("ALTER TABLE run_activations_v2 RENAME TO run_activations")
+    for _, statement in triggers:
+        con.execute(statement)
+
+
+def _canonical_schema_sql_map(
+    schema_version: int = _LATEST_MIGRATION_VERSION,
+) -> dict[tuple[str, str], str]:
     reference = sqlite3.connect(":memory:")
     try:
-        reference.execute("PRAGMA foreign_keys=ON")
+        reference.execute("PRAGMA foreign_keys=OFF")
         reference.execute(_MIGRATION_TABLE_SQL)
         for statement in _MIGRATION_001:
             reference.execute(statement)
+        if schema_version == _LATEST_MIGRATION_VERSION:
+            _apply_migration_002(reference)
+        elif schema_version != _AUTHORITY_SCHEMA_VERSION:
+            raise ValueError("unsupported budget authority schema version")
         return _schema_sql_map(reference)
     finally:
         reference.close()
 
 
-def _validate_authority_schema(con: sqlite3.Connection) -> None:
+def _validate_authority_schema(
+    con: sqlite3.Connection,
+    schema_version: int = _LATEST_MIGRATION_VERSION,
+) -> None:
     migration_columns = [
         (row[1], row[2].upper(), row[3], row[5])
         for row in con.execute("PRAGMA table_info(budget_schema_migrations)")
@@ -1984,11 +2073,13 @@ def _validate_authority_schema(con: sqlite3.Connection) -> None:
             """
         )
     )
+    expected_migrations = [
+        (version, _MIGRATION_NAMES[version])
+        for version in range(_AUTHORITY_SCHEMA_VERSION, schema_version + 1)
+    ]
     if (
-        len(migrations) != 1
-        or migrations[0][0:2]
-        != (_AUTHORITY_SCHEMA_VERSION, "initial_budget_authority")
-        or migrations[0][3] is None
+        [tuple(row[0:2]) for row in migrations] != expected_migrations
+        or any(row[3] is None for row in migrations)
     ):
         raise ValueError("budget migration marker mismatch")
 
@@ -2010,6 +2101,11 @@ def _validate_authority_schema(con: sqlite3.Connection) -> None:
         f"{table}_no_{identity_name}_replace"
         for table, identities in _ALTERNATE_IDENTITY_PREDICATES.items()
         for identity_name in identities
+        if not (
+            schema_version >= 2
+            and table == "run_activations"
+            and identity_name == "registration_id"
+        )
     }
     triggers = {
         row[0]
@@ -2029,7 +2125,7 @@ def _validate_authority_schema(con: sqlite3.Connection) -> None:
     }.issubset(release_columns):
         raise ValueError("budget authority terminal release schema is incomplete")
 
-    expected_schema = _canonical_schema_sql_map()
+    expected_schema = _canonical_schema_sql_map(schema_version)
     actual_schema = _schema_sql_map(con)
     if set(actual_schema) != set(expected_schema):
         raise ValueError("budget authority canonical schema object set mismatch")
@@ -2093,21 +2189,42 @@ def initialize_budget_authority(
     authority_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(authority_path)
     try:
-        con.execute("PRAGMA foreign_keys=ON")
+        con.execute("PRAGMA foreign_keys=OFF")
         con.execute("PRAGMA busy_timeout=5000")
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("BEGIN IMMEDIATE")
         con.execute(_MIGRATION_TABLE_SQL)
-        applied = con.execute(
-            "SELECT 1 FROM budget_schema_migrations WHERE version=?",
-            (_AUTHORITY_SCHEMA_VERSION,),
-        ).fetchone()
-        if applied is None:
+        applied_versions = [
+            row[0]
+            for row in con.execute(
+                "SELECT version FROM budget_schema_migrations ORDER BY version"
+            )
+        ]
+        if applied_versions not in ([], [1], [1, 2]):
+            raise ValueError("budget migration marker mismatch")
+        if not applied_versions:
             for statement in _MIGRATION_001:
                 con.execute(statement)
             con.execute(
                 "INSERT INTO budget_schema_migrations VALUES(?,?,?)",
-                (_AUTHORITY_SCHEMA_VERSION, "initial_budget_authority", now),
+                (
+                    _AUTHORITY_SCHEMA_VERSION,
+                    _MIGRATION_NAMES[_AUTHORITY_SCHEMA_VERSION],
+                    now,
+                ),
+            )
+            applied_versions = [_AUTHORITY_SCHEMA_VERSION]
+
+        if applied_versions == [_AUTHORITY_SCHEMA_VERSION]:
+            _validate_authority_schema(con, _AUTHORITY_SCHEMA_VERSION)
+            _apply_migration_002(con)
+            con.execute(
+                "INSERT INTO budget_schema_migrations VALUES(?,?,?)",
+                (
+                    _LATEST_MIGRATION_VERSION,
+                    _MIGRATION_NAMES[_LATEST_MIGRATION_VERSION],
+                    now,
+                ),
             )
 
         _validate_authority_schema(con)
@@ -2159,7 +2276,10 @@ def initialize_budget_authority(
             )
             if scope is None or tuple(scope) != expected_scope:
                 raise ValueError("budget authority scope drift")
+        if list(con.execute("PRAGMA foreign_key_check")):
+            raise ValueError("budget authority historical foreign key drift")
         con.commit()
+        con.execute("PRAGMA foreign_keys=ON")
     except Exception:
         con.rollback()
         raise

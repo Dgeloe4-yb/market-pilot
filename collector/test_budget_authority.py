@@ -12,7 +12,12 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
-from research.budget_schema import initialize_budget_authority
+from research.budget_schema import (
+    _MIGRATION_001,
+    _MIGRATION_TABLE_SQL,
+    _path_digest,
+    initialize_budget_authority,
+)
 
 
 NOW = "2026-07-30T01:00:00+00:00"
@@ -317,7 +322,6 @@ ALTERNATE_UNIQUE_IDENTITIES = {
         "creation_request_id": ("creation_request_id",),
         "activation_receipt_id": ("activation_receipt_id",),
         "run_id": ("run_id",),
-        "registration_id": ("registration_id",),
         "activated_event_id": ("activated_event_id",),
     },
     "active_run_slots": {
@@ -420,6 +424,43 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
             self.manifest if manifest is None else manifest,
             NOW,
         )
+
+    def _initialize_legacy_v1_authority_with_history(self):
+        con = sqlite3.connect(self.authority_path)
+        try:
+            con.execute("PRAGMA foreign_keys=ON")
+            con.execute(_MIGRATION_TABLE_SQL)
+            for statement in _MIGRATION_001:
+                con.execute(statement)
+            con.execute(
+                "INSERT INTO budget_schema_migrations VALUES(?,?,?)",
+                (1, "initial_budget_authority", NOW),
+            )
+            con.execute(
+                "INSERT INTO budget_authority_metadata VALUES(1,?,?,?,?)",
+                (
+                    self.manifest["database_instance_id"],
+                    str(self.authority_path),
+                    _path_digest(str(self.authority_path)),
+                    NOW,
+                ),
+            )
+            con.execute(
+                """
+                INSERT INTO live_budget_scopes VALUES(
+                  ?,?,7000000,'USD','open','verified',
+                  'certified_request_maximum',?
+                )
+                """,
+                (
+                    self.manifest["live_budget_scope_id"],
+                    self.manifest["database_instance_id"],
+                    NOW,
+                ),
+            )
+            self._seed_valid_graph(con)
+        finally:
+            con.close()
 
     @contextmanager
     def _connect(self):
@@ -1223,7 +1264,10 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
         with self._connect() as con:
             self.assertLessEqual(set(EXPECTED_COLUMNS), self._table_names(con))
             self.assertEqual(
-                [(1, "initial_budget_authority")],
+                [
+                    (1, "initial_budget_authority"),
+                    (2, "allow_reusable_preflight_registration"),
+                ],
                 [
                     tuple(row)
                     for row in con.execute(
@@ -1238,6 +1282,65 @@ class BudgetAuthoritySchemaTests(unittest.TestCase):
             for table, expected in EXPECTED_COLUMNS.items():
                 with self.subTest(table=table):
                     self.assertLessEqual(expected, self._columns(con, table))
+
+    def test_v1_authority_with_history_migrates_to_reusable_registration(self):
+        self._initialize_legacy_v1_authority_with_history()
+
+        self._initialize()
+
+        with self._connect() as con:
+            self.assertEqual(
+                [
+                    (1, "initial_budget_authority"),
+                    (2, "allow_reusable_preflight_registration"),
+                ],
+                [
+                    tuple(row)
+                    for row in con.execute(
+                        """
+                        SELECT version,name
+                        FROM budget_schema_migrations
+                        ORDER BY version
+                        """
+                    )
+                ],
+            )
+            run_activations_sql = con.execute(
+                """
+                SELECT sql
+                FROM sqlite_master
+                WHERE type='table' AND name='run_activations'
+                """
+            ).fetchone()[0]
+            self.assertNotIn(
+                "registration_id text not null unique",
+                " ".join(run_activations_sql.split()).casefold(),
+            )
+            self.assertIsNone(
+                con.execute(
+                    """
+                    SELECT 1
+                    FROM sqlite_master
+                    WHERE type='trigger'
+                      AND name='run_activations_no_registration_id_replace'
+                    """
+                ).fetchone()
+            )
+            self.assertEqual(
+                1,
+                con.execute("SELECT COUNT(*) FROM run_activations").fetchone()[0],
+            )
+            self.assertEqual(
+                1,
+                con.execute("SELECT COUNT(*) FROM provider_attempts").fetchone()[0],
+            )
+            self.assertEqual(
+                1,
+                con.execute(
+                    "SELECT COUNT(*) FROM run_release_projections"
+                ).fetchone()[0],
+            )
+            self.assertEqual([], list(con.execute("PRAGMA foreign_key_check")))
 
     def test_scope_is_exactly_the_fixed_seven_usd_manifest(self):
         self._initialize()
