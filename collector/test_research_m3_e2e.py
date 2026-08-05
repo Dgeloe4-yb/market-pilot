@@ -36,18 +36,28 @@ class FixedClock:
 class FixtureModelClient:
     """Exercise the real M3 services without making an external request."""
 
-    def __init__(self, run_id, stage, technical_member_ids, stage_calls):
+    def __init__(
+        self,
+        run_id,
+        stage,
+        technical_member_ids,
+        stage_calls,
+        technical_error_code="authentication_failed",
+    ):
         self.study_run_id = run_id
         self.stage = stage
         self.technical_member_ids = frozenset(technical_member_ids)
         self.stage_calls = stage_calls
+        self.technical_error_code = technical_error_code
 
     def generate_json_many(self, keyed_requests):
         self.stage_calls.append("answering")
         for member_id, request in keyed_requests:
             if member_id in self.technical_member_ids:
                 yield member_id, ProviderError(
-                    "authentication_failed", False, "authentication_failed"
+                    self.technical_error_code,
+                    False,
+                    self.technical_error_code,
                 )
                 continue
             persona_type = "custom"
@@ -400,12 +410,21 @@ class M3WorkerE2ETests(unittest.TestCase):
         finally:
             con.close()
 
-    def dependencies(self, technical_member_ids, stage_calls):
+    def dependencies(
+        self,
+        technical_member_ids,
+        stage_calls,
+        technical_error_code="authentication_failed",
+    ):
         return HandlerDependencies(
             repository=self.repo,
             clock=self.clock,
             model_client_factory=lambda run_id, stage: FixtureModelClient(
-                run_id, stage, technical_member_ids, stage_calls
+                run_id,
+                stage,
+                technical_member_ids,
+                stage_calls,
+                technical_error_code,
             ),
             rednote_client_factory=lambda _run_id, _stage: object(),
             query_planner_factory=lambda _model, _run_id: object(),
@@ -415,9 +434,20 @@ class M3WorkerE2ETests(unittest.TestCase):
             enable_m3=True,
         )
 
-    def worker(self, technical_member_ids=(), stage_calls=None):
+    def worker(
+        self,
+        technical_member_ids=(),
+        stage_calls=None,
+        technical_error_code="authentication_failed",
+    ):
         stage_calls = stage_calls if stage_calls is not None else []
-        handlers = build_handlers(self.dependencies(technical_member_ids, stage_calls))
+        handlers = build_handlers(
+            self.dependencies(
+                technical_member_ids,
+                stage_calls,
+                technical_error_code,
+            )
+        )
         return ResearchWorker(
             self.repo,
             self.config,
@@ -615,6 +645,56 @@ class M3WorkerE2ETests(unittest.TestCase):
         self.assertEqual(report_count, 0)
         self.assertIn("answering", stage_calls)
         self.assertNotIn("synthesizing", stage_calls)
+
+    def test_all_quota_exhausted_responses_finish_with_frozen_profiles_and_report(self):
+        run_id, _plan = self.seed_run("all-quota-exhausted", 5)
+        stage_calls = []
+        affected = {f"P{index:03d}" for index in range(1, 6)}
+
+        outcomes, run = self.run_to_terminal(
+            self.worker(
+                affected,
+                stage_calls,
+                technical_error_code="payment_or_quota_exhausted",
+            ),
+            run_id,
+            maximum=3,
+        )
+
+        con = self.connect()
+        try:
+            response_counts = dict(
+                con.execute(
+                    "SELECT response_status,COUNT(*) FROM persona_responses "
+                    "WHERE study_run_id=? GROUP BY response_status",
+                    (run_id,),
+                ).fetchall()
+            )
+            error_codes = {
+                row[0]
+                for row in con.execute(
+                    "SELECT DISTINCT error_code FROM persona_responses "
+                    "WHERE study_run_id=?",
+                    (run_id,),
+                ).fetchall()
+            }
+            report_count = con.execute(
+                "SELECT COUNT(*) FROM report_versions WHERE study_run_id=?",
+                (run_id,),
+            ).fetchone()[0]
+        finally:
+            con.close()
+
+        self.assertEqual(
+            outcomes,
+            ["completed", "completed", "completed"],
+        )
+        self.assertEqual(run["status"], "report_ready")
+        self.assertEqual(response_counts, {"success": 5})
+        self.assertEqual(error_codes, {"payment_or_quota_exhausted"})
+        self.assertEqual(report_count, 1)
+        self.assertIn("answering", stage_calls)
+        self.assertIn("synthesizing", stage_calls)
 
 
 if __name__ == "__main__":

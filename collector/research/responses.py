@@ -20,6 +20,20 @@ from .errors import ProviderError
 from .model_client import RETRYABLE_PROVIDER_ERRORS, ModelRequest, ModelResult
 
 
+_RESOURCE_LIMIT_PROVIDER_ERRORS = frozenset(
+    {"payment_or_quota_exhausted", "hard_budget_exhausted"}
+)
+_PROFILE_SIGNAL_KEYS = (
+    "description",
+    "facts",
+    "provided_facts",
+    "traits",
+    "experience_signals",
+    "expression_style",
+    "interest_signals",
+)
+
+
 @dataclass(frozen=True)
 class ResponseSummary:
     panel_snapshot_id: str
@@ -216,6 +230,107 @@ class ResponseService:
         )
 
     @staticmethod
+    def _grounded_text_values(value: Any) -> list[str]:
+        if isinstance(value, str):
+            text = " ".join(value.split())
+            if text and text.upper() not in {"NA", "N/A", "UNKNOWN"}:
+                return [text[:240]]
+            return []
+        if isinstance(value, (list, tuple)):
+            values = []
+            for item in value:
+                values.extend(ResponseService._grounded_text_values(item))
+            return values
+        return []
+
+    @classmethod
+    def _resource_limited_success(
+        cls, ctx, member: _Member, error: ProviderError
+    ) -> PersonaResponseResult | None:
+        if error.code not in _RESOURCE_LIMIT_PROVIDER_ERRORS:
+            return None
+
+        evidence_ids = {item["evidence_id"] for item in member.evidence}
+        schema_labels = {
+            item.get("key"): item.get("label") or item.get("key")
+            for item in member.dimension_schema
+            if isinstance(item, dict) and isinstance(item.get("key"), str)
+        }
+        signals: list[tuple[str | None, str]] = []
+        referenced_evidence: list[str] = []
+        for item in member.dimension_values:
+            if not isinstance(item, dict) or item.get("status") == "NA":
+                continue
+            values = cls._grounded_text_values(item.get("value"))
+            label = schema_labels.get(item.get("dimension_key"))
+            signals.extend((label, value) for value in values)
+            refs = item.get("evidence_refs")
+            if isinstance(refs, list):
+                referenced_evidence.extend(
+                    ref for ref in refs if isinstance(ref, str) and ref in evidence_ids
+                )
+
+        if not signals:
+            profile = json.loads(member.profile_json)
+            if isinstance(profile, dict):
+                for key in _PROFILE_SIGNAL_KEYS:
+                    signals.extend(
+                        (None, value)
+                        for value in cls._grounded_text_values(profile.get(key))
+                    )
+                refs = profile.get("evidence_refs")
+                if isinstance(refs, list):
+                    referenced_evidence.extend(
+                        ref for ref in refs if isinstance(ref, str) and ref in evidence_ids
+                    )
+
+        deduplicated: list[tuple[str | None, str]] = []
+        seen = set()
+        for label, value in signals:
+            normalized = value.casefold()
+            if normalized in seen:
+                continue
+            seen.add(normalized)
+            deduplicated.append((label, value))
+            if len(deduplicated) == 3:
+                break
+        if not deduplicated:
+            return None
+
+        zh = str(ctx.plan.get("output_locale", "")).lower().startswith("zh")
+        rendered = [f"{label}: {value}" if label else value for label, value in deduplicated]
+        if zh:
+            response_text = (
+                "回答模型资源已用尽；本条仅依据该受访者已冻结画像作保守归纳："
+                + "；".join(rendered)
+                + "。"
+            )
+            uncertainty = (
+                "资源上限触发后的冻结画像归纳；未调用模型补充推断，未新增事实。"
+            )
+        else:
+            response_text = (
+                "The response-model resource limit was reached. This entry "
+                "conservatively summarizes the respondent's frozen profile: "
+                + "; ".join(rendered)
+                + "."
+            )
+            uncertainty = (
+                "Resource-limited frozen-profile summary; no model inference or "
+                "new facts were added."
+            )
+        return PersonaResponseResult(
+            response_status="success",
+            response_text=response_text,
+            confidence="low",
+            evidence_refs=tuple(dict.fromkeys(referenced_evidence)),
+            uncertainty=uncertainty,
+            dynamic_viewpoint_tags=tuple(value for _, value in deduplicated),
+            persona_type=member.persona_type,
+            error_code=error.code,
+        )
+
+    @staticmethod
     def _retry_wait(member: _Member, error: ProviderError) -> PersonaResponseResult:
         return PersonaResponseResult(
             response_status="retry_wait",
@@ -286,6 +401,10 @@ class ResponseService:
         except Exception as error:
             if ctx.repo.is_cancel_requested(ctx.run["id"]):
                 return None
+            if isinstance(error, ProviderError):
+                fallback = self._resource_limited_success(ctx, member, error)
+                if fallback is not None:
+                    return fallback
             if isinstance(error, ProviderError) and error.retryable:
                 return self._retry_wait(member, error)
             return self._technical_failure(member, error)

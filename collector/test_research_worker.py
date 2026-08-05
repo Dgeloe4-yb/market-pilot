@@ -974,6 +974,54 @@ def run_tests():
             "idle",
         )
 
+        report_quota_path = allocate_database(temp_root)
+        db_paths.append(report_quota_path)
+        report_quota_repo = StudyRepository(report_quota_path)
+        report_quota_run = create_run(report_quota_repo, "report-quota")
+        con = sqlite3.connect(report_quota_path)
+        try:
+            con.execute(
+                "UPDATE study_runs SET status='synthesizing',"
+                "current_step='synthesizing' WHERE id=?",
+                (report_quota_run["id"],),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        def quota_limited_report(_context):
+            raise ProviderError(
+                "payment_or_quota_exhausted",
+                False,
+                "payment_or_quota_exhausted",
+            )
+
+        report_quota_worker = ResearchWorker(
+            report_quota_repo,
+            config(),
+            {"synthesizing": quota_limited_report},
+            "report-quota-worker",
+            FrozenClock(NOW),
+        )
+        check(
+            "report quota exhaustion enters the bounded evidence recovery",
+            report_quota_worker.run_once(),
+            "retry_wait",
+        )
+        check(
+            "report quota recovery keeps frozen synthesis state",
+            fetch_one(
+                report_quota_path,
+                "SELECT status,current_step,error_code FROM study_runs WHERE id=?",
+                (report_quota_run["id"],),
+            ),
+            {
+                "status": "synthesizing",
+                "current_step": "synthesizing",
+                "error_code": "source_temporarily_unavailable",
+            },
+        )
+
         domain_path = allocate_database(temp_root)
         db_paths.append(domain_path)
         domain_repo = StudyRepository(domain_path)

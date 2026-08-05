@@ -1037,7 +1037,7 @@ class RealtimeCollector:
         state["planner_exhausted"] = True
 
     @classmethod
-    def _seal_v4_model_budget(cls, state) -> None:
+    def _seal_v4_resource_limit(cls, state) -> None:
         unsettled_post_ids = set()
         for profile_state in state["candidate_profile_state"].values():
             pending = profile_state.get("pending_profile")
@@ -1050,7 +1050,7 @@ class RealtimeCollector:
                 or work.get("status") not in {"ready", "cooling_down"}
             ):
                 raise RuntimeError(
-                    "model budget cannot settle an invalid candidate work unit"
+                    "resource limit cannot settle an invalid candidate work unit"
                 )
             work.update(
                 {
@@ -1066,6 +1066,26 @@ class RealtimeCollector:
             post_state = state["post_state"][post_id]
             post_state["settled_comment_pages"] = post_state["comment_pages"]
         cls._seal_v4_post_cap(state)
+
+    @staticmethod
+    def _can_finish_v4_after_resource_limit(state, error) -> bool:
+        return (
+            error.code
+            in {"payment_or_quota_exhausted", "hard_budget_exhausted"}
+            and bool(state["provisional_persona_ids"])
+        )
+
+    def _finish_v4_after_resource_limit(self, ctx, state, provider):
+        if state["provider_circuit_state"][provider]["state"] == "half_open":
+            state["provider_circuit_state"][provider] = close_circuit(
+                state["provider_circuit_state"][provider]
+            )
+        self._seal_v4_resource_limit(state)
+        stop_reason = (
+            "model_budget" if provider == "deepseek" else "evidence_exhausted"
+        )
+        checkpoint = self._save_checkpoint(ctx, state, stop_reason)
+        return CollectionResult("evidence_exhausted", checkpoint)
 
     @staticmethod
     def _public_action_code(error: ProviderError) -> str:
@@ -1207,18 +1227,11 @@ class RealtimeCollector:
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "global_external_failure":
-                if (
-                    error.code == "hard_budget_exhausted"
-                    and provider == "deepseek"
-                    and state["provisional_persona_ids"]
-                ):
-                    self._seal_v4_model_budget(state)
-                    checkpoint = self._save_checkpoint(
-                        ctx, state, "model_budget"
-                    )
-                    return CollectionResult(
-                        "evidence_exhausted",
-                        checkpoint,
+                if self._can_finish_v4_after_resource_limit(state, error):
+                    return self._finish_v4_after_resource_limit(
+                        ctx,
+                        state,
+                        provider,
                     )
                 work.update(
                     {
@@ -2113,6 +2126,12 @@ class RealtimeCollector:
                 self._save_checkpoint(ctx, state, None)
                 return None
             if error.scope == "global_external_failure":
+                if self._can_finish_v4_after_resource_limit(state, error):
+                    return self._finish_v4_after_resource_limit(
+                        ctx,
+                        state,
+                        "deepseek",
+                    )
                 work.update(
                     {
                         "status": "ready",

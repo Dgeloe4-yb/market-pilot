@@ -42,6 +42,17 @@ _LOGGER = logging.getLogger(__name__)
 _PRODUCTION_STEP_NAMES = frozenset(
     {"collecting", "screening", "building_panel", "answering", "synthesizing"}
 )
+_REPORT_RECOVERY_PROVIDER_CODES = frozenset(
+    {
+        "timeout",
+        "rate_limited",
+        "payment_or_quota_exhausted",
+        "hard_budget_exhausted",
+        "provider_unavailable",
+        "invalid_response",
+        "content_unavailable",
+    }
+)
 
 
 class WorkerConfigurationError(RuntimeError):
@@ -240,7 +251,7 @@ class ResearchWorker:
         if failure is not None:
             if (
                 isinstance(failure, ProviderError)
-                and failure.code == "invalid_response"
+                and failure.code in _REPORT_RECOVERY_PROVIDER_CODES
                 and step["step_name"] == "synthesizing"
             ):
                 checkpoint = _latest_durable_checkpoint(

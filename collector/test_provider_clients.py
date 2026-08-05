@@ -956,8 +956,10 @@ class ProviderClientTests(unittest.TestCase):
                 repository=repo, config=limited, study_run_id=run["id"], stage="collecting",
                 http_client=http_client(second_handler), api_key="fixture", now=lambda: NOW,
             )
-            with self.assertRaises(ProviderBudgetExceeded):
+            with self.assertRaises(ProviderError) as caught:
                 second.search_posts("预算二", None, "budget:second")
+            self.assertEqual(caught.exception.code, "hard_budget_exhausted")
+            self.assertFalse(caught.exception.retryable)
             self.assertEqual(len(second_handler.requests), 0)
 
             unclaimed_repo = StudyRepository(other_path)
@@ -1197,10 +1199,12 @@ class ProviderClientTests(unittest.TestCase):
                 http_client=http_client(budget_handler), api_key="fixture",
                 now=lambda: NOW,
             )
-            with self.assertRaises(ProviderBudgetExceeded):
+            with self.assertRaises(ProviderError) as caught:
                 budget_client.search_posts(
                     "重试预算", None, "retry:budget-between"
                 )
+            self.assertEqual(caught.exception.code, "hard_budget_exhausted")
+            self.assertFalse(caught.exception.retryable)
             self.assertEqual(len(budget_handler.requests), 1)
         finally:
             gc.collect()
@@ -1307,12 +1311,14 @@ class ProviderClientTests(unittest.TestCase):
         second, second_handler = self.model(
             [response], config=limited
         )
-        with self.assertRaises(ProviderBudgetExceeded):
+        with self.assertRaises(ProviderError) as caught:
             second.generate_json(ModelRequest(
                 call_key="token:second", operation="token_budget",
                 messages=({"role": "user", "content": "fixture"},),
                 max_tokens=2, temperature=0.0,
             ))
+        self.assertEqual(caught.exception.code, "hard_budget_exhausted")
+        self.assertFalse(caught.exception.retryable)
         self.assertEqual(len(second_handler.requests), 0)
 
     def test_model_token_reservation_blocks_the_last_request_before_http(self):
@@ -1333,7 +1339,7 @@ class ProviderClientTests(unittest.TestCase):
         ))
 
         second, second_handler = self.model([response], config=limited)
-        with self.assertRaises(ProviderBudgetExceeded):
+        with self.assertRaises(ProviderError) as caught:
             second.generate_json(ModelRequest(
                 call_key="token-reservation:second",
                 operation="token_budget",
@@ -1341,6 +1347,8 @@ class ProviderClientTests(unittest.TestCase):
                 max_tokens=8,
                 temperature=0.0,
             ))
+        self.assertEqual(caught.exception.code, "hard_budget_exhausted")
+        self.assertFalse(caught.exception.retryable)
         self.assertEqual(len(second_handler.requests), 0)
 
     def test_model_operation_scope_blocks_unknown_or_mismatched_work_before_http(self):

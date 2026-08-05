@@ -20,6 +20,7 @@ import ds_key
 
 from .errors import ContentUnavailableError, ProviderError
 from .evidence import provider_request_hash
+from .repository import ProviderBudgetExceeded
 
 
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
@@ -492,19 +493,26 @@ class _ProviderClientBase:
                 if self.repository.is_cancel_requested(self.study_run_id):
                     raise ProviderError("cancelled", False, "cancelled")
                 started_at = self.now()
-                reservation = self.repository.reserve_provider_attempt(
-                    self.study_run_id,
-                    call_key,
-                    self.stage,
-                    self.provider,
-                    operation,
-                    request_hash,
-                    attempt_no,
-                    started_at,
-                    budget_config=self.config,
-                    reserved_input_tokens=reserved_input_tokens,
-                    reserved_output_tokens=reserved_output_tokens,
-                )
+                try:
+                    reservation = self.repository.reserve_provider_attempt(
+                        self.study_run_id,
+                        call_key,
+                        self.stage,
+                        self.provider,
+                        operation,
+                        request_hash,
+                        attempt_no,
+                        started_at,
+                        budget_config=self.config,
+                        reserved_input_tokens=reserved_input_tokens,
+                        reserved_output_tokens=reserved_output_tokens,
+                    )
+                except ProviderBudgetExceeded:
+                    raise ProviderError(
+                        "hard_budget_exhausted",
+                        False,
+                        "hard_budget_exhausted",
+                    ) from None
                 if not reservation["should_execute"]:
                     retry_completed = self.repository.get_completed_provider_result(
                         self.study_run_id,

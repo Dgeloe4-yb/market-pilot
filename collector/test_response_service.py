@@ -30,11 +30,18 @@ LATER = "2026-07-23T00:01:00Z"
 
 
 class FakeModelClient:
-    def __init__(self, run_id, payloads, failures=()):
+    def __init__(
+        self,
+        run_id,
+        payloads,
+        failures=(),
+        failure_code="authentication_failed",
+    ):
         self.study_run_id = run_id
         self.stage = "answering"
         self.payloads = payloads
         self.failures = set(failures)
+        self.failure_code = failure_code
         self.requests = []
         self._lock = threading.Lock()
         self._active = 0
@@ -51,7 +58,7 @@ class FakeModelClient:
         try:
             if member_id in self.failures:
                 raise ProviderError(
-                    "authentication_failed", False, "authentication_failed"
+                    self.failure_code, False, self.failure_code
                 )
             return ModelResult(
                 self.payloads[member_id], 10, 5, f"call-{member_id}"
@@ -493,6 +500,102 @@ class ResponseServiceTests(unittest.TestCase):
         self.assertNotIn("ev-empty-account", encoded)
         self.assertNotIn("candidate_profile_batch", encoded)
 
+    def test_resource_limits_use_frozen_profile_as_resource_limited_response(self):
+        self.seed_panel(
+            1,
+            include_real=True,
+            config_version="realtime-pipeline-v2-candidate-1",
+        )
+        dimensions = [
+            {
+                "key": "decision_trigger",
+                "label": "Decision trigger",
+                "description": "What changes the decision",
+                "value_type": "short_text",
+                "evidence_rule": "Direct expression only",
+                "allow_na": True,
+            }
+        ]
+        values = [
+            {
+                "dimension_key": "decision_trigger",
+                "value": "needs verifiable proof",
+                "status": "evidenced",
+                "confidence": "medium",
+                "evidence_refs": ["ev-real"],
+            }
+        ]
+        con = self.connection()
+        try:
+            con.execute(
+                "INSERT INTO study_persona_dimension_schemas("
+                "study_run_id,schema_version,dimensions_json,schema_hash,created_at"
+                ") VALUES('run-1',1,?,?,?)",
+                (json.dumps(dimensions), "a" * 64, NOW),
+            )
+            con.execute(
+                "INSERT INTO study_persona_profiles("
+                "id,study_run_id,source_account_id,persona_id,persona_version_id,"
+                "discovered_sequence,evidence_depth,cohort_eligibility,"
+                "dimension_values_json,allowed_evidence_refs_json,created_at,updated_at"
+                ") VALUES('study-profile-1','run-1','account-real','persona-1',"
+                "'version-1',1,'thin','unknown',?,?,?,?)",
+                (json.dumps(values), json.dumps(["ev-real"]), NOW, NOW),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        config = SimpleNamespace(
+            config_version="realtime-pipeline-v2-candidate-1",
+            model=SimpleNamespace(
+                max_concurrency=2,
+                response_max_tokens=700,
+                response_temperature=0.2,
+            ),
+            resilience=SimpleNamespace(circuit_failure_threshold=3),
+        )
+
+        for error_code in (
+            "payment_or_quota_exhausted",
+            "hard_budget_exhausted",
+        ):
+            with self.subTest(error_code=error_code):
+                con = self.connection()
+                try:
+                    con.execute(
+                        "DELETE FROM persona_responses WHERE study_run_id='run-1'"
+                    )
+                    con.commit()
+                finally:
+                    con.close()
+                client = FakeModelClient(
+                    "run-1",
+                    {},
+                    {"P001"},
+                    failure_code=error_code,
+                )
+
+                summary = ResponseService(client, now=lambda: NOW).answer_panel(
+                    self.context(config), "panel-1"
+                )
+
+                self.assertEqual(summary.success_count, 1)
+                self.assertEqual(summary.technical_failure_count, 0)
+                row = self.rows()[0]
+                self.assertEqual(row["response_status"], "success")
+                self.assertEqual(row["confidence"], "low")
+                self.assertEqual(row["error_code"], error_code)
+                self.assertIn("resource", row["uncertainty"].lower())
+                self.assertIn("needs verifiable proof", row["response_text"])
+                self.assertIn(
+                    "needs verifiable proof",
+                    json.loads(row["dynamic_viewpoint_tags_json"]),
+                )
+                self.assertEqual(
+                    json.loads(row["evidence_refs_json"]), ["ev-real"]
+                )
+
     def test_each_completed_outcome_is_committed_while_slower_call_is_in_flight(self):
         self.seed_panel(2)
 
@@ -930,21 +1033,24 @@ class ResponseServiceTests(unittest.TestCase):
         self.assertEqual(observed["http_calls"], 1)
         self.assertTrue(observed["authorized"])
         self.assertNotIn(secret, observed["body"])
-        self.assertEqual(summary.success_count, 1)
-        self.assertEqual(summary.technical_failure_count, 1)
+        self.assertEqual(summary.success_count, 2)
+        self.assertEqual(summary.technical_failure_count, 0)
         business_rows = self.rows()
         self.assertEqual(
             sorted(row["response_status"] for row in business_rows),
-            ["success", "technical_failure"],
+            ["success", "success"],
         )
-        failed_row = next(
+        limited_row = next(
             row for row in business_rows
-            if row["response_status"] == "technical_failure"
+            if row["error_code"] == "hard_budget_exhausted"
         )
         successful_row = next(
-            row for row in business_rows if row["response_status"] == "success"
+            row for row in business_rows if row["error_code"] is None
         )
-        self.assertEqual(failed_row["error_code"], "hard_budget")
+        self.assertIn(
+            f"synthetic member {limited_row['panel_member_id']}",
+            limited_row["response_text"],
+        )
 
         con = self.connection()
         try:
@@ -1005,8 +1111,8 @@ class ResponseServiceTests(unittest.TestCase):
         finally:
             replay_http.close()
         self.assertEqual(replay_calls, [])
-        self.assertEqual(replay_summary.success_count, 1)
-        self.assertEqual(replay_summary.technical_failure_count, 1)
+        self.assertEqual(replay_summary.success_count, 2)
+        self.assertEqual(replay_summary.technical_failure_count, 0)
         con = self.connection()
         try:
             self.assertEqual(

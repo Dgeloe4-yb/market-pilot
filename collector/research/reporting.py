@@ -8,6 +8,7 @@ import math
 import re
 import sqlite3
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal, Mapping
@@ -301,6 +302,82 @@ def _canonical_json(value: Any) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
+
+
+def _bounded_report_model_inputs(
+    model_inputs: list[dict[str, Any]],
+    *,
+    limit: int = 32,
+    response_text_limit: int = 600,
+    uncertainty_limit: int = 240,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Build a bounded prompt sample while retaining complete panel signal counts."""
+    persona_type_counts = Counter()
+    confidence_counts = Counter()
+    viewpoint_tag_counts = Counter()
+    responses_with_evidence = 0
+    for item in model_inputs:
+        persona_type_counts[str(item.get("persona_type") or "unknown")] += 1
+        confidence_counts[str(item.get("confidence") or "unknown")] += 1
+        if item.get("evidence_ids"):
+            responses_with_evidence += 1
+        for tag in item.get("dynamic_viewpoint_tags") or ():
+            if isinstance(tag, str) and tag.strip():
+                viewpoint_tag_counts[tag.strip()] += 1
+
+    selected = []
+    selected_ids = set()
+    covered_tags = set()
+
+    def add(item: dict[str, Any]) -> None:
+        response_id = item.get("response_id")
+        if response_id in selected_ids or len(selected) >= limit:
+            return
+        selected.append(item)
+        selected_ids.add(response_id)
+        covered_tags.update(
+            tag.strip()
+            for tag in item.get("dynamic_viewpoint_tags") or ()
+            if isinstance(tag, str) and tag.strip()
+        )
+
+    for item in model_inputs:
+        tags = {
+            tag.strip()
+            for tag in item.get("dynamic_viewpoint_tags") or ()
+            if isinstance(tag, str) and tag.strip()
+        }
+        if tags - covered_tags:
+            add(item)
+    for item in model_inputs:
+        add(item)
+
+    bounded = []
+    for item in selected:
+        compact = dict(item)
+        text = compact.get("response_text")
+        if isinstance(text, str) and len(text) > response_text_limit:
+            compact["response_text"] = text[:response_text_limit].rstrip()
+        uncertainty = compact.get("uncertainty")
+        if isinstance(uncertainty, str) and len(uncertainty) > uncertainty_limit:
+            compact["uncertainty"] = uncertainty[:uncertainty_limit].rstrip()
+        bounded.append(compact)
+
+    summary = {
+        "successful_response_count": len(model_inputs),
+        "persona_type_counts": dict(sorted(persona_type_counts.items())),
+        "confidence_counts": dict(sorted(confidence_counts.items())),
+        "responses_with_evidence_count": responses_with_evidence,
+        "dynamic_viewpoint_tag_counts": [
+            {"tag": tag, "count": count}
+            for tag, count in sorted(
+                viewpoint_tag_counts.items(),
+                key=lambda item: (-item[1], item[0]),
+            )[:32]
+        ],
+        "representative_response_count": len(bounded),
+    }
+    return bounded, summary
 
 
 def _hash_json(value: Any) -> str:
@@ -747,7 +824,7 @@ def _is_english_prose(text: str, *, viewpoint: bool) -> bool:
     words = _unicode_words(normalized)
     if _extended_latin_count(normalized):
         return False
-    if viewpoint and len(words) <= 4:
+    if viewpoint and len(words) <= 8:
         return True
     if len(words) < 5:
         return True
@@ -1115,7 +1192,7 @@ def _load_durable_responses(con, run_id: str, panel_snapshot_id: str):
     rows = con.execute(
         "SELECT r.id,r.study_run_id,r.panel_snapshot_id,r.panel_member_id,"
         "r.persona_id,r.persona_version_id,r.persona_type,r.response_status,"
-        "r.response_text,r.confidence,r.uncertainty,r.evidence_refs_json,"
+        "r.response_text,r.confidence,r.uncertainty,r.error_code,r.evidence_refs_json,"
         "r.dynamic_viewpoint_tags_json,v.quality_json,v.profile_json,"
         "p.source_account_id,m.rank_json FROM persona_responses r "
         "JOIN study_panel_members m ON m.panel_snapshot_id=r.panel_snapshot_id "
@@ -1211,6 +1288,228 @@ def _representative_response(response: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "evidence_ids": list(response.get("evidence_refs") or ()),
     }
+
+
+_REPORT_FINALIZATION_FALLBACK_CODES = frozenset(
+    {
+        "timeout",
+        "rate_limited",
+        "authentication_failed",
+        "payment_or_quota_exhausted",
+        "hard_budget_exhausted",
+        "provider_unavailable",
+        "invalid_response",
+        "content_unavailable",
+    }
+)
+
+_RESOURCE_LIMIT_RESPONSE_CODES = frozenset(
+    {"payment_or_quota_exhausted", "hard_budget_exhausted"}
+)
+
+
+def _label_matches_locale(label: str, output_locale: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", label).strip()
+    if output_locale == "en":
+        return bool(
+            normalized
+            and not _HAN_RE.search(normalized)
+            and not _has_non_latin_non_han_letters(normalized)
+            and _is_english_prose(normalized, viewpoint=True)
+        )
+    if output_locale == "zh-CN":
+        han_count = len(_HAN_RE.findall(normalized))
+        return bool(
+            normalized
+            and (
+                han_count
+                or _is_short_acronym_label(normalized)
+            )
+            and not _has_non_latin_non_han_letters(normalized)
+            and not _extended_latin_count(normalized)
+            and _unsupported_latin_count(normalized, viewpoint=True) <= han_count
+        )
+    return False
+
+
+def _short_grounded_label(text: str, output_locale: str) -> str | None:
+    normalized = " ".join(unicodedata.normalize("NFKC", text).split())
+    if output_locale == "zh-CN":
+        for segment in _han_sequences(normalized):
+            candidate = segment[:12]
+            if candidate:
+                return candidate
+        return None
+    if output_locale == "en":
+        words = re.findall(r"[A-Za-z][A-Za-z0-9+-]*", normalized)
+        return " ".join(words[:5]) if words else None
+    return None
+
+
+def _deterministic_report_payload(
+    successful: Mapping[str, Mapping[str, Any]],
+    *,
+    research_question: str,
+    output_locale: str,
+    existing_evidence_ids: set[str],
+) -> dict[str, Any]:
+    """Create a complete evidence-backed report when report generation is exhausted."""
+    candidates = []
+    tag_counts = Counter(
+        tag.strip()
+        for response in successful.values()
+        for tag in response.get("dynamic_viewpoint_tags") or ()
+        if isinstance(tag, str) and tag.strip()
+    )
+    for response_id in sorted(successful):
+        response = successful[response_id]
+        for tag in response.get("dynamic_viewpoint_tags") or ():
+            if not isinstance(tag, str) or not tag.strip():
+                continue
+            label = tag.strip()
+            candidates.append((-tag_counts[label], label.casefold(), response_id, label))
+
+    seeds = []
+    used_labels = set()
+    used_response_ids = set()
+
+    def add_seed(response_id: str, label: str | None) -> None:
+        if not label or len(seeds) >= 8 or response_id in used_response_ids:
+            return
+        normalized_label = " ".join(
+            unicodedata.normalize("NFKC", label).casefold().split()
+        )
+        if normalized_label in used_labels or not _label_matches_locale(
+            label, output_locale
+        ):
+            return
+        grounded, generic_only = _viewpoint_label_grounded(
+            label,
+            _viewpoint_grounding_corpus(
+                research_question, {response_id: successful[response_id]}
+            ),
+        )
+        if not grounded or generic_only or normalized_label in _FROZEN_VIEWPOINT_LABELS:
+            return
+        seeds.append({"label": label, "response_ids": [response_id]})
+        used_labels.add(normalized_label)
+        used_response_ids.add(response_id)
+
+    for _count, _normalized, response_id, label in sorted(candidates):
+        add_seed(response_id, label)
+
+    for response_id in sorted(successful):
+        if len(seeds) >= 8:
+            break
+        response = successful[response_id]
+        add_seed(
+            response_id,
+            _short_grounded_label(str(response.get("response_text") or ""), output_locale),
+        )
+
+    if not seeds:
+        first_response_id = sorted(successful)[0]
+        add_seed(
+            first_response_id,
+            _short_grounded_label(research_question, output_locale),
+        )
+    if not seeds:
+        raise ReportValidationError(
+            "frozen responses do not contain a locale-valid grounded viewpoint"
+        )
+
+    findings = []
+    for index, group in enumerate(seeds[:6], start=1):
+        response_id = group["response_ids"][0]
+        response = successful[response_id]
+        evidence_ids = [
+            evidence_id
+            for evidence_id in response.get("evidence_refs") or ()
+            if (
+                isinstance(evidence_id, str)
+                and evidence_id
+                and evidence_id in existing_evidence_ids
+            )
+        ][:8]
+        label = group["label"]
+        if output_locale == "zh-CN":
+            statement = f"冻结样本中记录了与“{label}”相关的真实受访者信号。"
+            implication = f"产品与沟通策略应回应“{label}”，并用后续真实反馈验证效果。"
+            scope = "该结论仅适用于本次冻结样本及其可追溯回答。"
+        else:
+            statement = f'The frozen sample records a respondent signal about "{label}".'
+            implication = f'Decisions should address "{label}" and verify the result with later real feedback.'
+            scope = "This finding applies only to the frozen sample and its traceable responses."
+        findings.append(
+            {
+                "finding_id": f"frozen-signal-{index}",
+                "finding_kind": _expected_finding_kind({response["persona_type"]}),
+                "statement": statement,
+                "business_implication": implication,
+                "evidence_status": "supported" if evidence_ids else "limited",
+                "response_links": [
+                    {"response_id": response_id, "link_type": "supports"}
+                ],
+                "evidence_links": [
+                    {"evidence_id": evidence_id, "link_type": "supports"}
+                    for evidence_id in evidence_ids
+                ],
+                "persona_type_breakdown": {
+                    "real": int(response["persona_type"] == "real"),
+                    "custom": int(response["persona_type"] == "custom"),
+                },
+                "scope_text": scope,
+            }
+        )
+
+    if output_locale == "zh-CN":
+        core_judgment = (
+            "本报告基于本次冻结面板中的全部成功回答完成。"
+            "结论反映已记录的真实信号，并受样本边界约束。"
+        )
+        actions = [
+            f"围绕“{group['label']}”制定可验证行动，并持续收集真实反馈。"
+            for group in seeds[:6]
+        ]
+    else:
+        core_judgment = (
+            "This report uses every successful response in the frozen panel. "
+            "Its conclusions reflect recorded signals and remain bounded by the sample."
+        )
+        actions = [
+            f'Create a verifiable action for "{group["label"]}" and track later real feedback.'
+            for group in seeds[:6]
+        ]
+    return {
+        "core_judgment": core_judgment,
+        "findings": findings,
+        "viewpoint_groups": seeds,
+        "recommended_actions": actions,
+        "research_boundaries": [],
+    }
+
+
+def _deterministic_completion_boundary(output_locale: str) -> str:
+    if output_locale == "zh-CN":
+        return "报告生成资源触顶后，系统仅使用冻结回答和既有证据完成确定性聚合，未补造外部证据。"
+    return (
+        "After report-generation resources were exhausted, the system completed "
+        "a deterministic synthesis using only frozen responses and existing evidence."
+    )
+
+
+def _resource_limited_response_boundary(count: int, output_locale: str) -> str:
+    if output_locale == "zh-CN":
+        return (
+            f"其中 {count} 条受访者观点在回答模型资源触顶后，仅依据冻结画像与既有证据"
+            "作保守归纳；未新增或补造事实，报告仍为完整正式报告。"
+        )
+    noun = "viewpoint was" if count == 1 else "viewpoints were"
+    return (
+        f"{count} respondent {noun} conservatively summarized only from frozen "
+        "profiles and evidence after a response-model resource limit; no new facts "
+        "were added or fabricated, and this remains a complete formal report."
+    )
 
 
 class ReportComposer:
@@ -1429,14 +1728,24 @@ class ReportComposer:
             )
         if not model_inputs:
             raise ReportValidationError("no successful response")
+        resource_limited_success_count = sum(
+            response.get("response_status") == "success"
+            and response.get("error_code") in _RESOURCE_LIMIT_RESPONSE_CODES
+            for response in durable_responses
+        )
+        bounded_model_inputs, response_signal_summary = _bounded_report_model_inputs(
+            model_inputs
+        )
         factual_limitations = self._factual_limitations(
             ctx.repo.db_path, run_id, panel_snapshot_id
         )
         factual_limitations.pop("_schema_version", None)
         system_prompt = (
             "Produce a restrained, traceable market-research report using only the "
-            "successful simulated Persona responses supplied. Semantically merge all "
-            "successful responses into dynamic viewpoint_groups. Return one to eight groups "
+            "successful simulated Persona responses and aggregate signal counts supplied. "
+            "The response list is a bounded representative sample, while response_signal_summary "
+            "contains complete panel counts. Semantically merge all successful responses into "
+            "dynamic viewpoint_groups. Return one to eight groups "
             "and include exactly one representative response ID in each viewpoint group. "
             "Do not enumerate every response ID: Python will deterministically assign every "
             "remaining successful response ID after generation. "
@@ -1465,12 +1774,14 @@ class ReportComposer:
             "research_question": ctx.plan["research_question"],
             "output_locale": ctx.plan["output_locale"],
             "successful_response_count": len(model_inputs),
+            "resource_limited_success_count": resource_limited_success_count,
             "technical_failure_count": sum(
                 response.get("response_status") == "technical_failure"
                 for response in durable_responses
             ),
             "factual_limitations": factual_limitations,
-            "successful_simulated_responses": model_inputs,
+            "response_signal_summary": response_signal_summary,
+            "successful_simulated_responses": bounded_model_inputs,
         }
         step = ctx.run.get("step")
         attempt_count = (
@@ -1499,16 +1810,19 @@ class ReportComposer:
             temperature=ctx.config.model.report_temperature,
             json_schema=REPORT_JSON_SCHEMA,
         )
-        result = self.model_client.generate_json(request)
-        if not isinstance(result, ModelResult):
-            raise ProviderError("invalid_response", False, "invalid_response")
-        try:
-            successful = {
-                response["id"]: response
-                for response in durable_responses
-                if response.get("response_status") == "success"
-            }
-            report_payload = dict(result.data)
+        successful = {
+            response["id"]: response
+            for response in durable_responses
+            if response.get("response_status") == "success"
+        }
+        evidence_ids = self._existing_evidence_ids(
+            ctx.repo.db_path, durable_responses
+        )
+
+        def finalize_report(
+            report_payload: Mapping[str, Any], *, deterministic: bool = False
+        ) -> ReportDraft:
+            report_payload = dict(report_payload)
             report_payload["viewpoint_groups"] = (
                 _expand_representative_viewpoint_groups(
                     report_payload.get("viewpoint_groups"), successful
@@ -1522,9 +1836,19 @@ class ReportComposer:
                     factual_limitations, ctx.plan["output_locale"]
                 )
             ]
-            evidence_ids = self._existing_evidence_ids(
-                ctx.repo.db_path, durable_responses
-            )
+            if resource_limited_success_count:
+                report_payload["research_boundaries"].append(
+                    _resource_limited_response_boundary(
+                        resource_limited_success_count,
+                        ctx.plan["output_locale"],
+                    )
+                )
+            if deterministic:
+                report_payload["research_boundaries"].append(
+                    _deterministic_completion_boundary(
+                        ctx.plan["output_locale"]
+                    )
+                )
             return validate_report_draft(
                 report_payload,
                 durable_responses,
@@ -1537,7 +1861,36 @@ class ReportComposer:
                     ctx.config.presentation.representative_response_count
                 ),
             )
+
+        def finish_from_frozen_evidence() -> ReportDraft:
+            return finalize_report(
+                _deterministic_report_payload(
+                    successful,
+                    research_question=ctx.plan["research_question"],
+                    output_locale=ctx.plan["output_locale"],
+                    existing_evidence_ids=evidence_ids,
+                ),
+                deterministic=True,
+            )
+
+        try:
+            result = self.model_client.generate_json(request)
+        except ProviderError as error:
+            if (
+                attempt_count == 1
+                and error.code in _REPORT_FINALIZATION_FALLBACK_CODES
+            ):
+                return finish_from_frozen_evidence()
+            raise
+        if not isinstance(result, ModelResult):
+            if attempt_count == 1:
+                return finish_from_frozen_evidence()
+            raise ProviderError("invalid_response", False, "invalid_response")
+        try:
+            return finalize_report(result.data)
         except ReportValidationError:
+            if attempt_count == 1:
+                return finish_from_frozen_evidence()
             raise ProviderError(
                 "invalid_response", False, "invalid_response"
             ) from None

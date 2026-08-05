@@ -421,6 +421,40 @@ class ReportFixture(unittest.TestCase):
             if response["response_status"] == "success"
         ]
 
+    def seed_large_successful_panel(self):
+        con = self.connect()
+        try:
+            for index in range(4, 201):
+                self._seed_member(
+                    con,
+                    index=index,
+                    persona_type="custom",
+                    status="success",
+                    evidence_refs=[],
+                    tags=[f"signal-{index % 8}"],
+                    text=(
+                        f"Response {index} describes a durable customer need with "
+                        "specific context, constraints, tradeoffs, and expectations. "
+                    )
+                    * 24,
+                )
+            con.execute(
+                "UPDATE study_panel_snapshots SET actual_size=200 WHERE id='panel-1'"
+            )
+            con.execute(
+                "UPDATE study_steps SET checkpoint_json=? "
+                "WHERE study_run_id='run-1' AND step_name='collecting'",
+                (
+                    json.dumps(
+                        {"schema_version": 4, "stop_reason": "target_reached"}
+                    ),
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+        self.responses = self._load_responses()
+
     def valid_payload(self):
         return {
             "core_judgment": "Trust depends on transparent claims and proof.",
@@ -1206,6 +1240,27 @@ class ReportComposerTests(ReportFixture):
             self.config.model.report_max_tokens * 2,
         )
 
+    def test_report_recovery_bounds_large_panel_payload_without_losing_counts(self):
+        self.seed_large_successful_panel()
+        client = FakeModelClient("run-1", self.valid_payload())
+        ctx = self.context()
+        ctx.run["step"] = {"attempt_count": 1}
+
+        ReportComposer(client).compose(ctx, self.successful_responses())
+
+        request_payload = json.loads(client.requests[0].messages[1]["content"])
+        self.assertEqual(request_payload["successful_response_count"], 199)
+        self.assertEqual(request_payload["technical_failure_count"], 1)
+        self.assertEqual(
+            request_payload["response_signal_summary"]["successful_response_count"],
+            199,
+        )
+        self.assertLessEqual(
+            len(request_payload["successful_simulated_responses"]),
+            32,
+        )
+        self.assertLess(len(client.requests[0].messages[1]["content"]), 100_000)
+
     def test_report_recovery_rejects_a_second_logical_generation(self):
         client = FakeModelClient("run-1", self.valid_payload())
         ctx = self.context()
@@ -1275,6 +1330,47 @@ class ReportComposerTests(ReportFixture):
                 ),
             ),
         )
+
+    def test_report_discloses_resource_limited_responses_without_calling_them_incomplete(self):
+        for error_code in (
+            "payment_or_quota_exhausted",
+            "hard_budget_exhausted",
+        ):
+            with self.subTest(error_code=error_code):
+                con = self.connect()
+                try:
+                    con.execute(
+                        "UPDATE persona_responses SET error_code=? WHERE id=?",
+                        (error_code, "response-2"),
+                    )
+                    con.commit()
+                finally:
+                    con.close()
+                client = FakeModelClient("run-1", self.valid_payload())
+
+                report = ReportComposer(client).compose(
+                    self.context(), self.successful_responses()
+                )
+
+                user_payload = json.loads(
+                    client.requests[0].messages[1]["content"]
+                )
+                self.assertEqual(
+                    user_payload["resource_limited_success_count"], 1
+                )
+                self.assertTrue(
+                    any(
+                        "1 respondent viewpoint" in boundary
+                        and "resource limit" in boundary
+                        and "no new facts" in boundary
+                        and "complete formal report" in boundary
+                        for boundary in report.research_boundaries
+                    )
+                )
+                self.assertNotIn(
+                    "incomplete",
+                    "\n".join(report.research_boundaries).lower(),
+                )
 
     def test_chinese_factual_boundary_localizes_internal_status_codes(self):
         cases = (
@@ -1500,6 +1596,75 @@ class ReportComposerTests(ReportFixture):
                 self.context(), self.successful_responses()
             )
         self.assertEqual(raised.exception.code, "provider_unavailable")
+
+    def test_report_recovery_finishes_from_frozen_evidence_after_output_limit(self):
+        self.seed_large_successful_panel()
+        client = FakeModelClient(
+            "run-1",
+            error=ProviderError("invalid_response", False, "invalid_response"),
+        )
+        ctx = self.context()
+        ctx.run["step"] = {"attempt_count": 1}
+
+        report = ReportComposer(client).compose(
+            ctx, self.successful_responses()
+        )
+
+        covered_response_ids = {
+            response_id
+            for group in report.viewpoint_groups
+            for response_id in group.response_ids
+        }
+        self.assertEqual(
+            covered_response_ids,
+            {response["id"] for response in self.successful_responses()},
+        )
+        self.assertEqual(report.viewpoint_stats["denominator"], 199)
+        self.assertTrue(report.core_judgment)
+        self.assertTrue(report.findings)
+        self.assertTrue(report.recommended_actions)
+        self.assertTrue(report.research_boundaries)
+        self.assertEqual(len(client.requests), 1)
+
+    def test_report_recovery_finishes_after_resource_limits(self):
+        for error_code in (
+            "timeout",
+            "rate_limited",
+            "payment_or_quota_exhausted",
+            "hard_budget_exhausted",
+            "provider_unavailable",
+        ):
+            with self.subTest(error_code=error_code):
+                client = FakeModelClient(
+                    "run-1",
+                    error=ProviderError(error_code, True, error_code),
+                )
+                ctx = self.context()
+                ctx.run["step"] = {"attempt_count": 1}
+
+                report = ReportComposer(client).compose(
+                    ctx, self.successful_responses()
+                )
+
+                self.assertEqual(report.viewpoint_stats["denominator"], 2)
+                self.assertTrue(report.findings)
+                self.assertTrue(report.recommended_actions)
+                self.assertEqual(len(client.requests), 1)
+
+    def test_report_recovery_does_not_override_explicit_cancellation(self):
+        client = FakeModelClient(
+            "run-1",
+            error=ProviderError("cancelled", False, "cancelled"),
+        )
+        ctx = self.context()
+        ctx.run["step"] = {"attempt_count": 1}
+
+        with self.assertRaises(ProviderError) as raised:
+            ReportComposer(client).compose(
+                ctx, self.successful_responses()
+            )
+
+        self.assertEqual(raised.exception.code, "cancelled")
 
     def test_real_model_client_mock_transport_persists_and_replays_one_call(self):
         claimed = self.repo.claim_next("report-worker", NOW, 600)

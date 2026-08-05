@@ -624,6 +624,12 @@ class OutcomeProfiler(FakeProfiler):
             raise ProviderError(
                 "invalid_response", False, "invalid_response"
             )
+        if self.outcome == "resource_limit":
+            raise ProviderError(
+                "payment_or_quota_exhausted",
+                False,
+                "payment_or_quota_exhausted",
+            )
         if self.outcome == "ambiguous":
             return {
                 packet.candidate_id: CandidateProfileFailure(
@@ -1508,6 +1514,90 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
         )
         CollectionCheckpoint.from_dict(result.checkpoint.to_dict())
 
+    def test_v4_tikhub_quota_finishes_from_frozen_personas(self):
+        failure = ProviderError(
+            "payment_or_quota_exhausted",
+            False,
+            "payment_or_quota_exhausted",
+        )
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            search_results={("keyword-1", None): failure},
+            query_plan=plan(keywords=("keyword-1",)),
+            target=200,
+        )
+        state = valid_v4_checkpoint()
+        state["direction_history"][0]["keyword"] = "keyword-1"
+        state["provisional_persona_ids"] = ["persona:existing"]
+
+        result = collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(result.checkpoint.stop_reason, "evidence_exhausted")
+        self.assertEqual(
+            result.checkpoint.provisional_persona_ids,
+            ("persona:existing",),
+        )
+        self.assertFalse(
+            any(
+                work["status"] in {"ready", "cooling_down", "soft_paused"}
+                for work in result.checkpoint.work_unit_state.values()
+            )
+        )
+        CollectionCheckpoint.from_dict(result.checkpoint.to_dict())
+
+    def test_v4_deepseek_quota_during_profile_finishes_from_frozen_personas(self):
+        detail = post("post-1", "author-1", "author expression")
+        page = CommentPageDTO(
+            "rednote",
+            "post-1",
+            (comment("comment-1", "post-1", "acct-1", "comment signal"),),
+            None,
+            False,
+            NOW,
+        )
+        collector, ctx, _repo, _rednote, *_ = build(
+            summaries=(detail,),
+            details={"post-1": detail},
+            comment_pages={("post-1", None): page},
+            target=200,
+            profiler_factory=lambda repo: OutcomeProfiler(
+                repo, "resource_limit"
+            ),
+        )
+        state = valid_v4_checkpoint()
+        collector._execute_v4_work(
+            ctx, state, "search:direction-1:0", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "post:direction-1:post-1", target=200
+        )
+        collector._execute_v4_work(
+            ctx, state, "comments:direction-1:post-1:0", target=200
+        )
+        state["provisional_persona_ids"] = ["persona:existing"]
+        ctx.run["step"]["checkpoint"] = state
+
+        result = collector.collect(ctx)
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(result.checkpoint.stop_reason, "model_budget")
+        self.assertEqual(
+            result.checkpoint.provisional_persona_ids,
+            ("persona:existing",),
+        )
+        self.assertFalse(self._pending_profiles(result.checkpoint.to_dict()))
+        self.assertFalse(
+            any(
+                work["status"] in {"ready", "cooling_down", "soft_paused"}
+                for work in result.checkpoint.work_unit_state.values()
+            )
+        )
+        CollectionCheckpoint.from_dict(result.checkpoint.to_dict())
+
     def test_v4_hard_model_budget_without_personas_stays_action_required(self):
         detail = post("post-1", "author-1", "author expression")
         page = CommentPageDTO(
@@ -1951,6 +2041,45 @@ class RealtimeCollectorV2ContractTests(unittest.TestCase):
             state["provider_circuit_state"]["deepseek"]["state"],
             "closed",
         )
+
+    def test_v4_deepseek_quota_during_expansion_finishes_from_frozen_personas(self):
+        failure = ProviderError(
+            "payment_or_quota_exhausted",
+            False,
+            "payment_or_quota_exhausted",
+        )
+        collector, ctx, *_ = build(
+            summaries=(),
+            details={},
+            feedback_planner=FailingExpansionPlanner(failure),
+        )
+        state = valid_v4_checkpoint()
+        state["provisional_persona_ids"] = ["persona:existing"]
+        self._open_due_circuit(state, "deepseek")
+
+        result = collector._execute_v4_expansion(
+            ctx,
+            state,
+            ExpandDirections(slot_count=4, expansion_round=1),
+        )
+
+        self.assertEqual(result.disposition, "evidence_exhausted")
+        self.assertEqual(result.checkpoint.stop_reason, "model_budget")
+        self.assertEqual(
+            result.checkpoint.provisional_persona_ids,
+            ("persona:existing",),
+        )
+        self.assertEqual(
+            state["provider_circuit_state"]["deepseek"]["state"],
+            "closed",
+        )
+        self.assertFalse(
+            any(
+                work["status"] in {"ready", "cooling_down", "soft_paused"}
+                for work in result.checkpoint.work_unit_state.values()
+            )
+        )
+        CollectionCheckpoint.from_dict(result.checkpoint.to_dict())
 
     def test_half_open_expansion_internal_exception_is_not_swallowed(self):
         collector, ctx, *_ = build(
