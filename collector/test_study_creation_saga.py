@@ -1353,6 +1353,85 @@ class StudyCreationSagaRedTests(unittest.TestCase):
         self.assertEqual(0, self._visible_run_count())
         self.assertEqual(0, sum(self._work_counts().values()))
 
+    def test_terminal_failed_run_is_reconciled_and_releases_only_its_active_slot(self):
+        draft = self._ready_draft()
+        intent_id = self._prepare(draft)
+        receipt = self._activate(intent_id)
+        run = self._promote(intent_id, str(receipt["activation_receipt_id"]))
+        self.repo.set_status(str(run["id"]), "failed", EXPIRED_AT)
+
+        release = self._required_method(
+            self.authority, "reconcile_terminal_active_run"
+        )(EXPIRED_AT)
+
+        self.assertEqual(receipt["activation_id"], release["activation_id"])
+        self.assertFalse(bool(release.get("replayed")))
+        con = self._connect_authority()
+        try:
+            self.assertEqual(
+                0,
+                con.execute("SELECT COUNT(*) FROM active_run_slots").fetchone()[0],
+            )
+            proof = dict(
+                con.execute(
+                    "SELECT * FROM budget_completion_proofs WHERE activation_id=?",
+                    (receipt["activation_id"],),
+                ).fetchone()
+            )
+            projection = dict(
+                con.execute(
+                    "SELECT * FROM run_release_projections WHERE activation_id=?",
+                    (receipt["activation_id"],),
+                ).fetchone()
+            )
+            gate_state = con.execute(
+                "SELECT state FROM run_admission_gates WHERE activation_id=?",
+                (receipt["activation_id"],),
+            ).fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual("no_valid_persona", proof["completion_outcome"])
+        self.assertEqual(proof["proof_id"], projection["proof_id"])
+        self.assertEqual("permanently_fenced", gate_state)
+
+    def test_nonterminal_active_run_cannot_be_reconciled_or_release_slot(self):
+        draft = self._ready_draft()
+        intent_id = self._prepare(draft)
+        receipt = self._activate(intent_id)
+        run = self._promote(intent_id, str(receipt["activation_receipt_id"]))
+
+        self.assertEqual("queued", run["status"])
+        with self.assertRaises(BudgetAuthorityConflictError):
+            self._required_method(
+                self.authority, "reconcile_terminal_active_run"
+            )(EXPIRED_AT)
+
+        con = self._connect_authority()
+        try:
+            self.assertEqual(
+                1,
+                con.execute("SELECT COUNT(*) FROM active_run_slots").fetchone()[0],
+            )
+            self.assertEqual(
+                0,
+                con.execute(
+                    "SELECT COUNT(*) FROM budget_completion_proofs"
+                ).fetchone()[0],
+            )
+            self.assertEqual(
+                0,
+                con.execute(
+                    "SELECT COUNT(*) FROM run_release_projections"
+                ).fetchone()[0],
+            )
+            gate_state = con.execute(
+                "SELECT state FROM run_admission_gates WHERE activation_id=?",
+                (receipt["activation_id"],),
+            ).fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual("open", gate_state)
+
     def test_activation_commit_to_anchor_crash_repairs_then_promotes(self):
         draft = self._ready_draft()
         intent_id = self._prepare(draft)

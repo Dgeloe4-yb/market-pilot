@@ -22,6 +22,7 @@ from api import app as app_mod
 from api import db, product, security, studies
 from research.config import ConfigNotCalibrated, PipelineConfig
 from research.budget_authority import (
+    ActiveRunConflict,
     ActivationExpired,
     BudgetAuthorityError,
     BudgetAuthorityIntegrityError,
@@ -368,6 +369,155 @@ class StudyApiTests(unittest.TestCase):
 
         self.assertEqual(201, response.status_code)
         promote.assert_called_once()
+
+    def test_integration_confirm_reconciles_terminal_active_run_and_retries_once(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-terminal-recovery"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "api terminal recovery", plan=plan)
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=SimpleNamespace(
+                hard_tikhub_cost_microusd=7_000_000,
+                provider_spend_guard_mode="certified_request_maximum",
+            ),
+            assert_mode_allowed=lambda _mode: None,
+        )
+        fake_run = {
+            "id": "saga-run-terminal-recovery",
+            "draft_id": draft["id"],
+            "plan_json": json.dumps(plan),
+            "status": "queued",
+            "report_id": None,
+            "error_code": None,
+            "created_at": security.now_iso(),
+            "updated_at": security.now_iso(),
+            "completed_at": None,
+            "_created": True,
+        }
+
+        class Authority:
+            activate_calls = 0
+            reconcile_calls = 0
+
+            def resolve_preflight_registration(self, *_args):
+                return "registration-api-terminal-recovery"
+
+            def activate_run(self, intent_id, _now):
+                self.activate_calls += 1
+                if self.activate_calls == 1:
+                    raise ActiveRunConflict("terminal Run still owns the slot")
+                return {
+                    "creation_request_id": intent_id,
+                    "activation_id": "activation-api-terminal-recovery",
+                    "activation_receipt_id": "receipt-api-terminal-recovery",
+                }
+
+            def reconcile_terminal_active_run(self, _now):
+                self.reconcile_calls += 1
+                return {"activation_id": "prior-terminal-activation"}
+
+        authority = Authority()
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies, "_open_creation_authority", return_value=authority
+        ), patch.object(
+            StudyRepository,
+            "prepare_study_creation_intent",
+            return_value="intent-api-terminal-recovery",
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_outcome",
+            return_value=None,
+        ), patch.object(
+            StudyRepository,
+            "promote_activated_study",
+            return_value=fake_run,
+        ) as promote, patch.object(
+            StudyRepository,
+            "finalize_study_creation_intent",
+            side_effect=AssertionError(
+                "a recovered terminal slot must not reject the new intent"
+            ),
+        ):
+            response = self._confirm(
+                client,
+                draft["id"],
+                "client-submit-api-terminal-recovery-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(201, response.status_code, response.json())
+        self.assertEqual(2, authority.activate_calls)
+        self.assertEqual(1, authority.reconcile_calls)
+        promote.assert_called_once()
+
+    def test_integration_confirm_retries_terminal_recovery_only_once(self):
+        user_id, client = self._user_client()
+        plan = dict(PLAN)
+        plan["config_version"] = "realtime-pipeline-v5-api-terminal-retry-limit"
+        plan["output_locale"] = "en"
+        draft = self._ready_draft(user_id, "api terminal retry limit", plan=plan)
+        runtime = SimpleNamespace(
+            schema_version=5,
+            config_version=plan["config_version"],
+            panel=SimpleNamespace(target_size=200),
+            valid_persona_limit=200,
+            live_budget=SimpleNamespace(
+                hard_tikhub_cost_microusd=7_000_000,
+                provider_spend_guard_mode="certified_request_maximum",
+            ),
+            assert_mode_allowed=lambda _mode: None,
+        )
+
+        class Authority:
+            activate_calls = 0
+            reconcile_calls = 0
+
+            def resolve_preflight_registration(self, *_args):
+                return "registration-api-terminal-retry-limit"
+
+            def activate_run(self, _intent_id, _now):
+                self.activate_calls += 1
+                raise ActiveRunConflict("active slot remains occupied")
+
+            def reconcile_terminal_active_run(self, _now):
+                self.reconcile_calls += 1
+                return {"activation_id": "prior-terminal-activation"}
+
+        authority = Authority()
+        with patch.object(
+            studies.PipelineConfig, "load_runtime", return_value=runtime
+        ), patch.object(
+            studies, "_open_creation_authority", return_value=authority
+        ), patch.object(
+            StudyRepository,
+            "prepare_study_creation_intent",
+            return_value="intent-api-terminal-retry-limit",
+        ), patch.object(
+            StudyRepository,
+            "get_study_creation_intent_outcome",
+            return_value=None,
+        ), patch.object(
+            StudyRepository, "finalize_study_creation_intent"
+        ) as finalize:
+            response = self._confirm(
+                client,
+                draft["id"],
+                "client-submit-api-terminal-retry-limit-0001",
+                mode="integration",
+            )
+
+        self.assertEqual(409, response.status_code, response.json())
+        self.assertEqual("study_in_progress", response.json()["detail"])
+        self.assertEqual(2, authority.activate_calls)
+        self.assertEqual(1, authority.reconcile_calls)
+        finalize.assert_called_once()
 
     def test_creation_refreshes_clock_and_rejects_proof_crossing_promotion_horizon(self):
         user_id, client = self._user_client()

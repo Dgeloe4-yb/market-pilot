@@ -749,18 +749,37 @@ def confirm_study(
                     )
                 raise HTTPException(status_code=409, detail=detail)
             try:
-                receipt = authority.activate_run(intent_id, _now_text(_now()))
-            except ActiveRunConflict:
-                rejected_at = _now()
-                repo.finalize_study_creation_intent(
-                    intent_id,
-                    "rejected_active_run",
-                    "active_run_slot_occupied",
-                    rejected_at,
-                )
-                raise HTTPException(
-                    status_code=409, detail="study_in_progress"
-                ) from None
+                receipt = None
+                for activation_attempt in range(2):
+                    try:
+                        receipt = authority.activate_run(intent_id, _now_text(_now()))
+                        break
+                    except ActiveRunConflict:
+                        recovered = False
+                        if activation_attempt == 0:
+                            try:
+                                recovered = (
+                                    authority.reconcile_terminal_active_run(
+                                        _now_text(_now())
+                                    )
+                                    is not None
+                                )
+                            except BudgetAuthorityIntegrityError:
+                                _raise_creation_integrity_failure()
+                            except BudgetAuthorityError:
+                                recovered = False
+                        if recovered:
+                            continue
+                        rejected_at = _now()
+                        repo.finalize_study_creation_intent(
+                            intent_id,
+                            "rejected_active_run",
+                            "active_run_slot_occupied",
+                            rejected_at,
+                        )
+                        raise HTTPException(
+                            status_code=409, detail="study_in_progress"
+                        ) from None
             except ActivationExpired:
                 try:
                     authority.abort_expired_activation(
@@ -790,6 +809,10 @@ def confirm_study(
                 raise HTTPException(
                     status_code=409, detail="study_activation_unavailable"
                 ) from None
+            if receipt is None:
+                raise HTTPException(
+                    status_code=409, detail="study_activation_unavailable"
+                )
             try:
                 promotion_now = _now()
                 run = repo.promote_activated_study(

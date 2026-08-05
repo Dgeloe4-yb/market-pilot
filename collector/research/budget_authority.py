@@ -2399,6 +2399,438 @@ class BudgetAuthority:
                     "replayed": False,
                 }
 
+    def reconcile_terminal_active_run(
+        self, now: str
+    ) -> Mapping[str, object] | None:
+        """Release the active slot only after its registered Run is terminal.
+
+        This is the creation-path recovery seam for a prior process that reached
+        a durable Run terminal state but did not finish the authority release.
+        It deliberately refuses to guess through pending provider work.
+        """
+
+        released_at = _canonical_utc_timestamp(now, "now")
+        discovery = _connect(self._identity.database_path)
+        try:
+            _verify_runtime_schema(discovery)
+            discovered = discovery.execute(
+                "SELECT activation.activation_id,registration.canonical_run_database_path "
+                "FROM active_run_slots AS slot "
+                "JOIN run_activations AS activation "
+                "ON activation.activation_id=slot.activation_id "
+                "JOIN run_database_preflight_registrations AS registration "
+                "ON registration.registration_id=activation.registration_id "
+                "WHERE slot.slot_key=1 AND slot.scope_id=?",
+                (self._identity.scope_id,),
+            ).fetchone()
+        finally:
+            discovery.close()
+        if discovered is None:
+            return None
+
+        discovered_activation_id = str(discovered["activation_id"])
+        run_path = Path(str(discovered["canonical_run_database_path"])).resolve()
+        with creation_saga_lock(run_path):
+            with _AuthorityFileLock(self._lock_path):
+                con = _connect(self._identity.database_path)
+                try:
+                    con.execute("BEGIN IMMEDIATE")
+                    _verify_runtime_schema(con)
+                    anchor = _reconcile_anchor(
+                        con, self._anchor_path, self._identity
+                    )
+                    active = con.execute(
+                        "SELECT activation.*,"
+                        "registration.canonical_run_database_path,"
+                        "registration.canonical_path_digest AS registered_path_digest,"
+                        "registration.run_database_instance_id AS registered_instance_id "
+                        "FROM active_run_slots AS slot "
+                        "JOIN run_activations AS activation "
+                        "ON activation.activation_id=slot.activation_id "
+                        "JOIN run_database_preflight_registrations AS registration "
+                        "ON registration.registration_id=activation.registration_id "
+                        "WHERE slot.slot_key=1 AND slot.scope_id=?",
+                        (self._identity.scope_id,),
+                    ).fetchone()
+                    if active is None:
+                        con.rollback()
+                        return None
+                    activation_id = str(active["activation_id"])
+                    if activation_id != discovered_activation_id:
+                        raise BudgetAuthorityConflictError(
+                            "active Run changed during terminal reconciliation"
+                        )
+                    if Path(
+                        str(active["canonical_run_database_path"])
+                    ).resolve() != run_path or _canonical_path_digest(
+                        run_path
+                    ) != str(
+                        active["registered_path_digest"]
+                    ):
+                        raise BudgetAuthorityIntegrityError(
+                            "registered Run database path identity mismatch"
+                        )
+
+                    run_con = _connect_readonly(run_path)
+                    try:
+                        metadata_rows = run_con.execute(
+                            "SELECT * FROM run_database_metadata"
+                        ).fetchall()
+                        if len(metadata_rows) != 1:
+                            raise BudgetAuthorityIntegrityError(
+                                "registered Run database metadata is missing"
+                            )
+                        metadata = metadata_rows[0]
+                        control = run_con.execute(
+                            "SELECT * FROM study_run_v5_controls "
+                            "WHERE study_run_id=?",
+                            (active["run_id"],),
+                        ).fetchone()
+                        run = run_con.execute(
+                            "SELECT id,status,lease_owner,completed_at,"
+                            "COALESCE(run_target_size,200) AS run_target_size "
+                            "FROM study_runs WHERE id=?",
+                            (active["run_id"],),
+                        ).fetchone()
+                        panel = run_con.execute(
+                            "SELECT target_size,actual_size "
+                            "FROM study_panel_snapshots WHERE study_run_id=?",
+                            (active["run_id"],),
+                        ).fetchone()
+                    finally:
+                        run_con.close()
+
+                    if (
+                        str(metadata["database_instance_id"])
+                        != str(active["run_database_instance_id"])
+                        or str(metadata["database_instance_id"])
+                        != str(active["registered_instance_id"])
+                        or str(metadata["canonical_path_digest"])
+                        != str(active["canonical_run_database_path_digest"])
+                        or int(metadata["schema_contract_version"]) != 5
+                    ):
+                        raise BudgetAuthorityIntegrityError(
+                            "registered Run database identity mismatch"
+                        )
+                    if control is None or (
+                        str(control["activation_id"]) != activation_id
+                        or str(control["scope_id"]) != self._identity.scope_id
+                        or str(control["run_database_instance_id"])
+                        != str(active["run_database_instance_id"])
+                        or str(control["authority_database_instance_id"])
+                        != self._identity.database_instance_id
+                        or str(control["authority_path_digest"])
+                        != self._identity.canonical_path_digest
+                        or str(control["config_version_digest"])
+                        != str(active["config_digest"])
+                    ):
+                        raise BudgetAuthorityIntegrityError(
+                            "Run control does not match active authority activation"
+                        )
+                    if (
+                        run is None
+                        or str(run["status"])
+                        not in {"report_ready", "cancelled", "failed"}
+                        or run["completed_at"] is None
+                        or run["lease_owner"] is not None
+                    ):
+                        raise BudgetAuthorityConflictError(
+                            "active Run has not reached a releasable terminal state"
+                        )
+
+                    unresolved_attempts = con.execute(
+                        "SELECT COUNT(*) FROM provider_attempts AS attempt "
+                        "LEFT JOIN dispatch_decisions AS dispatch "
+                        "ON dispatch.attempt_id=attempt.attempt_id "
+                        "LEFT JOIN settlement_decisions AS settlement "
+                        "ON settlement.attempt_id=attempt.attempt_id "
+                        "WHERE attempt.activation_id=? AND NOT ("
+                        "dispatch.decision='no_send' OR "
+                        "settlement.billing_finality='billing_terminal')",
+                        (activation_id,),
+                    ).fetchone()[0]
+                    pending_counts = (
+                        con.execute(
+                            "SELECT COUNT(*) FROM dispatch_authorizations AS auth "
+                            "JOIN provider_attempts AS attempt "
+                            "ON attempt.attempt_id=auth.attempt_id "
+                            "WHERE attempt.activation_id=? AND auth.state='claimed'",
+                            (activation_id,),
+                        ).fetchone()[0],
+                        con.execute(
+                            "SELECT COUNT(*) FROM settlement_decisions AS settlement "
+                            "JOIN provider_attempts AS attempt "
+                            "ON attempt.attempt_id=settlement.attempt_id "
+                            "WHERE attempt.activation_id=? "
+                            "AND settlement.billing_finality='billing_pending'",
+                            (activation_id,),
+                        ).fetchone()[0],
+                        con.execute(
+                            "SELECT COUNT(*) FROM reconciliation_episodes "
+                            "WHERE scope_id=? AND status='open'",
+                            (self._identity.scope_id,),
+                        ).fetchone()[0],
+                        con.execute(
+                            "SELECT COUNT(*) FROM run_admission_blockers "
+                            "WHERE activation_id=? AND status='open'",
+                            (activation_id,),
+                        ).fetchone()[0],
+                        con.execute(
+                            "SELECT COUNT(*) FROM circuit_probe_authorizations AS probe "
+                            "JOIN provider_circuits AS circuit "
+                            "ON circuit.circuit_id=probe.circuit_id "
+                            "WHERE circuit.activation_id=? "
+                            "AND probe.status IN ('issued','bound','send_committed')",
+                            (activation_id,),
+                        ).fetchone()[0],
+                    )
+                    if int(unresolved_attempts) or any(
+                        int(value) for value in pending_counts
+                    ):
+                        raise BudgetAuthorityConflictError(
+                            "terminal Run still has unresolved authority work"
+                        )
+
+                    gate = con.execute(
+                        "SELECT * FROM run_admission_gates WHERE activation_id=?",
+                        (activation_id,),
+                    ).fetchone()
+                    if gate is None or gate["state"] == "permanently_fenced":
+                        raise BudgetAuthorityIntegrityError(
+                            "active Run admission gate cannot be terminally fenced"
+                        )
+                    effective_bound = int(
+                        con.execute(
+                            "SELECT COALESCE(SUM("
+                            "reserved_cost_upper_bound_microusd),0) "
+                            "FROM budget_reservations WHERE activation_id=?",
+                            (activation_id,),
+                        ).fetchone()[0]
+                    )
+                    hard_cap = int(
+                        self._identity.manifest["hard_tikhub_cost_microusd"]
+                    )
+                    if effective_bound > hard_cap:
+                        raise BudgetAuthorityIntegrityError(
+                            "terminal Run exceeds the immutable authority hard cap"
+                        )
+
+                    target_size = int(run["run_target_size"])
+                    actual_size = int(panel["actual_size"]) if panel else 0
+                    if panel is not None and int(panel["target_size"]) != target_size:
+                        raise BudgetAuthorityIntegrityError(
+                            "terminal Run panel target does not match Run target"
+                        )
+                    if target_size <= 0 or actual_size < 0 or actual_size > target_size:
+                        raise BudgetAuthorityIntegrityError(
+                            "terminal Run panel size is outside its contract"
+                        )
+                    completion_outcome = (
+                        "complete_target"
+                        if actual_size >= target_size
+                        else "no_valid_persona"
+                        if actual_size == 0
+                        else "complete_limited"
+                    )
+                    proof_core = {
+                        "scope_id": self._identity.scope_id,
+                        "activation_id": activation_id,
+                        "completion_outcome": completion_outcome,
+                        "effective_committed_upper_bound_microusd": effective_bound,
+                    }
+                    proof_digest = _canonical_digest(
+                        "budget_completion_proof_digest:v1", proof_core
+                    )
+                    proof_id = _canonical_digest(
+                        "budget_completion_proof:v1",
+                        {**proof_core, "proof_digest": proof_digest},
+                    )
+                    release_id = _canonical_digest(
+                        "run_release_projection:v1",
+                        {"activation_id": activation_id, "proof_id": proof_id},
+                    )
+                    fence_payload = {
+                        "activation_id": activation_id,
+                        "state": "permanently_fenced",
+                        "admission_epoch": int(gate["admission_epoch"]) + 1,
+                        "base_admitted_watermark": gate["base_admitted_watermark"],
+                        "probe_tail_watermark": gate["probe_tail_watermark"],
+                        "effective_admitted_watermark": gate[
+                            "effective_admitted_watermark"
+                        ],
+                        "watermark_frozen": 1,
+                        "dispatch_kill_epoch": int(gate["dispatch_kill_epoch"]) + 1,
+                    }
+                    proof_payload = {
+                        **proof_core,
+                        "proof_id": proof_id,
+                        "proof_digest": proof_digest,
+                    }
+                    release_payload = {
+                        "activation_id": activation_id,
+                        "release_id": release_id,
+                        "terminal_proof_kind": "budget_completion_proof",
+                        "terminal_proof_identity": proof_id,
+                    }
+                    fence_event_id = _canonical_digest(
+                        "budget_authority_terminal_fence_event:v1", fence_payload
+                    )
+                    proof_event_id = _canonical_digest(
+                        "budget_authority_run_budget_drained_event:v1", proof_payload
+                    )
+                    release_event_id = _canonical_digest(
+                        "budget_authority_run_released_event:v1", release_payload
+                    )
+                    operation_id = _operation_id(
+                        self._identity.scope_id,
+                        AuthorityOperation(
+                            "reconcile_terminal_active_run", activation_id
+                        ),
+                    )
+                    drafts = tuple(
+                        (
+                            event_id,
+                            event_type,
+                            _canonical_json(payload),
+                            payload,
+                        )
+                        for event_id, event_type, payload in (
+                            (fence_event_id, "run_fenced", fence_payload),
+                            (proof_event_id, "run_budget_drained", proof_payload),
+                            (release_event_id, "run_released", release_payload),
+                        )
+                    )
+                    batch, event_rows = _build_batch(
+                        self._identity,
+                        anchor,
+                        operation_id,
+                        drafts,
+                        released_at,
+                    )
+                    con.execute(
+                        "INSERT INTO budget_authority_event_batches("
+                        "batch_id,scope_id,batch_operation_id,pre_sequence,pre_digest,"
+                        "first_sequence,last_sequence,batch_count,"
+                        "ordered_event_digest_set_digest,final_sequence,final_digest,"
+                        "batch_digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        tuple(
+                            batch[key]
+                            for key in (
+                                "batch_id", "scope_id", "batch_operation_id",
+                                "pre_sequence", "pre_digest", "first_sequence",
+                                "last_sequence", "batch_count",
+                                "ordered_event_digest_set_digest", "final_sequence",
+                                "final_digest", "batch_digest", "created_at",
+                            )
+                        ),
+                    )
+                    for event in event_rows:
+                        con.execute(
+                            "INSERT INTO budget_authority_events("
+                            "event_id,scope_id,sequence,previous_digest,event_type,"
+                            "payload_json,event_digest,batch_id,batch_operation_id,"
+                            "batch_index,batch_count,created_at) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                            tuple(
+                                event[key]
+                                for key in (
+                                    "event_id", "scope_id", "sequence",
+                                    "previous_digest", "event_type", "payload_json",
+                                    "event_digest", "batch_id", "batch_operation_id",
+                                    "batch_index", "batch_count", "created_at",
+                                )
+                            ),
+                        )
+                    changed = con.execute(
+                        "UPDATE run_admission_gates "
+                        "SET state='permanently_fenced',admission_epoch=?,"
+                        "watermark_frozen=1,dispatch_kill_epoch=?,updated_at=? "
+                        "WHERE activation_id=? AND state<>'permanently_fenced'",
+                        (
+                            fence_payload["admission_epoch"],
+                            fence_payload["dispatch_kill_epoch"],
+                            released_at,
+                            activation_id,
+                        ),
+                    ).rowcount
+                    if changed != 1:
+                        raise BudgetAuthorityConflictError(
+                            "terminal Run fence lost its compare-and-swap"
+                        )
+                    con.execute(
+                        "INSERT INTO budget_completion_proofs("
+                        "proof_id,scope_id,activation_id,completion_outcome,"
+                        "effective_committed_upper_bound_microusd,proof_event_id,"
+                        "proof_digest,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                        (
+                            proof_id,
+                            self._identity.scope_id,
+                            activation_id,
+                            completion_outcome,
+                            effective_bound,
+                            proof_event_id,
+                            proof_digest,
+                            released_at,
+                        ),
+                    )
+                    con.execute(
+                        "INSERT INTO run_release_projections("
+                        "release_id,activation_id,proof_id,release_event_id,"
+                        "terminal_proof_kind,terminal_proof_identity,created_at) "
+                        "VALUES(?,?,?,?,'budget_completion_proof',?,?)",
+                        (
+                            release_id,
+                            activation_id,
+                            proof_id,
+                            release_event_id,
+                            proof_id,
+                            released_at,
+                        ),
+                    )
+                    deleted = con.execute(
+                        "DELETE FROM active_run_slots "
+                        "WHERE slot_key=1 AND scope_id=? AND activation_id=?",
+                        (self._identity.scope_id, activation_id),
+                    ).rowcount
+                    if deleted != 1:
+                        raise BudgetAuthorityConflictError(
+                            "terminal Run release lost its active slot"
+                        )
+                    con.commit()
+                except BudgetAuthorityError:
+                    if con.in_transaction:
+                        con.rollback()
+                    raise
+                except (sqlite3.Error, TypeError, ValueError) as exc:
+                    if con.in_transaction:
+                        con.rollback()
+                    raise BudgetAuthorityConflictError(
+                        "terminal Run reconciliation conflicted"
+                    ) from exc
+                finally:
+                    con.close()
+
+                advanced_anchor = {
+                    **anchor,
+                    "event_sequence": batch["final_sequence"],
+                    "event_digest": batch["final_digest"],
+                    "last_batch_id": batch["batch_id"],
+                    "last_batch_digest": batch["batch_digest"],
+                }
+                try:
+                    _write_anchor(self._anchor_path, advanced_anchor)
+                except Exception as exc:
+                    raise BudgetAuthorityError(
+                        "terminal release committed but anchor replacement failed"
+                    ) from exc
+                return {
+                    "activation_id": activation_id,
+                    "proof_id": proof_id,
+                    "release_id": release_id,
+                    "completion_outcome": completion_outcome,
+                    "replayed": False,
+                }
+
     def release_run(self, release_id: str, now: str) -> Mapping[str, object]:
         _require_text(release_id, "release_id")
         with _AuthorityFileLock(self._lock_path):
